@@ -92,9 +92,9 @@ public sealed record AudioDiagnosticReport(
     int SampleRateHz,
     int ChannelCount,
     double EstimatedBitrateKbps,
+    double PeakDbfs,
+    double RmsDbfs,
     long ClippedSampleCount,
-    long PeakDbfs,
-    long RmsDbfs,
     long SamplesScanned,
     TimeSpan Duration
 );
