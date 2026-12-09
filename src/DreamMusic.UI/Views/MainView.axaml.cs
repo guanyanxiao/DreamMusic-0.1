@@ -64,6 +64,11 @@ public partial class MainView : UserControl
     private int _transparencyKickStage;
     // 踢完后的复查重试次数，避免 DWM 在窗口刚恢复时把材质贴回导致停在磨砂
     private int _transparencyVerifyRetries;
+    // 播放控制按钮的基准尺寸（设置值），窄窗口时按可用宽度等比收缩
+    private double _baseButtonSize;
+    private double _baseIconSize;
+    private double[]? _baseButtonWidths;
+    private double _baseCornerRadius;
     private readonly List<IStorageFile> _playlist = new();
     private readonly TranslateTransform _playbackControlsTransform = new(0, 0);
     private readonly Slider[] _equalizerSliders;
@@ -224,6 +229,7 @@ public partial class MainView : UserControl
         UpdatePlayModeButton();
         PlayerLayout.SizeChanged += (_, _) => UpdatePlayerLayout();
         MainScrollViewer.SizeChanged += (_, _) => UpdatePlayerLayout();
+        PlaybackControls.SizeChanged += (_, _) => FitPlaybackButtonsToWidth();
 
         AttachedToVisualTree += OnAttached;
         DetachedFromVisualTree += OnDetached;
@@ -1461,24 +1467,30 @@ public partial class MainView : UserControl
             _ => 14
         };
 
+        _baseButtonSize = buttonSize;
+        _baseIconSize = iconSize;
+        _baseCornerRadius = cornerRadius;
+
         var buttons = new[]
         {
             PlayModeBtn, PreviousTrackBtn, BackTenBtn, PlayPauseBtn, ForwardTenBtn, NextTrackBtn
         };
-        double[] widths =
+        _baseButtonWidths = new[]
         {
             buttonSize, buttonSize, buttonSize * 1.8, buttonSize * 1.2, buttonSize * 1.8, buttonSize
         };
 
         for (int i = 0; i < buttons.Length; i++)
         {
-            buttons[i].Width = widths[i];
-            buttons[i].MinWidth = widths[i];
+            buttons[i].Width = _baseButtonWidths[i];
+            buttons[i].MinWidth = _baseButtonWidths[i];
             buttons[i].MinHeight = buttonSize;
             buttons[i].FontSize = i == 3 ? iconSize + 2 : iconSize;
             buttons[i].CornerRadius = new CornerRadius(cornerRadius);
             buttons[i].Foreground = new SolidColorBrush(iconColor);
         }
+
+        FitPlaybackButtonsToWidth();
 
         ProgressSlider.Foreground = new SolidColorBrush(progressColor);
         double thickness = Math.Clamp(_settings.ProgressThickness, 2, 8);
@@ -1493,6 +1505,53 @@ public partial class MainView : UserControl
         ToggleOverlayBtn.Foreground = actionBrush;
 
         UpdatePlaybackGlyphs(_player?.IsPlaying == true);
+    }
+
+    /// <summary>
+    /// 窗口变窄、按钮面板可用宽度不足时，等比缩小按钮宽高与字号，并收紧按钮间距，
+    /// 保证六个控制按钮全部可见、不被右边缘裁掉，也不重叠。
+    /// </summary>
+    private void FitPlaybackButtonsToWidth()
+    {
+        if (_baseButtonWidths == null || _baseButtonWidths.Length == 0)
+            return;
+
+        var buttons = new[]
+        {
+            PlayModeBtn, PreviousTrackBtn, BackTenBtn, PlayPauseBtn, ForwardTenBtn, NextTrackBtn
+        };
+
+        // 用拉伸的父容器宽度作为可用宽度；按钮面板自身是居中收缩的，不能拿它自己的宽度。
+        double available = PlaybackControls.Bounds.Width;
+        // 容器尚未完成布局时 Bounds 为 0，跳过本次，等尺寸变化回调再算。
+        if (available <= 0)
+            return;
+
+        const double baseSpacing = 12;
+        double baseTotal = 0;
+        foreach (var w in _baseButtonWidths) baseTotal += w;
+        baseTotal += baseSpacing * (buttons.Length - 1);
+
+        // 留一点安全边距，避免贴边。
+        available -= 16;
+        double scale = baseTotal > 0 ? available / baseTotal : 1;
+        if (scale > 1) scale = 1;
+        // 缩得太小就保持下限，宁可挤一点也不缩成无法点按。
+        scale = Math.Max(scale, 0.55);
+
+        for (int i = 0; i < buttons.Length; i++)
+        {
+            double w = _baseButtonWidths[i] * scale;
+            buttons[i].Width = w;
+            buttons[i].MinWidth = w;
+            buttons[i].MinHeight = _baseButtonSize * scale;
+            double icon = (i == 3 ? _baseIconSize + 2 : _baseIconSize) * scale;
+            buttons[i].FontSize = icon;
+            buttons[i].CornerRadius = new CornerRadius(_baseCornerRadius * scale);
+        }
+
+        // 间距随宽度一起收紧，但不小于 4px，保证可分辨。
+        PlaybackButtonsPanel.Spacing = Math.Max(4, baseSpacing * scale);
     }
 
     private void UpdatePlaybackGlyphs(bool isPlaying)
@@ -1510,7 +1569,7 @@ public partial class MainView : UserControl
         {
             PreviousTrackBtn.Content = "◁|";
             BackTenBtn.Content = "⟲ 10";
-            PlayPauseBtn.Content = isPlaying ? "Ⅱ" : "▶";
+            PlayPauseBtn.Content = isPlaying ? "❚❚" : "▶";
             ForwardTenBtn.Content = "10 ⟳";
             NextTrackBtn.Content = "|▷";
         }
@@ -1518,7 +1577,7 @@ public partial class MainView : UserControl
         {
             PreviousTrackBtn.Content = "|◀";
             BackTenBtn.Content = "↶ 10";
-            PlayPauseBtn.Content = isPlaying ? "Ⅱ" : "▶";
+            PlayPauseBtn.Content = isPlaying ? "❚❚" : "▶";
             ForwardTenBtn.Content = "10 ↷";
             NextTrackBtn.Content = "▶|";
         }
@@ -1615,6 +1674,9 @@ public partial class MainView : UserControl
             ArtistText.TextAlignment = TextAlignment.Left;
             QueueText.TextAlignment = TextAlignment.Left;
         }
+
+        // 布局切换后面板宽度变化，延迟一帧按新可用宽度重排按钮尺寸。
+        Dispatcher.UIThread.Post(FitPlaybackButtonsToWidth, DispatcherPriority.Background);
     }
 
     // ------------------------------------------------------------------ 渲染循环
