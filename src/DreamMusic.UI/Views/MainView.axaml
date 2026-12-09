@@ -130,7 +130,7 @@
                             </Border>
 
                             <StackPanel x:Name="PlaybackControls" Grid.Row="1" Spacing="4"
-                                        VerticalAlignment="Center">
+                                        HorizontalAlignment="Stretch" VerticalAlignment="Center">
                                 <Grid x:Name="PlaybackProgressRow" ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
                                     <TextBlock x:Name="TimeCurText" Grid.Column="0" Text="0:00"
                                                VerticalAlignment="Center" Opacity="0.8"/>

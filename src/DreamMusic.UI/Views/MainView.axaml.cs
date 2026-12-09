@@ -244,7 +244,8 @@ public partial class MainView : UserControl
         UpdatePlayModeButton();
         PlayerLayout.SizeChanged += (_, _) => UpdatePlayerLayout();
         MainScrollViewer.SizeChanged += (_, _) => UpdatePlayerLayout();
-        PlaybackControls.SizeChanged += (_, _) => FitPlaybackButtonsToWidth();
+        PlaybackControls.SizeChanged += (_, _) =>
+            Dispatcher.UIThread.Post(FitPlaybackButtonsToWidth, DispatcherPriority.Background);
 
         AttachedToVisualTree += OnAttached;
         DetachedFromVisualTree += OnDetached;
@@ -1776,8 +1777,10 @@ public partial class MainView : UserControl
         available -= 16;
         double scale = baseTotal > 0 ? available / baseTotal : 1;
         if (scale > 1) scale = 1;
-        // 缩得太小就保持下限，宁可挤一点也不缩成无法点按。
-        scale = Math.Max(scale, 0.55);
+        // 不设硬下限：窗口再窄也按可用宽精确收缩，宁可变小也要整组放得下，
+        // 否则总宽超出可用区、居中后左右同时溢出，中间暂停键会被拦一半。
+        // 只在极端窄窗口保留一个很小的下限，避免缩到不可见。
+        scale = Math.Max(scale, 0.35);
 
         for (int i = 0; i < buttons.Length; i++)
         {
