@@ -816,7 +816,7 @@ public partial class MainView : UserControl
     /// <summary>
     /// 按一个本地真实路径直接加载并播放（曲库 / 收藏列表点歌即播用）。
     /// 不依赖 IStorageFile；Windows 路径直接可用。playlistIndex 仅用于更新队列计数，
-    /// 传 -1 表示来自曲库 / 收藏，不计入当前播放清单序号。
+    /// 传 -1 表示来自曲库 / 收藏：会自动把这首歌登记进播放队列，使下一首 / 自动切歌可用。
     /// </summary>
     private async Task PlayFromPathAsync(string path, int playlistIndex = -1)
     {
@@ -832,15 +832,21 @@ public partial class MainView : UserControl
         RefreshTimer();
         _activeAudioCachePath = IsAudioCachePath(path) ? path : null;
         CleanAudioCache(_activeAudioCachePath);
-        if (playlistIndex >= 0) _playlistIndex = playlistIndex;
+
+        // 来自曲库 / 收藏的直接播放：自动把本曲登记进队列并定位到它，
+        // 这样点下一首、播完自动切歌都有队列可走，无需先手动“＋”。
+        if (playlistIndex < 0)
+        {
+            playlistIndex = await RegisterPathInQueueAsync(path);
+        }
+        _playlistIndex = playlistIndex;
 
         if (track.Duration <= TimeSpan.Zero)
             track = track with { Duration = _player.Duration };
 
         _track = track;
         ApplyTrackToUi(track);
-        if (playlistIndex >= 0)
-            QueueText.Text = $"播放列表  {playlistIndex + 1} / {_playlist.Count}";
+        QueueText.Text = $"播放列表  {playlistIndex + 1} / {_playlist.Count}";
 
         _lines = await _experimental.ResolveLyricsAsync(track, true);
         PushLyricsToPanels();
@@ -850,6 +856,38 @@ public partial class MainView : UserControl
         RefreshTimer();
         RenderFrame(0.016);
         SetStatus(string.Empty);
+    }
+
+    /// <summary>
+    /// 把一个本地路径登记进播放队列：已在队列则返回其索引，否则追加到末尾并返回新索引。
+    /// 仅记录引用，不复制 / 搬迁源文件。
+    /// </summary>
+    private async Task<int> RegisterPathInQueueAsync(string path)
+    {
+        var top = TopLevel.GetTopLevel(this);
+        // 先按路径在现有队列里找，避免重复登记
+        for (int i = 0; i < _playlist.Count; i++)
+        {
+            string? existing = _playlist[i].TryGetLocalPath();
+            if (string.Equals(existing, path, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+
+        if (top != null)
+        {
+            try
+            {
+                var file = await top.StorageProvider.TryGetFileFromPathAsync(new Uri(path));
+                if (file != null)
+                {
+                    _playlist.Add(file);
+                    RefreshQueueList();
+                    return _playlist.Count - 1;
+                }
+            }
+            catch { /* 取不到 IStorageFile 也不影响播放，队列仅用于切歌序号 */ }
+        }
+        return 0; // 取不到文件时退回首项序号，不阻断播放
     }
 
     private IAudioPlayer CreatePlayer()
