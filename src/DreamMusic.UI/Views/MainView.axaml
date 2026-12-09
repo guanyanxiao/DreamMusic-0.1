@@ -591,8 +591,15 @@
                         <TextBlock Text="收藏列表" FontSize="18" FontWeight="SemiBold" Foreground="White"/>
                         <Button x:Name="FavoritesCloseBtn" Content="关闭" Classes="playerControl" Grid.Column="1"/>
                     </Grid>
-                    <TextBlock Text="只记录歌曲信息，不复制文件。点歌即播，点 ♡ 取消收藏。"
+                    <TextBlock Text="只记录歌曲信息，不复制文件。点歌即播，点 ♥ 取消收藏。"
                                FontSize="12" Opacity="0.7" Foreground="White" TextWrapping="Wrap"/>
+                    <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,4,0,0">
+                        <TextBlock Text="歌曲" FontSize="12" Opacity="0.7" Foreground="White" VerticalAlignment="Center"/>
+                        <TextBlock Text="播放" FontSize="12" Opacity="0.7" Foreground="White" Grid.Column="1"
+                                   HorizontalAlignment="Center" Width="40"/>
+                        <TextBlock Text="取消" FontSize="12" Opacity="0.7" Foreground="White" Grid.Column="2"
+                                   HorizontalAlignment="Center" Width="40"/>
+                    </Grid>
                     <ScrollViewer MaxHeight="600" VerticalScrollBarVisibility="Auto">
                         <ItemsControl x:Name="FavoritesList"/>
                     </ScrollViewer>
@@ -609,8 +616,17 @@
                         <Button x:Name="LibraryScanBtn" Content="扫描文件夹" Classes="playerControl" Grid.Column="1" Margin="4,0,0,0"/>
                         <Button x:Name="LibraryCloseBtn" Content="关闭" Classes="playerControl" Grid.Column="2" Margin="4,0,0,0"/>
                     </Grid>
-                    <TextBlock Text="只记录歌曲信息，不复制文件。点歌即播，可加入当前播放队列。"
+                    <TextBlock Text="只记录歌曲信息，不复制文件。点歌即播，可加入当前播放队列，点心收藏。"
                                FontSize="12" Opacity="0.7" Foreground="White" TextWrapping="Wrap"/>
+                    <Grid ColumnDefinitions="*,Auto,Auto,Auto" Margin="0,4,0,0">
+                        <TextBlock Text="歌曲" FontSize="12" Opacity="0.7" Foreground="White" VerticalAlignment="Center"/>
+                        <TextBlock Text="播放" FontSize="12" Opacity="0.7" Foreground="White" Grid.Column="1"
+                                   HorizontalAlignment="Center" Width="40"/>
+                        <TextBlock Text="加列表" FontSize="12" Opacity="0.7" Foreground="White" Grid.Column="2"
+                                   HorizontalAlignment="Center" Width="40"/>
+                        <TextBlock Text="收藏" FontSize="12" Opacity="0.7" Foreground="White" Grid.Column="3"
+                                   HorizontalAlignment="Center" Width="40"/>
+                    </Grid>
                     <ScrollViewer MaxHeight="600" VerticalScrollBarVisibility="Auto">
                         <ItemsControl x:Name="LibraryList"/>
                     </ScrollViewer>

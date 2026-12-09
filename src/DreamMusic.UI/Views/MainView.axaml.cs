@@ -1850,7 +1850,7 @@ public partial class MainView : UserControl
         FavoriteBtn.Content = fav ? "♥" : "♡";
         FavoriteBtn.Foreground = fav
             ? new SolidColorBrush(Color.Parse("#FFFF5A76"))
-            : Brushes.White;
+            : new SolidColorBrush(Color.Parse("#FFB03A4E"));
     }
 
     private void FavoriteBtn_Click(object? sender, RoutedEventArgs e)
@@ -1862,9 +1862,15 @@ public partial class MainView : UserControl
         }
 
         string path = CurrentTrackPath!;
+        ToggleFavoriteByPath(path, _track.Title, _track.Artist, _track.Album);
+        RefreshFavoriteHeart();
+    }
+
+    /// <summary>按文件路径切换收藏（曲库/收藏列表行内心按钮复用），仅记录不搬文件。</summary>
+    private void ToggleFavoriteByPath(string path, string? title, string? artist, string? album)
+    {
         var existing = _settings.Favorites.FirstOrDefault(e =>
             string.Equals(e.Path, path, StringComparison.OrdinalIgnoreCase));
-
         if (existing != null)
         {
             _settings.Favorites.Remove(existing);
@@ -1872,16 +1878,11 @@ public partial class MainView : UserControl
         }
         else
         {
-            _settings.Favorites.Add(new LibraryEntry(
-                path, _track.Title, _track.Artist, _track.Album));
+            _settings.Favorites.Add(new LibraryEntry(path, title, artist, album));
             SetStatus("已收藏");
         }
-
         _settings.Save();
-        RefreshFavoriteHeart();
     }
-
-    // ===== 播放队列面板 =====
 
     private void RefreshQueueList()
     {
@@ -1989,7 +1990,13 @@ public partial class MainView : UserControl
                 try { await PlayFromPathAsync(entry.Path); }
                 catch (Exception ex) { SetStatus("播放失败：" + ex.Message); }
             };
-            var unfavBtn = new Button { Content = "♡", Classes = { "playerControl" }, MinWidth = 40 };
+            var unfavBtn = new Button
+            {
+                Content = "♥",
+                Classes = { "playerControl" },
+                MinWidth = 40,
+                Foreground = new SolidColorBrush(Color.Parse("#FFFF5A76"))
+            };
             ToolTip.SetTip(unfavBtn, "取消收藏");
             unfavBtn.Click += (_, _) =>
             {
@@ -2030,6 +2037,7 @@ public partial class MainView : UserControl
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var nameBlock = new TextBlock
             {
                 Text = string.IsNullOrWhiteSpace(entry.Title) ? entry.Path : $"{entry.Title} — {entry.Artist}",
@@ -2052,12 +2060,32 @@ public partial class MainView : UserControl
                 AddPathToPlaylist(entry.Path);
                 SetStatus("已加入播放队列");
             };
+            bool fav = IsFavorited(entry.Path);
+            var favBtn = new Button
+            {
+                Content = fav ? "♥" : "♡",
+                Classes = { "playerControl" },
+                MinWidth = 40,
+                Foreground = new SolidColorBrush(Color.Parse(fav ? "#FFFF5A76" : "#FFB03A4E"))
+            };
+            ToolTip.SetTip(favBtn, fav ? "取消收藏" : "收藏");
+            favBtn.Click += (_, _) =>
+            {
+                ToggleFavoriteByPath(entry.Path, entry.Title, entry.Artist, entry.Album);
+                bool nowFav = IsFavorited(entry.Path);
+                favBtn.Content = nowFav ? "♥" : "♡";
+                favBtn.Foreground = new SolidColorBrush(Color.Parse(nowFav ? "#FFFF5A76" : "#FFB03A4E"));
+                ToolTip.SetTip(favBtn, nowFav ? "取消收藏" : "收藏");
+                RefreshFavoriteHeart();
+            };
             Grid.SetColumn(nameBlock, 0);
             Grid.SetColumn(playBtn, 1);
             Grid.SetColumn(addQueueBtn, 2);
+            Grid.SetColumn(favBtn, 3);
             row.Children.Add(nameBlock);
             row.Children.Add(playBtn);
             row.Children.Add(addQueueBtn);
+            row.Children.Add(favBtn);
             LibraryList.Items.Add(row);
         }
     }
