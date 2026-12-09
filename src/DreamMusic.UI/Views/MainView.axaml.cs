@@ -858,7 +858,23 @@ public partial class MainView : UserControl
             : new RowDefinitions("Auto,*");
         ApplyModuleVisibility();
         InlineLyric.SetExpandedMode(!_controlsVisible);
-        ToggleLyricsBtn.Content = _lyricsVisible ? "词" : "词×";
+
+        // 始终显示“词”，不再使用“词×”；隐藏时变黑并降低透明度（灰色观感），显示时恢复图标色
+        ToggleLyricsBtn.Content = "词";
+        if (!_lyricsVisible)
+        {
+            ToggleLyricsBtn.Foreground = Brushes.Black;
+            ToggleLyricsBtn.Opacity = 0.6;
+        }
+        else
+        {
+            ToggleLyricsBtn.Opacity = 1.0;
+            if (Color.TryParse(_settings.PlayerIconColor, out var iconColor))
+                ToggleLyricsBtn.Foreground = new SolidColorBrush(iconColor);
+            else
+                ToggleLyricsBtn.Foreground = Brushes.White;
+        }
+
         ToolTip.SetTip(ToggleLyricsBtn, _lyricsVisible ? "隐藏歌词" : "显示歌词");
         ToolTip.SetTip(
             TogglePlaybackControlsBtn,
