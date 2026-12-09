@@ -1896,14 +1896,16 @@ public partial class MainView : UserControl
             var file = _playlist[i];
             bool isCurrent = idx == _playlistIndex;
 
-            var row = new Grid { ColumnDefinitions = "*,Auto", Margin = new Thickness(0, 2) };
+            var row = new Grid { Margin = new Thickness(0, 2) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var nameBlock = new TextBlock
             {
                 Text = file.Name,
                 Foreground = isCurrent ? new SolidColorBrush(Color.Parse("#FF7EC8FF")) : Brushes.White,
                 FontWeight = isCurrent ? FontWeight.SemiBold : FontWeight.Normal,
                 TextWrapping = TextWrapping.Wrap,
-                VerticalAlignment = VerticalAlignment.Center,
+                VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
                 Margin = new Thickness(4, 4)
             };
             var playBtn = new Button { Content = "▶", Classes = { "playerControl" }, MinWidth = 40 };
@@ -1969,13 +1971,16 @@ public partial class MainView : UserControl
 
         foreach (var entry in _settings.Favorites.ToList())
         {
-            var row = new Grid { ColumnDefinitions = "*,Auto,Auto", Margin = new Thickness(0, 2) };
+            var row = new Grid { Margin = new Thickness(0, 2) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var nameBlock = new TextBlock
             {
                 Text = string.IsNullOrWhiteSpace(entry.Title) ? entry.Path : $"{entry.Title} — {entry.Artist}",
                 Foreground = Brushes.White,
                 TextWrapping = TextWrapping.Wrap,
-                VerticalAlignment = VerticalAlignment.Center,
+                VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
                 Margin = new Thickness(4, 4)
             };
             var playBtn = new Button { Content = "▶", Classes = { "playerControl" }, MinWidth = 40 };
@@ -2021,13 +2026,16 @@ public partial class MainView : UserControl
 
         foreach (var entry in _settings.Library.ToList())
         {
-            var row = new Grid { ColumnDefinitions = "*,Auto,Auto", Margin = new Thickness(0, 2) };
+            var row = new Grid { Margin = new Thickness(0, 2) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var nameBlock = new TextBlock
             {
                 Text = string.IsNullOrWhiteSpace(entry.Title) ? entry.Path : $"{entry.Title} — {entry.Artist}",
                 Foreground = Brushes.White,
                 TextWrapping = TextWrapping.Wrap,
-                VerticalAlignment = VerticalAlignment.Center,
+                VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
                 Margin = new Thickness(4, 4)
             };
             var playBtn = new Button { Content = "▶", Classes = { "playerControl" }, MinWidth = 40 };
