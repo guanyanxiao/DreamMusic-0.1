@@ -95,6 +95,13 @@ public partial class MainView : UserControl
     private int _playlistIndex = -1;
     // 播放模式：0=顺序(列表循环) 1=单曲循环 2=随机 3=倒序 4=播完即停
     private int _playModeIndex = 0;
+
+    // ===== 一次性待播队列（＋添加到播放列表）=====
+    // 与旧 _playlist（文件多选/扫描建立的持久队列）分离。
+    // _upNext 是“加到下一首”的一次性队列：播一次弹出一首，吃完后回到曲库顺序。
+    private readonly List<IStorageFile> _upNext = new();
+    // 记录最后一首入列曲在曲库中的位置：列表吃完后从它后面继续顺序播。
+    private int _lastQueuedLibraryIndex = -1;
     private static readonly string[] PlayModeGlyphs = { "⟳", "🔂", "🔀", "⇣", "■" };
     private static readonly string[] PlayModeNames =
     {
@@ -847,7 +854,13 @@ public partial class MainView : UserControl
 
         _track = track;
         ApplyTrackToUi(track);
-        QueueText.Text = $"播放列表  {playlistIndex + 1} / {_playlist.Count}";
+        // 底部计数：曲库模式显示待播队列剩余；旧持久队列模式显示队列位置。
+        if (playlistIndex >= 0)
+            QueueText.Text = $"播放列表  {playlistIndex + 1} / {_playlist.Count}";
+        else
+            QueueText.Text = _upNext.Count > 0
+                ? $"待播 {_upNext.Count} 首"
+                : "曲库播放";
 
         _lines = await _experimental.ResolveLyricsAsync(track, true);
         PushLyricsToPanels();
@@ -905,6 +918,14 @@ public partial class MainView : UserControl
         {
             if (_player == null || !ReferenceEquals(sender, _player)) return;
 
+            // 一次性待播队列（＋加到下一首）非空：优先弹出队首播放，播一次吃掉一首。
+            // 列表一旦有内容，随机/单曲循环/播完即停等模式键一律不再生效，只按队列顺序播。
+            if (_upNext.Count > 0)
+            {
+                _ = PlayUpNextHeadAsync();
+                return;
+            }
+
             // 单曲循环：播完原地重播
             if (_playModeIndex == 1)
             {
@@ -928,12 +949,11 @@ public partial class MainView : UserControl
                 return;
             }
 
-            // 队列有内容：在队列内自动切（队列存在时随机不生效，按顺序走）。
-            if (_playlist.Count > 0)
+            // 旧持久队列（文件多选/扫描建立）有内容：在队列内自动切。
+            if (_playlist.Count > 0 && _playlistIndex >= 0)
             {
                 if (_playlist.Count == 1)
                 {
-                    // 队列仅一首：顺序模式循环重播本首；倒序/随机不在此触发
                     _player.Seek(TimeSpan.Zero);
                     _player.Play();
                     UpdatePlayButton();
@@ -945,7 +965,6 @@ public partial class MainView : UserControl
                 int next = ResolveAutoNextIndex();
                 if (next < 0)
                 {
-                    // 倒序走到头：停在第一首
                     _player.Pause();
                     _player.Seek(TimeSpan.Zero);
                     UpdatePlayButton();
@@ -958,9 +977,33 @@ public partial class MainView : UserControl
                 return;
             }
 
-            // 队列空：按曲库顺序自动切（随机模式下从整个曲库随机抽）。
+            // 待播队列与持久队列都空：按曲库顺序自动切。
             _ = PlayLibraryNeighborAsync(1);
         });
+    }
+
+    /// <summary>
+    /// 弹出 _upNext 队首播放并从队列移除（一次性，播一次吃掉一首）。
+    /// </summary>
+    private async Task PlayUpNextHeadAsync()
+    {
+        if (_upNext.Count == 0) return;
+        var file = _upNext[0];
+        _upNext.RemoveAt(0);
+        RefreshUpNextList();
+        try
+        {
+            string? path = file.TryGetLocalPath();
+            path ??= await CopyToAudioCacheAsync(file);
+            await PlayFromPathAsync(path, -1, autoRegister: false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("切换待播队列失败：" + ex.Message);
+            _player?.Pause();
+            UpdatePlayButton();
+            RefreshTimer();
+        }
     }
 
     // 自动切歌：返回下一首索引；倒序走到头返回 -1
@@ -996,7 +1039,21 @@ public partial class MainView : UserControl
 
     private async void NavigatePlaylistAsync(int offset)
     {
-        // 队列有内容：在队列内切歌（队列存在时随机不生效，按顺序走）。
+        // 上一首(-1)：永远回曲库当前曲的上一首，不消费待播队列。
+        if (offset < 0)
+        {
+            await PlayLibraryNeighborAsync(-1);
+            return;
+        }
+
+        // 下一首(+1)：待播队列非空 → 弹出队首播放并吃掉；
+        if (_upNext.Count > 0)
+        {
+            await PlayUpNextHeadAsync();
+            return;
+        }
+
+        // 旧持久队列（文件多选/扫描）有内容：在队列内切歌。
         if (_playlist.Count > 0 && _playlistIndex >= 0)
         {
             if (_playlist.Count == 1)
@@ -1024,7 +1081,7 @@ public partial class MainView : UserControl
             return;
         }
 
-        // 队列空：回落到曲库，按曲库显示顺序循环切；此时若开随机则从整个曲库随机抽。
+        // 都空：回落到曲库，按曲库显示顺序循环切。
         await PlayLibraryNeighborAsync(offset);
     }
 
@@ -1057,7 +1114,16 @@ public partial class MainView : UserControl
         }
 
         int target;
-        if (_playModeIndex == 2 && lib.Count > 1) // 随机：仅队列空、面对整个曲库时生效
+        // 待播队列刚吃完：从“最后入列曲在曲库的位置”之后继续顺序播。
+        // 仅在下一首(+1)且记录有效时使用；上一首(-1)仍按当前曲回退。
+        if (offset > 0 && _upNext.Count == 0 && _lastQueuedLibraryIndex >= 0)
+        {
+            int baseIdx = _lastQueuedLibraryIndex;
+            target = ((baseIdx + offset) % lib.Count + lib.Count) % lib.Count;
+            // 接完一次后清除锚点，避免下次又从这里跳
+            _lastQueuedLibraryIndex = -1;
+        }
+        else if (_playModeIndex == 2 && lib.Count > 1) // 随机：仅曲库模式生效
         {
             do { target = Random.Shared.Next(lib.Count); } while (target == curIdx);
         }
@@ -1974,18 +2040,20 @@ public partial class MainView : UserControl
         _settings.Save();
     }
 
-    private void RefreshQueueList()
+    // 播放列表面板渲染一次性待播队列 _upNext（＋加到下一首）。
+    private void RefreshQueueList() => RefreshUpNextList();
+
+    private void RefreshUpNextList()
     {
         QueueList.Items.Clear();
-        QueueSummaryText.Text = _playlist.Count == 0
-            ? "当前没有播放队列"
-            : $"共 {_playlist.Count} 首，当前第 {(_playlistIndex >= 0 ? _playlistIndex + 1 : 0)} 首";
+        QueueSummaryText.Text = _upNext.Count == 0
+            ? "当前没有待播歌曲"
+            : $"待播 {_upNext.Count} 首，按顺序播放，播完自动回到曲库";
 
-        for (int i = 0; i < _playlist.Count; i++)
+        for (int i = 0; i < _upNext.Count; i++)
         {
             int idx = i;
-            var file = _playlist[i];
-            bool isCurrent = idx == _playlistIndex;
+            var file = _upNext[i];
 
             var row = new Grid { Margin = new Thickness(0, 2) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -1993,16 +2061,21 @@ public partial class MainView : UserControl
             var nameBlock = new TextBlock
             {
                 Text = file.Name,
-                Foreground = isCurrent ? new SolidColorBrush(Color.Parse("#FF7EC8FF")) : Brushes.White,
-                FontWeight = isCurrent ? FontWeight.SemiBold : FontWeight.Normal,
+                Foreground = Brushes.White,
                 TextWrapping = TextWrapping.Wrap,
                 VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
                 Margin = new Thickness(4, 4)
             };
+            // 点列表里的某首：仅跳转播放，不移除队列（播完仍按一次性队列顺序弹出）。
             var playBtn = new Button { Content = "▶", Classes = { "playerControl" }, MinWidth = 40 };
             playBtn.Click += async (_, _) =>
             {
-                try { await LoadPlaylistTrackAsync(idx); }
+                try
+                {
+                    string? path = file.TryGetLocalPath();
+                    path ??= await CopyToAudioCacheAsync(file);
+                    await PlayFromPathAsync(path, -1, autoRegister: false);
+                }
                 catch (Exception ex) { SetStatus("切歌失败：" + ex.Message); }
             };
             Grid.SetColumn(nameBlock, 0);
@@ -2077,7 +2150,7 @@ public partial class MainView : UserControl
             var playBtn = new Button { Content = "▶", Classes = { "playerControl" }, MinWidth = 40 };
             playBtn.Click += async (_, _) =>
             {
-                try { await PlayFromPathAsync(entry.Path); }
+                try { await PlayFromPathAsync(entry.Path, -1, autoRegister: false); }
                 catch (Exception ex) { SetStatus("播放失败：" + ex.Message); }
             };
             var unfavBtn = new Button
@@ -2140,7 +2213,7 @@ public partial class MainView : UserControl
             ToolTip.SetTip(playBtn, "立即播放");
             playBtn.Click += async (_, _) =>
             {
-                try { await PlayFromPathAsync(entry.Path); }
+                try { await PlayFromPathAsync(entry.Path, -1, autoRegister: false); }
                 catch (Exception ex) { SetStatus("播放失败：" + ex.Message); }
             };
             var addQueueBtn = new Button { Content = "＋", Classes = { "playerControl" }, MinWidth = 40 };
@@ -2194,29 +2267,23 @@ public partial class MainView : UserControl
                 return;
             }
 
-            // 酷狗式“添加到播放列表”：不去重，点一次加一次；
-            // 插到当前曲后面（加到下一首），点 N 次就连续排 N 个副本，
-            // 当前曲播完后按队列顺序连播 N 遍。
-            // 无当前曲（队列空）时追加到末尾。
-            int insertAt;
-            if (_playlistIndex >= 0 && _playlistIndex < _playlist.Count)
+            // 酷狗式“加到下一首”：不去重，点一次加一次；新插入的排到队首（紧跟当前曲之后），
+            // 已排队的往后顺延。即第二次添加会排在上次添加的前面，上次的被挤到后面播。
+            // 一次性队列：播一次弹出一首，吃完后回到曲库顺序。
+            _upNext.Insert(0, file);
+
+            // 记录该入列曲在曲库中的位置，列表吃完后从它后面继续顺序播。
+            for (int i = 0; i < _settings.Library.Count; i++)
             {
-                // 插到当前曲紧后面；当前曲因前面插入而后移，
-                // _playlistIndex 同步 +1，使高亮仍落在正在播放的这首上。
-                insertAt = _playlistIndex + 1;
-                _playlist.Insert(insertAt, file);
-                _playlistIndex++;
-            }
-            else
-            {
-                insertAt = _playlist.Count;
-                _playlist.Add(file);
-                _playlistIndex = _playlist.Count - 1;
+                if (string.Equals(_settings.Library[i].Path, path, StringComparison.OrdinalIgnoreCase))
+                {
+                    _lastQueuedLibraryIndex = i;
+                    break;
+                }
             }
 
-            QueueText.Text = $"播放列表  {Math.Max(1, _playlistIndex + 1)} / {_playlist.Count}";
-            RefreshQueueList();
-            SetStatus($"已加入队列（第 {insertAt + 1} 位）");
+            RefreshUpNextList();
+            SetStatus($"已加入待播队列（共 {_upNext.Count} 首）");
         }
         catch (Exception ex)
         {
