@@ -64,6 +64,7 @@ public sealed record TrackInfo(
 
 public sealed record LyricSyllable(
     TimeSpan StartTime,
+    TimeSpan EndTime,
     string Text
 );
 
