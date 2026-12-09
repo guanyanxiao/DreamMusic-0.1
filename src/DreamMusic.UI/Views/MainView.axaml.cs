@@ -98,9 +98,11 @@ public partial class MainView : UserControl
 
     // ===== 一次性待播队列（＋添加到播放列表）=====
     // 与旧 _playlist（文件多选/扫描建立的持久队列）分离。
-    // _upNext 是“加到下一首”的一次性队列：播一次弹出一首，吃完后回到曲库顺序。
+    // _upNext 是“加到下一首”的一次性队列：播一次弹出一首，吃完后回到当前源（曲库/收藏）顺序。
     private readonly List<IStorageFile> _upNext = new();
-    // 记录最后一首入列曲在曲库中的位置：列表吃完后从它后面继续顺序播。
+    // 当前播放源：0=曲库(Library)，1=收藏(Favorites)。上一首/下一首/续播都在当前源内切。
+    private int _sourceKind = 0;
+    // 记录最后一首入列曲在当前源列表中的位置：列表吃完后从它后面继续顺序播。
     private int _lastQueuedLibraryIndex = -1;
     private static readonly string[] PlayModeGlyphs = { "⟳", "🔂", "🔀", "⇣", "■" };
     private static readonly string[] PlayModeNames =
@@ -854,13 +856,13 @@ public partial class MainView : UserControl
 
         _track = track;
         ApplyTrackToUi(track);
-        // 底部计数：曲库模式显示待播队列剩余；旧持久队列模式显示队列位置。
+        // 底部计数：叠加队列模式显示待播剩余；当前源模式显示源名；旧持久队列模式显示队列位置。
         if (playlistIndex >= 0)
             QueueText.Text = $"播放列表  {playlistIndex + 1} / {_playlist.Count}";
         else
             QueueText.Text = _upNext.Count > 0
                 ? $"待播 {_upNext.Count} 首"
-                : "曲库播放";
+                : (_sourceKind == 1 ? "收藏播放" : "曲库播放");
 
         _lines = await _experimental.ResolveLyricsAsync(track, true);
         PushLyricsToPanels();
@@ -1085,17 +1087,21 @@ public partial class MainView : UserControl
         await PlayLibraryNeighborAsync(offset);
     }
 
+    /// <summary>当前播放源列表：0=曲库，1=收藏。上一首/下一首/续播都在当前源内切。</summary>
+    private List<LibraryEntry> CurrentSourceList() =>
+        _sourceKind == 1 ? _settings.Favorites : _settings.Library;
+
     /// <summary>
-    /// 队列为空时的切歌：以当前在播曲在曲库列表中的位置为基准，
-    /// 顺序模式按 offset 相邻循环切；随机模式从整个曲库随机抽一首（不重复当前）。
+    /// 队列为空时的切歌：以当前在播曲在当前源（曲库/收藏）列表中的位置为基准，
+    /// 顺序按 offset 相邻循环切；随机模式从整个源随机抽一首（不重复当前）。
     /// 仅记录引用，不复制 / 搬迁源文件。
     /// </summary>
     private async Task PlayLibraryNeighborAsync(int offset)
     {
-        var lib = _settings.Library;
+        var lib = CurrentSourceList();
         if (lib.Count == 0)
         {
-            SetStatus("曲库为空，先扫描文件夹添加歌曲");
+            SetStatus(_sourceKind == 1 ? "收藏列表为空，先收藏歌曲" : "曲库为空，先扫描文件夹添加歌曲");
             return;
         }
 
@@ -2048,7 +2054,7 @@ public partial class MainView : UserControl
         QueueList.Items.Clear();
         QueueSummaryText.Text = _upNext.Count == 0
             ? "当前没有待播歌曲"
-            : $"待播 {_upNext.Count} 首，按顺序播放，播完自动回到曲库";
+            : $"待播 {_upNext.Count} 首，按顺序播放，播完自动回到{( _sourceKind == 1 ? "收藏" : "曲库")}续播";
 
         for (int i = 0; i < _upNext.Count; i++)
         {
@@ -2150,7 +2156,11 @@ public partial class MainView : UserControl
             var playBtn = new Button { Content = "▶", Classes = { "playerControl" }, MinWidth = 40 };
             playBtn.Click += async (_, _) =>
             {
-                try { await PlayFromPathAsync(entry.Path, -1, autoRegister: false); }
+                try
+                {
+                    _sourceKind = 1; // 收藏是独立源：上一首/下一首在收藏列表内切
+                    await PlayFromPathAsync(entry.Path, -1, autoRegister: false);
+                }
                 catch (Exception ex) { SetStatus("播放失败：" + ex.Message); }
             };
             var unfavBtn = new Button
@@ -2213,7 +2223,11 @@ public partial class MainView : UserControl
             ToolTip.SetTip(playBtn, "立即播放");
             playBtn.Click += async (_, _) =>
             {
-                try { await PlayFromPathAsync(entry.Path, -1, autoRegister: false); }
+                try
+                {
+                    _sourceKind = 0; // 曲库源
+                    await PlayFromPathAsync(entry.Path, -1, autoRegister: false);
+                }
                 catch (Exception ex) { SetStatus("播放失败：" + ex.Message); }
             };
             var addQueueBtn = new Button { Content = "＋", Classes = { "playerControl" }, MinWidth = 40 };
@@ -2269,16 +2283,27 @@ public partial class MainView : UserControl
 
             // 酷狗式“加到下一首”：不去重，点一次加一次；新插入的排到队首（紧跟当前曲之后），
             // 已排队的往后顺延。即第二次添加会排在上次添加的前面，上次的被挤到后面播。
-            // 一次性队列：播一次弹出一首，吃完后回到曲库顺序。
+            // 一次性队列：播一次弹出一首，吃完后回到当前源（曲库/收藏），从叠加前在播曲后面续播。
+            bool wasEmpty = _upNext.Count == 0;
             _upNext.Insert(0, file);
 
-            // 记录该入列曲在曲库中的位置，列表吃完后从它后面继续顺序播。
-            for (int i = 0; i < _settings.Library.Count; i++)
+            // 首次叠加（队列由空变非空）：记录叠加前在播曲在当前源的位置，
+            // 吃完后从它后面继续顺序播；后续再叠加不覆盖此锚点。
+            if (wasEmpty)
             {
-                if (string.Equals(_settings.Library[i].Path, path, StringComparison.OrdinalIgnoreCase))
+                _lastQueuedLibraryIndex = -1;
+                string? cur = CurrentTrackPath;
+                var src = CurrentSourceList();
+                if (!string.IsNullOrWhiteSpace(cur))
                 {
-                    _lastQueuedLibraryIndex = i;
-                    break;
+                    for (int i = 0; i < src.Count; i++)
+                    {
+                        if (string.Equals(src[i].Path, cur, StringComparison.OrdinalIgnoreCase))
+                        {
+                            _lastQueuedLibraryIndex = i;
+                            break;
+                        }
+                    }
                 }
             }
 
