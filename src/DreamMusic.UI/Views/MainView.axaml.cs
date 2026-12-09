@@ -816,9 +816,10 @@ public partial class MainView : UserControl
     /// <summary>
     /// 按一个本地真实路径直接加载并播放（曲库 / 收藏列表点歌即播用）。
     /// 不依赖 IStorageFile；Windows 路径直接可用。playlistIndex 仅用于更新队列计数，
-    /// 传 -1 表示来自曲库 / 收藏：会自动把这首歌登记进播放队列，使下一首 / 自动切歌可用。
+    /// 传 -1 表示来自曲库 / 收藏：默认自动把这首歌登记进播放队列，使下一首 / 自动切歌可用。
+    /// autoRegister=false 时不登记进队列（用于队列空时按曲库顺序相邻切歌，保持队列为空）。
     /// </summary>
-    private async Task PlayFromPathAsync(string path, int playlistIndex = -1)
+    private async Task PlayFromPathAsync(string path, int playlistIndex = -1, bool autoRegister = true)
     {
         SetStatus("正在读取…");
 
@@ -835,7 +836,7 @@ public partial class MainView : UserControl
 
         // 来自曲库 / 收藏的直接播放：自动把本曲登记进队列并定位到它，
         // 这样点下一首、播完自动切歌都有队列可走，无需先手动“＋”。
-        if (playlistIndex < 0)
+        if (playlistIndex < 0 && autoRegister)
         {
             playlistIndex = await RegisterPathInQueueAsync(path);
         }
@@ -927,8 +928,20 @@ public partial class MainView : UserControl
                 return;
             }
 
-            if (_playlist.Count > 1)
+            // 队列有内容：在队列内自动切（队列存在时随机不生效，按顺序走）。
+            if (_playlist.Count > 0)
             {
+                if (_playlist.Count == 1)
+                {
+                    // 队列仅一首：顺序模式循环重播本首；倒序/随机不在此触发
+                    _player.Seek(TimeSpan.Zero);
+                    _player.Play();
+                    UpdatePlayButton();
+                    RefreshTimer();
+                    RenderFrame(0.016);
+                    return;
+                }
+
                 int next = ResolveAutoNextIndex();
                 if (next < 0)
                 {
@@ -945,11 +958,8 @@ public partial class MainView : UserControl
                 return;
             }
 
-            _player.Pause();
-            _player.Seek(TimeSpan.Zero);
-            UpdatePlayButton();
-            RefreshTimer();
-            RenderFrame(0.016);
+            // 队列空：按曲库顺序自动切（随机模式下从整个曲库随机抽）。
+            _ = PlayLibraryNeighborAsync(1);
         });
     }
 
@@ -959,13 +969,9 @@ public partial class MainView : UserControl
         int len = _playlist.Count;
         if (len == 0) return -1;
 
+        // 队列存在时随机不生效：随机仅在队列空、面对整个曲库时由 PlayLibraryNeighborAsync 处理。
         switch (_playModeIndex)
         {
-            case 2: // 随机播放
-                if (len == 1) return 0;
-                int r;
-                do { r = Random.Shared.Next(len); } while (r == _playlistIndex);
-                return r;
             case 3: // 倒序：往编号小的方向走，到头停
                 return _playlistIndex > 0 ? _playlistIndex - 1 : -1;
             default: // 顺序(列表循环)：往下走，到尾回开头
@@ -990,26 +996,80 @@ public partial class MainView : UserControl
 
     private async void NavigatePlaylistAsync(int offset)
     {
-        if (_playlist.Count == 0 || _playlistIndex < 0)
+        // 队列有内容：在队列内切歌（队列存在时随机不生效，按顺序走）。
+        if (_playlist.Count > 0 && _playlistIndex >= 0)
         {
-            SetStatus("请先打开歌曲或多选音频建立播放列表");
+            if (_playlist.Count == 1)
+            {
+                _player?.Seek(TimeSpan.Zero);
+                _player?.Play();
+                UpdatePlayButton();
+                RefreshTimer();
+                RenderFrame(0.016);
+                return;
+            }
+
+            int nextIndex = ResolveManualIndex(offset);
+            try
+            {
+                await LoadPlaylistTrackAsync(nextIndex);
+            }
+            catch (Exception ex)
+            {
+                _player?.Pause();
+                UpdatePlayButton();
+                RefreshTimer();
+                SetStatus("切歌失败：" + ex.Message);
+            }
             return;
         }
 
-        if (_playlist.Count == 1)
+        // 队列空：回落到曲库，按曲库显示顺序循环切；此时若开随机则从整个曲库随机抽。
+        await PlayLibraryNeighborAsync(offset);
+    }
+
+    /// <summary>
+    /// 队列为空时的切歌：以当前在播曲在曲库列表中的位置为基准，
+    /// 顺序模式按 offset 相邻循环切；随机模式从整个曲库随机抽一首（不重复当前）。
+    /// 仅记录引用，不复制 / 搬迁源文件。
+    /// </summary>
+    private async Task PlayLibraryNeighborAsync(int offset)
+    {
+        var lib = _settings.Library;
+        if (lib.Count == 0)
         {
-            _player?.Seek(TimeSpan.Zero);
-            _player?.Play();
-            UpdatePlayButton();
-            RefreshTimer();
-            RenderFrame(0.016);
+            SetStatus("曲库为空，先扫描文件夹添加歌曲");
             return;
         }
 
-        int nextIndex = ResolveManualIndex(offset);
+        string? cur = CurrentTrackPath;
+        int curIdx = -1;
+        if (!string.IsNullOrWhiteSpace(cur))
+        {
+            for (int i = 0; i < lib.Count; i++)
+            {
+                if (string.Equals(lib[i].Path, cur, StringComparison.OrdinalIgnoreCase))
+                {
+                    curIdx = i;
+                    break;
+                }
+            }
+        }
+
+        int target;
+        if (_playModeIndex == 2 && lib.Count > 1) // 随机：仅队列空、面对整个曲库时生效
+        {
+            do { target = Random.Shared.Next(lib.Count); } while (target == curIdx);
+        }
+        else
+        {
+            if (curIdx < 0) curIdx = 0; // 当前不在曲库（外部文件）：从开头顺序播
+            target = ((curIdx + offset) % lib.Count + lib.Count) % lib.Count;
+        }
+
         try
         {
-            await LoadPlaylistTrackAsync(nextIndex);
+            await PlayFromPathAsync(lib[target].Path, -1, autoRegister: false);
         }
         catch (Exception ex)
         {
@@ -1025,15 +1085,7 @@ public partial class MainView : UserControl
     {
         int len = _playlist.Count;
 
-        // 随机：手动也随机抽一首（不重复当前）
-        if (_playModeIndex == 2)
-        {
-            if (len == 1) return 0;
-            int r;
-            do { r = Random.Shared.Next(len); } while (r == _playlistIndex);
-            return r;
-        }
-
+        // 队列存在时随机不生效：随机仅在队列空、面对整个曲库时由 PlayLibraryNeighborAsync 处理。
         // 倒序：下一首=往编号小的方向，上一首=往编号大的方向，均循环
         if (_playModeIndex == 3)
         {
@@ -1041,7 +1093,7 @@ public partial class MainView : UserControl
             return (_playlistIndex + dir + len) % len;
         }
 
-        // 顺序循环 / 单曲循环 / 播完即停：手动按方向正常循环切
+        // 顺序循环 / 单曲循环 / 随机(队列内不随机) / 播完即停：手动按方向正常循环切
         return (_playlistIndex + offset + len) % len;
     }
 
