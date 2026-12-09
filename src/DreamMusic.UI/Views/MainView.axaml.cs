@@ -59,8 +59,11 @@ public partial class MainView : UserControl
     private readonly SmartLyricAiModule _smartLyricAi = new();
     private readonly DispatcherTimer _timer;
     private readonly DispatcherTimer _transparencyRefreshTimer;
+    private readonly DispatcherTimer _transparencyVerifyTimer;
     // 透明踢一脚的阶段：0=未开始，1=已先设 Mica，等待第二步清除切回
     private int _transparencyKickStage;
+    // 踢完后的复查重试次数，避免 DWM 在窗口刚恢复时把材质贴回导致停在磨砂
+    private int _transparencyVerifyRetries;
     private readonly List<IStorageFile> _playlist = new();
     private readonly TranslateTransform _playbackControlsTransform = new(0, 0);
     private readonly Slider[] _equalizerSliders;
@@ -159,6 +162,39 @@ public partial class MainView : UserControl
             _transparencyKickStage = 0;
             ApplyThemeAndBackdrop(forceReapply: true);
             LogTransparencyState("delayed refresh");
+            ScheduleTransparencyVerify();
+        };
+        // 踢完稍等 DWM 稳定，复查是否真的回到全透明；DWM 可能在窗口刚恢复后较晚才把材质贴回，
+        // 所以按递增间隔多轮复查，未达透明就再踢一轮（最多重试几次）。
+        _transparencyVerifyTimer = new DispatcherTimer();
+        _transparencyVerifyTimer.Tick += (_, _) =>
+        {
+            _transparencyVerifyTimer.Stop();
+            if (!_attached || _settings.Backdrop != BackdropMode.Transparent)
+                return;
+
+            if (_transparencyTopLevel is not Window window || !window.IsVisible ||
+                window.WindowState == WindowState.Minimized)
+                return;
+
+            if (window.ActualTransparencyLevel == WindowTransparencyLevel.Transparent)
+            {
+                _transparencyVerifyRetries = 0;
+                return;
+            }
+
+            if (_transparencyVerifyRetries >= 3)
+            {
+                _transparencyVerifyRetries = 0;
+                return;
+            }
+
+            _transparencyVerifyRetries++;
+            // 先补踢一脚，再按递增间隔排下一轮复查。
+            ScheduleTransparentRefresh();
+            _transparencyVerifyTimer.Interval = TimeSpan.FromMilliseconds(
+                250 + _transparencyVerifyRetries * 250);
+            _transparencyVerifyTimer.Start();
         };
         ConfigureSpectrum();
 
@@ -217,6 +253,7 @@ public partial class MainView : UserControl
     {
         _attached = false;
         _transparencyRefreshTimer.Stop();
+        _transparencyVerifyTimer.Stop();
         App.SuspendRequested -= OnSuspendRequested;
         if (_transparencyTopLevel != null)
         {
@@ -280,8 +317,23 @@ public partial class MainView : UserControl
             return;
 
         _transparencyKickStage = 0;
+        _transparencyVerifyTimer.Stop();
         _transparencyRefreshTimer.Stop();
         _transparencyRefreshTimer.Start();
+    }
+
+    /// <summary>踢完后延迟复查：DWM 可能在窗口刚恢复时把材质贴回，未达透明就自动补踢。
+    /// 只负责排首次复查；补踢后的递增轮次由复查回调自己重排。</summary>
+    private void ScheduleTransparencyVerify()
+    {
+        if (_settings.Backdrop != BackdropMode.Transparent)
+            return;
+        if (_transparencyVerifyRetries > 0)
+            return;
+
+        _transparencyVerifyTimer.Interval = TimeSpan.FromMilliseconds(250);
+        _transparencyVerifyTimer.Stop();
+        _transparencyVerifyTimer.Start();
     }
 
     private void LogTransparencyState(string source)
@@ -333,6 +385,7 @@ public partial class MainView : UserControl
     {
         _timer.Stop();
         _transparencyRefreshTimer.Stop();
+        _transparencyVerifyTimer.Stop();
         _systemSpectrumSource?.SetSpectrumEnabled(false);
         if (_subscribedSystemSpectrumSource != null)
         {
