@@ -2142,19 +2142,29 @@ public partial class MainView : UserControl
                 return;
             }
 
-            string key = file.Path?.AbsoluteUri ?? file.Name;
-            bool already = _playlist.Any(f =>
-                string.Equals(f.Path?.AbsoluteUri ?? f.Name, key, StringComparison.OrdinalIgnoreCase));
-            if (already)
+            // 酷狗式“添加到播放列表”：不去重，点一次加一次；
+            // 插到当前曲后面（加到下一首），点 N 次就连续排 N 个副本，
+            // 当前曲播完后按队列顺序连播 N 遍。
+            // 无当前曲（队列空）时追加到末尾。
+            int insertAt;
+            if (_playlistIndex >= 0 && _playlistIndex < _playlist.Count)
             {
-                file.Dispose();
-                SetStatus("该歌曲已在播放队列中");
-                return;
+                // 插到当前曲紧后面；当前曲因前面插入而后移，
+                // _playlistIndex 同步 +1，使高亮仍落在正在播放的这首上。
+                insertAt = _playlistIndex + 1;
+                _playlist.Insert(insertAt, file);
+                _playlistIndex++;
+            }
+            else
+            {
+                insertAt = _playlist.Count;
+                _playlist.Add(file);
+                _playlistIndex = _playlist.Count - 1;
             }
 
-            _playlist.Add(file);
             QueueText.Text = $"播放列表  {Math.Max(1, _playlistIndex + 1)} / {_playlist.Count}";
             RefreshQueueList();
+            SetStatus($"已加入队列（第 {insertAt + 1} 位）");
         }
         catch (Exception ex)
         {
