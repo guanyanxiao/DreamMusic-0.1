@@ -10,9 +10,11 @@ namespace DreamMusic.Views;
 public partial class LyricOverlayWindow : Window
 {
     private bool _transparencyFailureReported;
+    private bool _transparencyKickInProgress;
     private bool _locked;
     private LyricOverlayLockWindow? _lockButtonWindow;
     private readonly DispatcherTimer _toolbarHideTimer;
+    private readonly DispatcherTimer _transparencyKickTimer;
 
     public LyricPanel Lyric => LyricHost;
     public event Action? TransparencySetupFailed;
@@ -34,6 +36,14 @@ public partial class LyricOverlayWindow : Window
             _toolbarHideTimer.Stop();
             ToolStrip.IsVisible = false;
         };
+
+        _transparencyKickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+        _transparencyKickTimer.Tick += (_, _) =>
+        {
+            _transparencyKickTimer.Stop();
+            CompleteTransparencyKick();
+        };
+
         LyricHost.PointerEntered += LyricHost_PointerEntered;
         LyricHost.PointerExited += ScheduleToolbarHide;
         ToolStrip.PointerEntered += ToolStrip_PointerEntered;
@@ -50,7 +60,7 @@ public partial class LyricOverlayWindow : Window
                     LockHotKeySetupFailed?.Invoke();
 
                 if (SetLocked(_locked))
-                    Dispatcher.UIThread.Post(VerifyTransparency, DispatcherPriority.Background);
+                    Dispatcher.UIThread.Post(ScheduleTransparencyRefresh, DispatcherPriority.Background);
                 else
                     InputSetupFailed?.Invoke();
             }
@@ -69,11 +79,16 @@ public partial class LyricOverlayWindow : Window
                 else
                 {
                     UpdateLockButtonWindow();
+                    ScheduleTransparencyRefresh();
                 }
                 return;
             }
 
             if (e.Property.Name != nameof(TopLevel.ActualTransparencyLevel) || !IsVisible)
+                return;
+
+            // “踢一脚”期间会短暂经过 Mica/Acrylic 材质，不算透明失败
+            if (_transparencyKickInProgress)
                 return;
 
             if (ActualTransparencyLevel == WindowTransparencyLevel.Transparent)
@@ -90,6 +105,8 @@ public partial class LyricOverlayWindow : Window
         Closing += (_, _) =>
         {
             _toolbarHideTimer.Stop();
+            _transparencyKickTimer.Stop();
+            _transparencyKickInProgress = false;
             _lockButtonWindow?.Close();
             if (TryGetPlatformHandle() is { } handle)
                 App.WindowInputController?.ReleaseWindow(handle.Handle);
@@ -117,9 +134,25 @@ public partial class LyricOverlayWindow : Window
         return App.WindowInputController?.TrySetHitTestCallback(
             handle.Handle,
             (x, y) =>
-                !_locked &&
-                (LyricHost.ContainsLyricText(new Point(x, y)) ||
-                 (ToolStrip.IsVisible && ToolStrip.Bounds.Contains(new Point(x, y))))) == true;
+            {
+                if (_locked) return false; // 锁定后全穿透
+
+                var pt = new Point(x, y);
+
+                // 1. 点在文字上，拦截（可以拖动）
+                if (LyricHost.ContainsLyricText(pt)) return true;
+
+                // 2. 工具栏可见且鼠标在工具栏范围内，拦截（可以点按钮）
+                if (ToolStrip.IsVisible && ToolStrip.Bounds.Contains(pt)) return true;
+
+                // 3. 工具栏周围留 20px 缓冲，防止鼠标移过去时穿透过快导致按钮消失
+                var toolRect = new Rect(ToolStrip.Bounds.X - 20, ToolStrip.Bounds.Y - 20,
+                                        ToolStrip.Bounds.Width + 40, ToolStrip.Bounds.Height + 40);
+                if (ToolStrip.IsVisible && toolRect.Contains(pt)) return true;
+
+                // 其他空白区域，穿透
+                return false;
+            }) == true;
     }
 
     public bool SetLocked(bool locked)
@@ -142,6 +175,55 @@ public partial class LyricOverlayWindow : Window
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// 修复启动/恢复后窗口变成半透明毛玻璃的问题：
+    /// 先强制切到 Mica 让 DWM 重新认下材质，50ms 后清掉系统背板并切回全透明。
+    /// </summary>
+    public void ScheduleTransparencyRefresh()
+    {
+        if (!IsVisible || !OperatingSystem.IsWindows())
+            return;
+
+        if (TryGetPlatformHandle() is not { } handle)
+            return;
+
+        _transparencyKickTimer.Stop();
+        _transparencyKickInProgress = true;
+
+        // 第一步：切到 Mica（Avalonia 透明提示 + DWM 系统背板双保险）
+        Background = Brushes.Transparent;
+        TransparencyBackgroundFallback = Brushes.Transparent;
+        TransparencyLevelHint = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)
+            ? new[]
+            {
+                WindowTransparencyLevel.Mica,
+                WindowTransparencyLevel.AcrylicBlur,
+                WindowTransparencyLevel.Blur
+            }
+            : new[] { WindowTransparencyLevel.AcrylicBlur, WindowTransparencyLevel.Blur };
+        App.WindowBackdropController?.TrySetSystemBackdropMica(handle.Handle);
+
+        // 第二步：50ms 后切回全透明并清除系统背板
+        _transparencyKickTimer.Start();
+    }
+
+    private void CompleteTransparencyKick()
+    {
+        _transparencyKickInProgress = false;
+        if (!IsVisible)
+            return;
+
+        Background = Brushes.Transparent;
+        TransparencyBackgroundFallback = Brushes.Transparent;
+        TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
+
+        if (TryGetPlatformHandle() is { } handle &&
+            App.WindowBackdropController?.TryClearSystemBackdrop(handle.Handle) != true)
+            ReportTransparencySetupFailure();
+
+        Dispatcher.UIThread.Post(VerifyTransparency, DispatcherPriority.Background);
     }
 
     private void VerifyTransparency()
@@ -185,6 +267,10 @@ public partial class LyricOverlayWindow : Window
         LyricHost.SetBounceEnabled(bounceEnabled);
         LyricHost.SetOutlineEnabled(true);
         LyricHost.ApplyStyle(lyricColor);
+
+        // 设置歌词样式时，若窗口正显示，同步“踢一脚”透明度
+        if (IsVisible)
+            ScheduleTransparencyRefresh();
     }
 
     private void LyricHost_PointerEntered(object? sender, PointerEventArgs e)
@@ -219,11 +305,12 @@ public partial class LyricOverlayWindow : Window
 
         ToolStrip.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         Size toolSize = ToolStrip.DesiredSize;
-        Rect lyricBounds = LyricHost.GetLyricTextBounds()
-            ?? new Rect(0, 0, Width, Height);
-        double left = lyricBounds.Right + 8;
+        Rect lyricBounds = LyricHost.GetLyricTextBounds() ?? new Rect(0, 0, Width, Height);
+
+        // 紧贴文字右侧，留 4 像素间距
+        double left = lyricBounds.Right + 4;
         if (left + toolSize.Width > Width - 4)
-            left = lyricBounds.Left - toolSize.Width - 8;
+            left = lyricBounds.Left - toolSize.Width - 4;
 
         left = Math.Clamp(left, 4, Math.Max(4, Width - toolSize.Width - 4));
         double top = lyricBounds.Top + (lyricBounds.Height - toolSize.Height) / 2;
