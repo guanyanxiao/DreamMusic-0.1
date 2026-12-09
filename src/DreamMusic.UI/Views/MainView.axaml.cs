@@ -1777,10 +1777,9 @@ public partial class MainView : UserControl
         available -= 16;
         double scale = baseTotal > 0 ? available / baseTotal : 1;
         if (scale > 1) scale = 1;
-        // 不设硬下限：窗口再窄也按可用宽精确收缩，宁可变小也要整组放得下，
-        // 否则总宽超出可用区、居中后左右同时溢出，中间暂停键会被拦一半。
-        // 只在极端窄窗口保留一个很小的下限，避免缩到不可见。
-        scale = Math.Max(scale, 0.35);
+        // 单行能放下就等比缩小；放不下时 WrapPanel 会自动换行，按钮始终完整可见、不被切。
+        // 这里只负责单行收缩，下限保留可点尺寸，换行由 WrapPanel 兜底。
+        scale = Math.Max(scale, 0.55);
 
         for (int i = 0; i < buttons.Length; i++)
         {
@@ -1794,7 +1793,13 @@ public partial class MainView : UserControl
         }
 
         // 间距随宽度一起收紧，但不小于 4px，保证可分辨。
-        PlaybackButtonsPanel.Spacing = Math.Max(4, baseSpacing * scale);
+        // WrapPanel 没有 Spacing，间距通过每个按钮的右边距控制（最后一个按钮除外）。
+        double gap = Math.Max(4, baseSpacing * scale);
+        for (int i = 0; i < buttons.Length; i++)
+        {
+            double right = (i == buttons.Length - 1) ? 0 : gap;
+            buttons[i].Margin = new Thickness(0, 0, right, 0);
+        }
     }
 
     private void UpdatePlaybackGlyphs(bool isPlaying)
