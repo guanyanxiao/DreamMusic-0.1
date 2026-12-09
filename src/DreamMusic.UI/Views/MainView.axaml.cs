@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -79,6 +80,13 @@ public partial class MainView : UserControl
     private Color _activeLyricColor = Color.Parse("#FF72C7FF");
     private Color _activeAlbumColor = Color.Parse("#FF1C1E24");
     private int _playlistIndex = -1;
+    // 播放模式：0=顺序(列表循环) 1=单曲循环 2=随机 3=倒序 4=播完即停
+    private int _playModeIndex = 0;
+    private static readonly string[] PlayModeGlyphs = { "⟳", "🔂", "🔀", "⇣", "■" };
+    private static readonly string[] PlayModeNames =
+    {
+        "顺序循环", "单曲循环", "随机播放", "倒序播放", "播完即停"
+    };
     private CancellationTokenSource? _audioDiagnosticsCts;
     private string? _transparencyWarning;
 
@@ -177,6 +185,7 @@ public partial class MainView : UserControl
         UpdateLyricsLayout();
         ApplyThemeAndBackdrop();
         UpdatePlayButton();
+        UpdatePlayModeButton();
         PlayerLayout.SizeChanged += (_, _) => UpdatePlayerLayout();
         MainScrollViewer.SizeChanged += (_, _) => UpdatePlayerLayout();
 
@@ -440,6 +449,7 @@ public partial class MainView : UserControl
         OpenAudioBtn.Click += OpenAudio_Click;
         ScanAudioFolderBtn.Click += ScanAudioFolder_Click;
         PlayPauseBtn.Click += PlayPause_Click;
+        PlayModeBtn.Click += PlayModeBtn_Click;
         PreviousTrackBtn.Click += (_, _) => NavigatePlaylistAsync(-1);
         NextTrackBtn.Click += (_, _) => NavigatePlaylistAsync(1);
         BackTenBtn.Click += (_, _) => SeekBy(-10);
@@ -726,9 +736,45 @@ public partial class MainView : UserControl
         Dispatcher.UIThread.Post(() =>
         {
             if (_player == null || !ReferenceEquals(sender, _player)) return;
+
+            // 单曲循环：播完原地重播
+            if (_playModeIndex == 1)
+            {
+                _player.Seek(TimeSpan.Zero);
+                _player.Play();
+                UpdatePlayButton();
+                RefreshTimer();
+                RenderFrame(0.016);
+                return;
+            }
+
+            // 播完即停：播完当前这首就停，不自动切
+            if (_playModeIndex == 4)
+            {
+                _player.Pause();
+                _player.Seek(TimeSpan.Zero);
+                UpdatePlayButton();
+                RefreshTimer();
+                RenderFrame(0.016);
+                SetStatus("播完即停：已停止");
+                return;
+            }
+
             if (_playlist.Count > 1)
             {
-                _ = PlayEndedQueueTrackAsync((_playlistIndex + 1) % _playlist.Count);
+                int next = ResolveAutoNextIndex();
+                if (next < 0)
+                {
+                    // 倒序走到头：停在第一首
+                    _player.Pause();
+                    _player.Seek(TimeSpan.Zero);
+                    UpdatePlayButton();
+                    RefreshTimer();
+                    RenderFrame(0.016);
+                    SetStatus("倒序播放：已到列表开头");
+                    return;
+                }
+                _ = PlayEndedQueueTrackAsync(next);
                 return;
             }
 
@@ -738,6 +784,26 @@ public partial class MainView : UserControl
             RefreshTimer();
             RenderFrame(0.016);
         });
+    }
+
+    // 自动切歌：返回下一首索引；倒序走到头返回 -1
+    private int ResolveAutoNextIndex()
+    {
+        int len = _playlist.Count;
+        if (len == 0) return -1;
+
+        switch (_playModeIndex)
+        {
+            case 2: // 随机播放
+                if (len == 1) return 0;
+                int r;
+                do { r = Random.Shared.Next(len); } while (r == _playlistIndex);
+                return r;
+            case 3: // 倒序：往编号小的方向走，到头停
+                return _playlistIndex > 0 ? _playlistIndex - 1 : -1;
+            default: // 顺序(列表循环)：往下走，到尾回开头
+                return (_playlistIndex + 1) % len;
+        }
     }
 
     private async Task PlayEndedQueueTrackAsync(int index)
@@ -773,7 +839,7 @@ public partial class MainView : UserControl
             return;
         }
 
-        int nextIndex = (_playlistIndex + offset + _playlist.Count) % _playlist.Count;
+        int nextIndex = ResolveManualIndex(offset);
         try
         {
             await LoadPlaylistTrackAsync(nextIndex);
@@ -785,6 +851,44 @@ public partial class MainView : UserControl
             RefreshTimer();
             SetStatus("切歌失败：" + ex.Message);
         }
+    }
+
+    // 手动点上一首(-1)/下一首(1)：按当前模式决定目标索引
+    private int ResolveManualIndex(int offset)
+    {
+        int len = _playlist.Count;
+
+        // 随机：手动也随机抽一首（不重复当前）
+        if (_playModeIndex == 2)
+        {
+            if (len == 1) return 0;
+            int r;
+            do { r = Random.Shared.Next(len); } while (r == _playlistIndex);
+            return r;
+        }
+
+        // 倒序：下一首=往编号小的方向，上一首=往编号大的方向，均循环
+        if (_playModeIndex == 3)
+        {
+            int dir = -offset; // 倒序里“下一首”是往小走
+            return (_playlistIndex + dir + len) % len;
+        }
+
+        // 顺序循环 / 单曲循环 / 播完即停：手动按方向正常循环切
+        return (_playlistIndex + offset + len) % len;
+    }
+
+    private void PlayModeBtn_Click(object? sender, RoutedEventArgs e)
+    {
+        _playModeIndex = (_playModeIndex + 1) % PlayModeGlyphs.Length;
+        UpdatePlayModeButton();
+        SetStatus($"播放模式：{PlayModeNames[_playModeIndex]}");
+    }
+
+    private void UpdatePlayModeButton()
+    {
+        PlayModeBtn.Content = PlayModeGlyphs[_playModeIndex];
+        ToolTip.SetTip(PlayModeBtn, $"播放模式：{PlayModeNames[_playModeIndex]}");
     }
 
     private void PlayPause_Click(object? sender, RoutedEventArgs e)
@@ -1306,11 +1410,11 @@ public partial class MainView : UserControl
 
         var buttons = new[]
         {
-            PreviousTrackBtn, BackTenBtn, PlayPauseBtn, ForwardTenBtn, NextTrackBtn
+            PlayModeBtn, PreviousTrackBtn, BackTenBtn, PlayPauseBtn, ForwardTenBtn, NextTrackBtn
         };
         double[] widths =
         {
-            buttonSize, buttonSize * 1.8, buttonSize * 1.2, buttonSize * 1.8, buttonSize
+            buttonSize, buttonSize, buttonSize * 1.8, buttonSize * 1.2, buttonSize * 1.8, buttonSize
         };
 
         for (int i = 0; i < buttons.Length; i++)
@@ -1318,7 +1422,7 @@ public partial class MainView : UserControl
             buttons[i].Width = widths[i];
             buttons[i].MinWidth = widths[i];
             buttons[i].MinHeight = buttonSize;
-            buttons[i].FontSize = i == 2 ? iconSize + 2 : iconSize;
+            buttons[i].FontSize = i == 3 ? iconSize + 2 : iconSize;
             buttons[i].CornerRadius = new CornerRadius(cornerRadius);
             buttons[i].Foreground = new SolidColorBrush(iconColor);
         }

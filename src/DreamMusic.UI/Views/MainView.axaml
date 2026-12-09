@@ -123,6 +123,9 @@
                                 </Grid>
                                 <StackPanel x:Name="PlaybackButtonsPanel" Orientation="Horizontal" HorizontalAlignment="Center"
                                             VerticalAlignment="Center" Spacing="12" Margin="0,8,0,0">
+                                    <Button x:Name="PlayModeBtn" Content="⟳" MinWidth="48" MinHeight="46"
+                                            Classes="playerControl playbackControl"
+                                            ToolTip.Tip="播放模式：顺序循环"/>
                                     <Button x:Name="PreviousTrackBtn" Content="|◀" MinWidth="48" MinHeight="46"
                                             Classes="playerControl playbackControl"
                                             ToolTip.Tip="上一首"/>
