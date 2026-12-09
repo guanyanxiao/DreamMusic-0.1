@@ -17,6 +17,11 @@ public sealed class AppSettings
     public string LyricCustomColor { get; set; } = "#FF72C7FF";
     public bool LyricBounceEnabled { get; set; } = true;
     public double LyricBounceIntensity { get; set; } = 1;
+    // 歌词显示样式偏好：Auto=按数据自动；Word=逐字点亮；Sentence=整句渐入
+    public LyricStylePreference LyricStyle { get; set; } = LyricStylePreference.Auto;
+    // 歌词获取顺序：用户可在上移/下移里自由排，默认 内嵌 > 本地 > 网络；网络为预留接口，取不到自动跳过
+    public List<LyricSourceKind> LyricSearchOrder { get; set; } =
+        new() { LyricSourceKind.Embedded, LyricSourceKind.Local, LyricSourceKind.Online };
     public double PlayerButtonSize { get; set; } = 48;
     public double PlayerIconSize { get; set; } = 22;
     public string PlayerControlPreset { get; set; } = "Glass";
@@ -53,6 +58,11 @@ public sealed class AppSettings
     public string AudioEqualizerPreset { get; set; } = "Flat";
     public double[] AudioEqualizerBandGainsDb { get; set; } = new double[10];
     public bool SponsorVisible { get; set; }
+
+    // 持久化曲库：只记录歌曲信息（路径/歌名/歌手/专辑），不复制源文件，扫描到的歌存这里
+    public List<LibraryEntry> Library { get; set; } = new();
+    // 收藏列表：纯记录，路径为唯一身份证，不搬文件
+    public List<LibraryEntry> Favorites { get; set; } = new();
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {

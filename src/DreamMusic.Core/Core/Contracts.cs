@@ -68,11 +68,52 @@ public sealed record LyricSyllable(
     string Text
 );
 
+/// <summary>
+/// 歌词时间戳档位：
+/// None=无时间戳纯文本（含AI估算），只能整句渐入；
+/// Line=只有句首时间戳，只能整句渐入；
+/// Word=每个字都带时间戳，逐字点亮与整句渐入可自由切换。
+/// </summary>
+public enum LyricTimingKind
+{
+    None,
+    Line,
+    Word
+}
+
+/// <summary>用户偏好的歌词显示样式。Auto=按数据自动选。</summary>
+public enum LyricStylePreference
+{
+    Auto,
+    Word,
+    Sentence
+}
+
+/// <summary>实际生效的渲染样式。</summary>
+public enum LyricRenderStyle
+{
+    Word,
+    Sentence
+}
+
+/// <summary>
+/// 歌词来源：
+/// Embedded=音频文件内嵌歌词；Local=同目录同名 .lrc；Online=联网接口（预留，当前返回空）。
+/// </summary>
+public enum LyricSourceKind
+{
+    Embedded,
+    Local,
+    Online
+}
+
 public sealed record LyricLine(
     TimeSpan StartTime,
     TimeSpan EndTime,
     string Text,
-    IReadOnlyList<LyricSyllable>? Syllables = null
+    IReadOnlyList<LyricSyllable>? Syllables = null,
+    // 时间戳档位：Word=逐字真实时间；Line=仅句首时间；None=无时间戳/AI估算
+    LyricTimingKind Timing = LyricTimingKind.None
 );
 
 public sealed record LyricVisualState(
@@ -80,6 +121,17 @@ public sealed record LyricVisualState(
     double Scale,
     double Opacity,
     double GlowRadius
+);
+
+/// <summary>
+/// 曲库 / 收藏列表里的一条歌曲记录。只保存信息，不复制、不搬迁源文件；
+/// Path 为唯一身份证（同一台电脑路径不变），Title/Artist/Album 仅用于显示。
+/// </summary>
+public sealed record LibraryEntry(
+    string Path,
+    string Title,
+    string Artist,
+    string Album
 );
 
 public sealed record AudioEnergyProfile(

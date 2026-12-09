@@ -23,10 +23,15 @@ public sealed class ExperimentalRegistry
         EnableExtraBouncePhysics = s.EnableExtraBouncePhysics;
         EnableSmartLyricAi = s.EnableSmartLyricAi;
         EnableAudioSpectrum = s.EnableAudioSpectrum;
+        SearchOrder = NormalizeOrder(s.LyricSearchOrder);
     }
 
+    public List<LyricSourceKind> SearchOrder { get; private set; } =
+        new() { LyricSourceKind.Embedded, LyricSourceKind.Local, LyricSourceKind.Online };
+
     /// <summary>
-    /// 歌词优先级：内嵌歌词 → 同名 .lrc → 联网(实验) → 同名 .txt + AI(实验) → 占位提示
+    /// 按用户配置的来源顺序依次尝试，某个来源取不到就跳到下一个；
+    /// 全部缺失再走 AI 估算 / 占位提示。网络为预留接口，取不到自然跳过。
     /// </summary>
     public async Task<IReadOnlyList<LyricLine>> ResolveLyricsAsync(
         TrackInfo track,
@@ -36,25 +41,17 @@ public sealed class ExperimentalRegistry
         if (!isLyricFeatureActive)
             return Array.Empty<LyricLine>();
 
-        if (!string.IsNullOrWhiteSpace(track.EmbeddedLyrics))
+        foreach (var kind in SearchOrder)
         {
-            var embedded = await ResolveFromTextAsync(track.EmbeddedLyrics, track, ct);
-            if (embedded.Count > 0)
-                return embedded;
-        }
-
-        var localLines = await LrcParser.TryLoadSiblingLrcAsync(track.SourcePathOrUri, track.Duration);
-        if (localLines.Count > 0)
-            return localLines;
-
-        if (EnableOnlineLyrics)
-        {
-            foreach (var src in LyricSources.Where(s => s.IsExperimental && s is not SmartLyricAiModule))
+            IReadOnlyList<LyricLine> lines = kind switch
             {
-                var onlineLines = await src.LoadLyricsAsync(track, ct);
-                if (onlineLines.Count > 0)
-                    return onlineLines;
-            }
+                LyricSourceKind.Embedded => await TryEmbeddedAsync(track, ct),
+                LyricSourceKind.Local => await TryLocalAsync(track),
+                LyricSourceKind.Online => await TryOnlineAsync(track, ct),
+                _ => Array.Empty<LyricLine>()
+            };
+            if (lines.Count > 0)
+                return lines;
         }
 
         if (EnableSmartLyricAi)
@@ -76,6 +73,51 @@ public sealed class ExperimentalRegistry
         }
 
         return Placeholder(track);
+    }
+
+    /// <summary>
+    /// 规整用户保存的顺序：去重、补齐缺失来源；空列表或损坏时回退默认 内嵌 > 本地 > 网络。
+    /// </summary>
+    private static List<LyricSourceKind> NormalizeOrder(List<LyricSourceKind>? order)
+    {
+        var result = new List<LyricSourceKind>();
+        if (order != null)
+        {
+            foreach (var k in order)
+                if (Enum.IsDefined(typeof(LyricSourceKind), k) && !result.Contains(k))
+                    result.Add(k);
+        }
+        foreach (var k in new[] { LyricSourceKind.Embedded, LyricSourceKind.Local, LyricSourceKind.Online })
+            if (!result.Contains(k))
+                result.Add(k);
+        return result;
+    }
+
+    // 内嵌歌词：音频文件内嵌的文本，按 LRC 解析，纯文本走 AI 估算
+    private async Task<IReadOnlyList<LyricLine>> TryEmbeddedAsync(TrackInfo track, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(track.EmbeddedLyrics))
+            return Array.Empty<LyricLine>();
+        return await ResolveFromTextAsync(track.EmbeddedLyrics, track, ct);
+    }
+
+    // 本地歌词：同目录同名 .lrc
+    private static Task<IReadOnlyList<LyricLine>> TryLocalAsync(TrackInfo track) =>
+        LrcParser.TryLoadSiblingLrcAsync(track.SourcePathOrUri, track.Duration);
+
+    // 联网歌词：预留接口，当前实验源返回空；开启开关后按顺序尝试，取不到自然跳下一个
+    private async Task<IReadOnlyList<LyricLine>> TryOnlineAsync(TrackInfo track, CancellationToken ct)
+    {
+        if (!EnableOnlineLyrics)
+            return Array.Empty<LyricLine>();
+
+        foreach (var src in LyricSources.Where(s => s.IsExperimental && s is not SmartLyricAiModule))
+        {
+            var onlineLines = await src.LoadLyricsAsync(track, ct);
+            if (onlineLines.Count > 0)
+                return onlineLines;
+        }
+        return Array.Empty<LyricLine>();
     }
 
     /// <summary>

@@ -45,14 +45,23 @@ public static class LrcParser
             string body = ordered[i].Body;
             string plain = WordTimeTag.Replace(body, string.Empty).Trim();
 
-            IReadOnlyList<LyricSyllable> syllables = WordTimeTag.IsMatch(body)
+            bool hasWordTag = WordTimeTag.IsMatch(body);
+            IReadOnlyList<LyricSyllable> syllables = hasWordTag
                 ? ParseWordLevel(body, end)
                 : LyricTokenizer.Interpolate(plain, start, end);
 
+            var timing = LyricTimingKind.Line;
             if (syllables.Count == 0)
+            {
                 syllables = LyricTokenizer.Interpolate(plain, start, end);
+                timing = LyricTimingKind.Line;
+            }
+            else if (hasWordTag)
+            {
+                timing = LyricTimingKind.Word;
+            }
 
-            result.Add(new LyricLine(start, end, plain, syllables));
+            result.Add(new LyricLine(start, end, plain, syllables, timing));
         }
 
         return result;

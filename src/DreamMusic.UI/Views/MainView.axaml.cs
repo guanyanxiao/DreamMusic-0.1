@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Avalonia.Animation;
@@ -73,6 +74,10 @@ public partial class MainView : UserControl
     private readonly TranslateTransform _playbackControlsTransform = new(0, 0);
     private readonly Slider[] _equalizerSliders;
 
+    // 歌词获取顺序（内嵌/本地/网络），设置面板里用 ↑↓ 调换先后，保存时写回 _settings
+    private List<LyricSourceKind> _searchOrder =
+        new() { LyricSourceKind.Embedded, LyricSourceKind.Local, LyricSourceKind.Online };
+
     private IAudioPlayer? _player;
     private IAudioSpectrumSource? _spectrumSource;
     private ISystemAudioSpectrumSource? _systemSpectrumSource;
@@ -140,6 +145,7 @@ public partial class MainView : UserControl
         _lifecycle.Register(InlineLyric);
         _lifecycle.Register(_smartLyricAi);
         InlineLyric.SeekRequested += SeekToPosition;
+        InlineLyric.WordStyleUnsupported += OnWordStyleUnsupported;
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
         _timer.Tick += OnTick;
@@ -576,6 +582,17 @@ public partial class MainView : UserControl
         AudioEqualizerPresetCombo.SelectionChanged += AudioEqualizerPreset_SelectionChanged;
         AudioEqualizerEnabledCheck.Click += (_, _) => ApplyAudioEqualizerFromUi();
         AudioDiagnosticsBtn.Click += AnalyzeAudio_Click;
+        FavoriteBtn.Click += FavoriteBtn_Click;
+        QueueBtn.Click += (_, _) => { RefreshQueueList(); QueuePanel.IsVisible = true; };
+        QueueCloseBtn.Click += (_, _) => QueuePanel.IsVisible = false;
+        TrackInfoBtn.Click += (_, _) => { FillTrackInfo(); TrackInfoPanelPopup.IsVisible = true; };
+        TrackInfoCloseBtn.Click += (_, _) => TrackInfoPanelPopup.IsVisible = false;
+        EqualizerToggleBtn.Click += EqualizerToggleBtn_Click;
+        FavoritesCloseBtn.Click += (_, _) => FavoritesPanel.IsVisible = false;
+        LibraryCloseBtn.Click += (_, _) => LibraryPanel.IsVisible = false;
+        LibraryScanBtn.Click += ScanAudioFolder_Click;
+        OpenFavoritesBtn.Click += (_, _) => { RefreshFavoritesList(); FavoritesPanel.IsVisible = true; };
+        OpenLibraryBtn.Click += (_, _) => { RefreshLibraryList(); LibraryPanel.IsVisible = true; };
         foreach (var slider in _equalizerSliders)
             slider.PropertyChanged += EqualizerSlider_PropertyChanged;
         ExpPreviewSponsorBtn.Click += (_, _) => ShowSponsorPanel();
@@ -595,6 +612,16 @@ public partial class MainView : UserControl
                 RenderFrame(0.016);
             }
         };
+
+        RefreshEqualizerToggleIcon();
+    }
+
+    private void RefreshEqualizerToggleIcon()
+    {
+        EqualizerToggleBtn.Content = _settings.EnableAudioEqualizer ? "♫" : "♪";
+        EqualizerToggleBtn.Foreground = _settings.EnableAudioEqualizer
+            ? new SolidColorBrush(Color.Parse("#FF7EC8FF"))
+            : Brushes.White;
     }
 
     // ------------------------------------------------------------------ 打开音频 / 播放
@@ -687,12 +714,43 @@ public partial class MainView : UserControl
             }
 
             QueueText.Text = $"播放列表  {Math.Max(1, _playlistIndex + 1)} / {_playlist.Count}";
+
+            // 持久化曲库：仅记录歌曲信息（路径/歌名/歌手/专辑），不复制、不移动源文件
+            int libAdded = 0;
+            foreach (var file in foundFiles)
+            {
+                string? localPath = file.TryGetLocalPath();
+                if (string.IsNullOrWhiteSpace(localPath)) continue;
+                string key = localPath;
+                if (_settings.Library.Any(e => string.Equals(e.Path, key, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+
+                string title = Path.GetFileNameWithoutExtension(localPath);
+                string artist = "未知";
+                string album = "未知";
+                try
+                {
+                    var info = await _localAudio.ResolveAsync(localPath);
+                    if (info != null)
+                    {
+                        title = string.IsNullOrWhiteSpace(info.Title) ? title : info.Title;
+                        artist = string.IsNullOrWhiteSpace(info.Artist) ? artist : info.Artist!;
+                        album = string.IsNullOrWhiteSpace(info.Album) ? album : info.Album!;
+                    }
+                }
+                catch { /* 读标签失败就用文件名兜底 */ }
+
+                _settings.Library.Add(new LibraryEntry(localPath, title, artist, album));
+                libAdded++;
+            }
+            if (libAdded > 0) _settings.Save();
+
             if (_track == null)
             {
                 _playlistIndex = 0;
                 await LoadPlaylistTrackAsync(_playlistIndex);
             }
-            SetStatus($"扫描完成，新增 {added} 首音频");
+            SetStatus($"扫描完成，新增 {added} 首音频（曲库记录 {libAdded} 条）");
         }
         catch (Exception ex)
         {
@@ -747,11 +805,22 @@ public partial class MainView : UserControl
     {
         if (index < 0 || index >= _playlist.Count) return;
         var file = _playlist[index];
-        SetStatus("正在读取…");
 
         // Windows：能拿到真实路径；Android：只有 content:// 地址，先复制到缓存目录再用
         string? path = file.TryGetLocalPath();
         path ??= await CopyToAudioCacheAsync(file);
+
+        await PlayFromPathAsync(path, index);
+    }
+
+    /// <summary>
+    /// 按一个本地真实路径直接加载并播放（曲库 / 收藏列表点歌即播用）。
+    /// 不依赖 IStorageFile；Windows 路径直接可用。playlistIndex 仅用于更新队列计数，
+    /// 传 -1 表示来自曲库 / 收藏，不计入当前播放清单序号。
+    /// </summary>
+    private async Task PlayFromPathAsync(string path, int playlistIndex = -1)
+    {
+        SetStatus("正在读取…");
 
         var track = await _localAudio.ResolveAsync(path)
                     ?? throw new InvalidOperationException("无法读取音频信息");
@@ -763,14 +832,15 @@ public partial class MainView : UserControl
         RefreshTimer();
         _activeAudioCachePath = IsAudioCachePath(path) ? path : null;
         CleanAudioCache(_activeAudioCachePath);
-        _playlistIndex = index;
+        if (playlistIndex >= 0) _playlistIndex = playlistIndex;
 
         if (track.Duration <= TimeSpan.Zero)
             track = track with { Duration = _player.Duration };
 
         _track = track;
         ApplyTrackToUi(track);
-        QueueText.Text = $"播放列表  {index + 1} / {_playlist.Count}";
+        if (playlistIndex >= 0)
+            QueueText.Text = $"播放列表  {playlistIndex + 1} / {_playlist.Count}";
 
         _lines = await _experimental.ResolveLyricsAsync(track, true);
         PushLyricsToPanels();
@@ -1178,6 +1248,9 @@ public partial class MainView : UserControl
         SelectComboByTag(LyricFontCombo, _settings.LyricFontFamily);
         AutoLyricColorCheck.IsChecked = _settings.LyricAutoColor;
         LyricBounceCheck.IsChecked = _settings.LyricBounceEnabled;
+        SelectComboByTag(LyricStyleCombo, _settings.LyricStyle.ToString());
+        _searchOrder = NormalizeSearchOrder(_settings.LyricSearchOrder);
+        RenderSearchOrderRows();
         PlayerButtonSizeSlider.Value = _settings.PlayerButtonSize;
         PlayerButtonSizeText.Text = $"{_settings.PlayerButtonSize:0} px";
         PlayerIconSizeSlider.Value = _settings.PlayerIconSize;
@@ -1214,6 +1287,8 @@ public partial class MainView : UserControl
             (LyricFontCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "Default";
         _settings.LyricAutoColor = AutoLyricColorCheck.IsChecked == true;
         _settings.LyricBounceEnabled = LyricBounceCheck.IsChecked == true;
+        _settings.LyricStyle = ReadComboTag<LyricStylePreference>(LyricStyleCombo, LyricStylePreference.Auto);
+        _settings.LyricSearchOrder = new List<LyricSourceKind>(_searchOrder);
         _settings.LyricCustomColor = selectedColor.ToString();
         _settings.LyricBounceIntensity = LyricBounceIntensitySlider.Value / 100;
         _settings.PlayerButtonSize = PlayerButtonSizeSlider.Value;
@@ -1252,6 +1327,7 @@ public partial class MainView : UserControl
         _settings.SpectrumXOffset = (int)(SpectrumXOffsetInput.Value ?? 0);
         _settings.SpectrumYOffset = (int)(SpectrumYOffsetInput.Value ?? 0);
         _settings.Save();
+        _experimental.ApplySettings(_settings);
         UpdateLyricAppearance();
         ApplyControlAppearance();
         UpdateLyricsLayout();
@@ -1315,7 +1391,9 @@ public partial class MainView : UserControl
         InlineLyric.SetFontFamily(_settings.LyricFontFamily);
         InlineLyric.SetBounceEnabled(_settings.LyricBounceEnabled);
         InlineLyric.SetBounceIntensity(_settings.LyricBounceIntensity);
+        InlineLyric.SetStylePreference(_settings.LyricStyle);
         InlineLyric.ApplyStyle(_activeLyricColor);
+        _overlay?.Lyric.SetStylePreference(_settings.LyricStyle);
         _overlay?.ApplyStyle(
             _activeLyricColor,
             _settings.LyricFontSize,
@@ -1752,6 +1830,262 @@ public partial class MainView : UserControl
 
         UpdateLyricAppearance();
         ApplyThemeAndBackdrop();
+        RefreshFavoriteHeart();
+    }
+
+    // ===== 收藏（纯记录，不搬文件）=====
+
+    private string? CurrentTrackPath => _track?.SourcePathOrUri;
+
+    private bool IsFavorited(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        return _settings.Favorites.Any(e =>
+            string.Equals(e.Path, path, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void RefreshFavoriteHeart()
+    {
+        bool fav = IsFavorited(CurrentTrackPath);
+        FavoriteBtn.Content = fav ? "♥" : "♡";
+        FavoriteBtn.Foreground = fav
+            ? new SolidColorBrush(Color.Parse("#FFFF5A76"))
+            : Brushes.White;
+    }
+
+    private void FavoriteBtn_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_track == null || string.IsNullOrWhiteSpace(CurrentTrackPath))
+        {
+            SetStatus("请先打开一首音频再收藏");
+            return;
+        }
+
+        string path = CurrentTrackPath!;
+        var existing = _settings.Favorites.FirstOrDefault(e =>
+            string.Equals(e.Path, path, StringComparison.OrdinalIgnoreCase));
+
+        if (existing != null)
+        {
+            _settings.Favorites.Remove(existing);
+            SetStatus("已取消收藏");
+        }
+        else
+        {
+            _settings.Favorites.Add(new LibraryEntry(
+                path, _track.Title, _track.Artist, _track.Album));
+            SetStatus("已收藏");
+        }
+
+        _settings.Save();
+        RefreshFavoriteHeart();
+    }
+
+    // ===== 播放队列面板 =====
+
+    private void RefreshQueueList()
+    {
+        QueueList.Items.Clear();
+        QueueSummaryText.Text = _playlist.Count == 0
+            ? "当前没有播放队列"
+            : $"共 {_playlist.Count} 首，当前第 {(_playlistIndex >= 0 ? _playlistIndex + 1 : 0)} 首";
+
+        for (int i = 0; i < _playlist.Count; i++)
+        {
+            int idx = i;
+            var file = _playlist[i];
+            bool isCurrent = idx == _playlistIndex;
+
+            var row = new Grid { ColumnDefinitions = "*,Auto", Margin = new Thickness(0, 2) };
+            var nameBlock = new TextBlock
+            {
+                Text = file.Name,
+                Foreground = isCurrent ? new SolidColorBrush(Color.Parse("#FF7EC8FF")) : Brushes.White,
+                FontWeight = isCurrent ? FontWeight.SemiBold : FontWeight.Normal,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(4, 4)
+            };
+            var playBtn = new Button { Content = "▶", Classes = { "playerControl" }, MinWidth = 40 };
+            playBtn.Click += async (_, _) =>
+            {
+                try { await LoadPlaylistTrackAsync(idx); }
+                catch (Exception ex) { SetStatus("切歌失败：" + ex.Message); }
+            };
+            Grid.SetColumn(nameBlock, 0);
+            Grid.SetColumn(playBtn, 1);
+            row.Children.Add(nameBlock);
+            row.Children.Add(playBtn);
+            QueueList.Items.Add(row);
+        }
+    }
+
+    // ===== 歌曲信息弹窗 =====
+
+    private void FillTrackInfo()
+    {
+        if (_track == null)
+        {
+            InfoTitleText.Text = "暂无正在播放的歌曲";
+            InfoArtistText.Text = string.Empty;
+            InfoAlbumText.Text = string.Empty;
+            InfoDurationText.Text = string.Empty;
+            InfoPathText.Text = string.Empty;
+            return;
+        }
+
+        InfoTitleText.Text = _track.Title;
+        InfoArtistText.Text = "歌手：" + (_track.Artist ?? "未知");
+        InfoAlbumText.Text = "专辑：" + (_track.Album ?? "未知");
+        InfoDurationText.Text = "时长：" + (_track.Duration > TimeSpan.Zero ? Fmt(_track.Duration) : "未知");
+        InfoPathText.Text = "路径：" + (_track.SourcePathOrUri ?? "未知");
+    }
+
+    // ===== 音效（均衡器）开关 =====
+
+    private void EqualizerToggleBtn_Click(object? sender, RoutedEventArgs e)
+    {
+        _settings.EnableAudioEqualizer = !_settings.EnableAudioEqualizer;
+        ApplyAudioEqualizerToPlayer();
+        _settings.Save();
+        RefreshEqualizerToggleIcon();
+        SetStatus(_settings.EnableAudioEqualizer ? "音效（均衡器）已开启" : "音效（均衡器）已关闭");
+    }
+
+    // ===== 收藏列表面板 =====
+
+    private void RefreshFavoritesList()
+    {
+        FavoritesList.Items.Clear();
+        if (_settings.Favorites.Count == 0)
+        {
+            FavoritesList.Items.Add(new TextBlock
+            {
+                Text = "还没有收藏，点歌名旁的 ♡ 收藏当前歌曲",
+                Opacity = 0.7, Foreground = Brushes.White, Margin = new Thickness(4, 8)
+            });
+            return;
+        }
+
+        foreach (var entry in _settings.Favorites.ToList())
+        {
+            var row = new Grid { ColumnDefinitions = "*,Auto,Auto", Margin = new Thickness(0, 2) };
+            var nameBlock = new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(entry.Title) ? entry.Path : $"{entry.Title} — {entry.Artist}",
+                Foreground = Brushes.White,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(4, 4)
+            };
+            var playBtn = new Button { Content = "▶", Classes = { "playerControl" }, MinWidth = 40 };
+            playBtn.Click += async (_, _) =>
+            {
+                try { await PlayFromPathAsync(entry.Path); }
+                catch (Exception ex) { SetStatus("播放失败：" + ex.Message); }
+            };
+            var unfavBtn = new Button { Content = "♡", Classes = { "playerControl" }, MinWidth = 40 };
+            ToolTip.SetTip(unfavBtn, "取消收藏");
+            unfavBtn.Click += (_, _) =>
+            {
+                _settings.Favorites.RemoveAll(x => string.Equals(x.Path, entry.Path, StringComparison.OrdinalIgnoreCase));
+                _settings.Save();
+                RefreshFavoriteHeart();
+                RefreshFavoritesList();
+                SetStatus("已取消收藏");
+            };
+            Grid.SetColumn(nameBlock, 0);
+            Grid.SetColumn(playBtn, 1);
+            Grid.SetColumn(unfavBtn, 2);
+            row.Children.Add(nameBlock);
+            row.Children.Add(playBtn);
+            row.Children.Add(unfavBtn);
+            FavoritesList.Items.Add(row);
+        }
+    }
+
+    // ===== 曲库面板 =====
+
+    private void RefreshLibraryList()
+    {
+        LibraryList.Items.Clear();
+        if (_settings.Library.Count == 0)
+        {
+            LibraryList.Items.Add(new TextBlock
+            {
+                Text = "曲库为空，点右上角“扫描文件夹”添加",
+                Opacity = 0.7, Foreground = Brushes.White, Margin = new Thickness(4, 8)
+            });
+            return;
+        }
+
+        foreach (var entry in _settings.Library.ToList())
+        {
+            var row = new Grid { ColumnDefinitions = "*,Auto,Auto", Margin = new Thickness(0, 2) };
+            var nameBlock = new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(entry.Title) ? entry.Path : $"{entry.Title} — {entry.Artist}",
+                Foreground = Brushes.White,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(4, 4)
+            };
+            var playBtn = new Button { Content = "▶", Classes = { "playerControl" }, MinWidth = 40 };
+            ToolTip.SetTip(playBtn, "立即播放");
+            playBtn.Click += async (_, _) =>
+            {
+                try { await PlayFromPathAsync(entry.Path); }
+                catch (Exception ex) { SetStatus("播放失败：" + ex.Message); }
+            };
+            var addQueueBtn = new Button { Content = "＋", Classes = { "playerControl" }, MinWidth = 40 };
+            ToolTip.SetTip(addQueueBtn, "加入当前播放队列");
+            addQueueBtn.Click += (_, _) =>
+            {
+                AddPathToPlaylist(entry.Path);
+                SetStatus("已加入播放队列");
+            };
+            Grid.SetColumn(nameBlock, 0);
+            Grid.SetColumn(playBtn, 1);
+            Grid.SetColumn(addQueueBtn, 2);
+            row.Children.Add(nameBlock);
+            row.Children.Add(playBtn);
+            row.Children.Add(addQueueBtn);
+            LibraryList.Items.Add(row);
+        }
+    }
+
+    /// <summary>把一个本地文件路径加入当前播放队列末尾（仅记录，不搬文件）。</summary>
+    private async void AddPathToPlaylist(string path)
+    {
+        try
+        {
+            var top = TopLevel.GetTopLevel(this);
+            if (top == null) return;
+            var file = await top.StorageProvider.TryGetFileFromPathAsync(new Uri(path));
+            if (file == null)
+            {
+                SetStatus("无法定位该文件，未加入队列");
+                return;
+            }
+
+            string key = file.Path?.AbsoluteUri ?? file.Name;
+            bool already = _playlist.Any(f =>
+                string.Equals(f.Path?.AbsoluteUri ?? f.Name, key, StringComparison.OrdinalIgnoreCase));
+            if (already)
+            {
+                file.Dispose();
+                SetStatus("该歌曲已在播放队列中");
+                return;
+            }
+
+            _playlist.Add(file);
+            QueueText.Text = $"播放列表  {Math.Max(1, _playlistIndex + 1)} / {_playlist.Count}";
+            RefreshQueueList();
+        }
+        catch (Exception ex)
+        {
+            SetStatus("加入队列失败：" + ex.Message);
+        }
     }
 
     private void PushLyricsToPanels()
@@ -1823,6 +2157,7 @@ public partial class MainView : UserControl
             _overlay = new LyricOverlayWindow();
             _overlay.Lyric.ModuleId = "view.lyric_overlay";
             _overlay.Lyric.SeekRequested += SeekToPosition;
+            _overlay.Lyric.WordStyleUnsupported += OnWordStyleUnsupported;
             _overlay.TransparencySetupFailed += () =>
                 SetStatus("Windows 未能清除桌面歌词窗口的系统背板，请检查系统透明效果设置。");
             _overlay.InputSetupFailed += () =>
@@ -1923,6 +2258,73 @@ public partial class MainView : UserControl
         Enum.TryParse(tag, out T parsed)
             ? parsed
             : fallback;
+
+    // ===== 歌词获取顺序：上移/下移自由排序 =====
+
+    private static List<LyricSourceKind> NormalizeSearchOrder(List<LyricSourceKind>? order)
+    {
+        var result = new List<LyricSourceKind>();
+        if (order != null)
+        {
+            foreach (var k in order)
+                if (Enum.IsDefined(typeof(LyricSourceKind), k) && !result.Contains(k))
+                    result.Add(k);
+        }
+        foreach (var k in new[] { LyricSourceKind.Embedded, LyricSourceKind.Local, LyricSourceKind.Online })
+            if (!result.Contains(k))
+                result.Add(k);
+        return result;
+    }
+
+    private StackPanel SearchRowFor(LyricSourceKind kind) => kind switch
+    {
+        LyricSourceKind.Local => SearchRowLocal,
+        LyricSourceKind.Online => SearchRowOnline,
+        _ => SearchRowEmbedded
+    };
+
+    private void RenderSearchOrderRows()
+    {
+        if (SearchOrderRows == null) return;
+        SearchOrderRows.Children.Clear();
+        for (var i = 0; i < _searchOrder.Count; i++)
+        {
+            var row = SearchRowFor(_searchOrder[i]);
+            SearchOrderRows.Children.Add(row);
+            if (row.Children.FirstOrDefault() is TextBlock label)
+                label.Text = (i + 1) switch
+                {
+                    1 => "①",
+                    2 => "②",
+                    _ => "③"
+                } + " " + SearchSourceName(_searchOrder[i]);
+        }
+    }
+
+    private static string SearchSourceName(LyricSourceKind kind) => kind switch
+    {
+        LyricSourceKind.Local => "同目录同名 .lrc",
+        LyricSourceKind.Online => "网络歌词（预留接口）",
+        _ => "音频内嵌歌词"
+    };
+
+    private void SearchMoveUp_Click(object? sender, RoutedEventArgs e) =>
+        MoveSearchSource(sender, up: true);
+
+    private void SearchMoveDown_Click(object? sender, RoutedEventArgs e) =>
+        MoveSearchSource(sender, up: false);
+
+    private void MoveSearchSource(object? sender, bool up)
+    {
+        if (sender is not Button { Tag: string tag }) return;
+        if (!Enum.TryParse<LyricSourceKind>(tag, out var kind)) return;
+        var idx = _searchOrder.IndexOf(kind);
+        if (idx < 0) return;
+        var target = up ? idx - 1 : idx + 1;
+        if (target < 0 || target >= _searchOrder.Count) return;
+        (_searchOrder[idx], _searchOrder[target]) = (_searchOrder[target], _searchOrder[idx]);
+        RenderSearchOrderRows();
+    }
 
     private void RemoveBackdropOption(BackdropMode mode)
     {
@@ -2417,6 +2819,17 @@ public partial class MainView : UserControl
     // ------------------------------------------------------------------ 杂项
 
     private void SetStatus(string text) => StatusText.Text = text;
+
+    /// <summary>用户选了逐字但当前歌词没有逐字时间戳：提示并弹回自动（整句渐入）。</summary>
+    private void OnWordStyleUnsupported()
+    {
+        SetStatus("当前歌词没有逐字时间戳，不支持逐字点亮，已切回整句渐入。");
+        _settings.LyricStyle = LyricStylePreference.Auto;
+        _settings.Save();
+        SelectComboByTag(LyricStyleCombo, LyricStylePreference.Auto.ToString());
+        InlineLyric.SetStylePreference(LyricStylePreference.Auto);
+        _overlay?.Lyric.SetStylePreference(LyricStylePreference.Auto);
+    }
 
     private static async Task<string> CopyToAudioCacheAsync(IStorageFile file)
     {

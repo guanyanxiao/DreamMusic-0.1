@@ -109,7 +109,7 @@ public static class SmartLyricAiHelper
             var start = TimeSpan.FromSeconds(boundaries[i]);
             var end = TimeSpan.FromSeconds(boundaries[i + 1]);
             var syllables = LyricTokenizer.Interpolate(cleanLines[i], start, end);
-            result.Add(new LyricLine(start, end, cleanLines[i], syllables));
+            result.Add(new LyricLine(start, end, cleanLines[i], syllables, LyricTimingKind.None));
         }
 
         return result;

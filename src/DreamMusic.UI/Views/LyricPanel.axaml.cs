@@ -41,6 +41,17 @@ public partial class LyricPanel : UserControl, ILifecycleAware
     private bool _bounceEnabled = true;
     private bool _outlineEnabled;
     private bool _windowDragEnabled;
+    // 用户偏好的歌词样式：Auto=按数据自动；Word=逐字点亮；Sentence=整句渐入
+    private LyricStylePreference _preferredStyle = LyricStylePreference.Auto;
+    // 本次播放实际生效的样式（非逐字数据会被强制为整句）
+    private LyricRenderStyle _activeStyle = LyricRenderStyle.Sentence;
+
+    /// <summary>当前歌词是否支持逐字样式（逐字时间戳）。供设置面板判断能否切逐字。</summary>
+    public bool CurrentSupportsWord =>
+        _lines.Count > 0 && _lines[_lineIndex >= 0 ? _lineIndex : 0].Timing == LyricTimingKind.Word;
+
+    /// <summary>当用户请求切换到逐字但当前歌词不支持时触发，由上层弹提示并弹回。</summary>
+    public event Action? WordStyleUnsupported;
     private IPointer? _dragPointer;
     private Window? _dragWindow;
     private PixelPoint _dragStartPointer;
@@ -160,6 +171,38 @@ public partial class LyricPanel : UserControl, ILifecycleAware
 
     public void SetBounceIntensity(double intensity) =>
         _bounceIntensity = Math.Clamp(intensity, 0, 1);
+
+    /// <summary>
+    /// 设置用户偏好的歌词样式。若请求逐字但当前歌词不是逐字时间戳，
+    /// 触发 WordStyleUnsupported，由上层提示并弹回整句。
+    /// </summary>
+    public void SetStylePreference(LyricStylePreference preference)
+    {
+        _preferredStyle = preference;
+
+        bool wordAvailable = _lines.Count > 0 &&
+                            _lines[_lineIndex >= 0 ? _lineIndex : 0].Timing == LyricTimingKind.Word;
+
+        if (preference == LyricStylePreference.Word && !wordAvailable)
+        {
+            WordStyleUnsupported?.Invoke();
+            _preferredStyle = LyricStylePreference.Auto;
+        }
+
+        ResolveActiveStyle();
+        if (_lineIndex >= 0 && _lines.Count > 0) ShowLine(_lineIndex);
+    }
+
+    private void ResolveActiveStyle()
+    {
+        bool wordAvailable = _lines.Count > 0 &&
+                            _lines[_lineIndex >= 0 ? _lineIndex : 0].Timing == LyricTimingKind.Word;
+
+        _activeStyle = (_preferredStyle == LyricStylePreference.Word && wordAvailable)
+            || (_preferredStyle == LyricStylePreference.Auto && wordAvailable)
+            ? LyricRenderStyle.Word
+            : LyricRenderStyle.Sentence;
+    }
 
     public void SetWindowDragEnabled(bool enabled)
     {
@@ -478,8 +521,26 @@ public partial class LyricPanel : UserControl, ILifecycleAware
     {
         if (_blocks.Count == 0 || _lineIndex < 0) return;
 
-        var syllables = _lines[_lineIndex].Syllables;
+        var line = _lines[_lineIndex];
+        var syllables = line.Syllables;
         if (syllables == null || syllables.Count != _blocks.Count) return;
+
+        ResolveActiveStyle();
+
+        // 整句渐入：无时间戳 / 句首时间戳 / 用户选整句。整句随演唱整体由暗到亮，
+        // 不做逐字点亮，避免匀速逐字和真实唱速对不上。
+        if (_activeStyle == LyricRenderStyle.Sentence)
+        {
+            double span = (line.EndTime - line.StartTime).TotalMilliseconds;
+            double p = span > 0
+                ? (pos - line.StartTime).TotalMilliseconds / span
+                : 1.0;
+            p = Math.Clamp(p, 0, 1);
+            double opacity = 0.45 + 0.55 * p;
+            foreach (var tb in _blocks)
+                tb.Opacity = opacity;
+            return;
+        }
 
         int active = -1;
         for (int i = 0; i < syllables.Count; i++)

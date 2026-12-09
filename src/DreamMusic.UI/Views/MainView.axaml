@@ -60,9 +60,15 @@
                                 VerticalAlignment="Center" HorizontalAlignment="Center">
                         <StackPanel x:Name="TrackInfoPanel" Spacing="4"
                                     HorizontalAlignment="Center" Margin="0,0,0,16">
-                            <TextBlock x:Name="TitleText" Text="梦之音乐 · 未选择本地音频"
-                                       FontSize="30" FontWeight="SemiBold"
-                                       TextWrapping="Wrap"/>
+                            <Grid ColumnDefinitions="Auto,Auto">
+                                <TextBlock x:Name="TitleText" Grid.Column="0" Text="梦之音乐 · 未选择本地音频"
+                                           FontSize="30" FontWeight="SemiBold"
+                                           TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                <Button x:Name="FavoriteBtn" Grid.Column="1" Content="♡"
+                                        FontSize="26" Padding="8,0" Margin="8,0,0,0"
+                                        VerticalAlignment="Center" Classes="playerControl"
+                                        ToolTip.Tip="收藏 / 取消收藏（只记录，不复制文件）"/>
+                            </Grid>
                             <TextBlock x:Name="ArtistText" FontSize="18" Opacity="0.72"
                                        TextWrapping="Wrap"/>
                             <TextBlock x:Name="QueueText" FontSize="12" Opacity="0.65"/>
@@ -83,6 +89,24 @@
                           Margin="28,12,12,12">
                         <StackPanel x:Name="PlaybackVisibilityTools" Grid.Row="0" Orientation="Horizontal"
                                     HorizontalAlignment="Right" Spacing="8" Margin="0,0,0,8">
+                            <Button x:Name="QueueBtn" Content="☰"
+                                    FontSize="22" MinWidth="42" MinHeight="42"
+                                    Classes="gearControl"
+                                    HorizontalContentAlignment="Center"
+                                    VerticalContentAlignment="Center"
+                                    ToolTip.Tip="播放队列"/>
+                            <Button x:Name="EqualizerToggleBtn" Content="♪"
+                                    FontSize="22" MinWidth="42" MinHeight="42"
+                                    Classes="gearControl"
+                                    HorizontalContentAlignment="Center"
+                                    VerticalContentAlignment="Center"
+                                    ToolTip.Tip="音效（均衡器）开关"/>
+                            <Button x:Name="TrackInfoBtn" Content="ⓘ"
+                                    FontSize="22" MinWidth="42" MinHeight="42"
+                                    Classes="gearControl"
+                                    HorizontalContentAlignment="Center"
+                                    VerticalContentAlignment="Center"
+                                    ToolTip.Tip="歌曲信息"/>
                             <Button x:Name="TogglePlaybackControlsBtn" Content="❞"
                                     FontSize="24" MinWidth="52" MinHeight="48"
                                     Classes="playerControl"
@@ -194,6 +218,10 @@
                         <Button x:Name="ScanAudioFolderBtn" Content="扫描音乐文件夹"
                                 Classes="playerControl" HorizontalAlignment="Stretch"
                                 ToolTip.Tip="只扫描你选择的文件夹及其子文件夹"/>
+                        <Button x:Name="OpenFavoritesBtn" Content="♥ 收藏列表"
+                                Classes="playerControl" HorizontalAlignment="Stretch"/>
+                        <Button x:Name="OpenLibraryBtn" Content="☰ 曲库"
+                                Classes="playerControl" HorizontalAlignment="Stretch"/>
                         <Button x:Name="PickLyricBtn" Content="选择歌词" Classes="playerControl"
                                 HorizontalAlignment="Stretch"/>
                     </StackPanel>
@@ -234,6 +262,48 @@
                     <CheckBox x:Name="LyricBounceCheck">
                         <TextBlock Text="启用歌词跳动效果" Foreground="White"/>
                     </CheckBox>
+                    <TextBlock Text="歌词显示样式" Foreground="White"/>
+                    <ComboBox x:Name="LyricStyleCombo" SelectedIndex="0">
+                        <ComboBoxItem Content="自动（按歌词时间戳）" Tag="Auto"/>
+                        <ComboBoxItem Content="逐字点亮（需逐字时间戳）" Tag="Word"/>
+                        <ComboBoxItem Content="整句渐入" Tag="Sentence"/>
+                    </ComboBox>
+                    <TextBlock Text="逐字样式仅对带逐字时间戳的歌词生效；其余歌词自动用整句渐入。"
+                               FontSize="12" Opacity="0.7" Foreground="White" TextWrapping="Wrap"/>
+                    <TextBlock Text="歌词获取顺序（上移/下移调整，取不到当前来源就自动尝试下一个）" Foreground="White"/>
+                    <Border Background="#14FFFFFF" CornerRadius="8" Padding="10">
+                        <StackPanel x:Name="SearchOrderRows" Spacing="6">
+                            <StackPanel x:Name="SearchRowEmbedded" Orientation="Horizontal" Spacing="8"
+                                        VerticalAlignment="Center">
+                                <TextBlock Text="① 音频内嵌歌词" Foreground="White" VerticalAlignment="Center"
+                                           Width="180"/>
+                                <Button Content="↑" Classes="playerControl" Width="36"
+                                        Click="SearchMoveUp_Click" Tag="Embedded"/>
+                                <Button Content="↓" Classes="playerControl" Width="36"
+                                        Click="SearchMoveDown_Click" Tag="Embedded"/>
+                            </StackPanel>
+                            <StackPanel x:Name="SearchRowLocal" Orientation="Horizontal" Spacing="8"
+                                        VerticalAlignment="Center">
+                                <TextBlock Text="② 同目录同名 .lrc" Foreground="White" VerticalAlignment="Center"
+                                           Width="180"/>
+                                <Button Content="↑" Classes="playerControl" Width="36"
+                                        Click="SearchMoveUp_Click" Tag="Local"/>
+                                <Button Content="↓" Classes="playerControl" Width="36"
+                                        Click="SearchMoveDown_Click" Tag="Local"/>
+                            </StackPanel>
+                            <StackPanel x:Name="SearchRowOnline" Orientation="Horizontal" Spacing="8"
+                                        VerticalAlignment="Center">
+                                <TextBlock Text="③ 网络歌词（预留接口）" Foreground="White" VerticalAlignment="Center"
+                                           Width="180"/>
+                                <Button Content="↑" Classes="playerControl" Width="36"
+                                        Click="SearchMoveUp_Click" Tag="Online"/>
+                                <Button Content="↓" Classes="playerControl" Width="36"
+                                        Click="SearchMoveDown_Click" Tag="Online"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                    <TextBlock Text="三行即尝试顺序，点 ↑↓ 调换先后；网络当前取不到会自动跳过，本地仅读同目录同名 .lrc。"
+                               FontSize="12" Opacity="0.7" Foreground="White" TextWrapping="Wrap"/>
                     <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto">
                         <TextBlock Text="自定义颜色（关闭自动取色后生效）"
                                    Foreground="White" VerticalAlignment="Center"/>
@@ -473,6 +543,78 @@
                     </WrapPanel>
                 </StackPanel>
                 </ScrollViewer>
+            </Border>
+        </Border>
+
+        <Border x:Name="QueuePanel" IsVisible="False" Background="#CC000000">
+            <Border MaxWidth="560" MaxHeight="760" Margin="16" Padding="18" CornerRadius="16" Background="#FF23252C"
+                    VerticalAlignment="Center" HorizontalAlignment="Center">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="播放队列" FontSize="18" FontWeight="SemiBold" Foreground="White"/>
+                        <Button x:Name="QueueCloseBtn" Content="关闭" Classes="playerControl" Grid.Column="1"/>
+                    </Grid>
+                    <TextBlock x:Name="QueueSummaryText" FontSize="12" Opacity="0.7" Foreground="White"/>
+                    <ScrollViewer MaxHeight="600" VerticalScrollBarVisibility="Auto">
+                        <ItemsControl x:Name="QueueList"/>
+                    </ScrollViewer>
+                </StackPanel>
+            </Border>
+        </Border>
+
+        <Border x:Name="TrackInfoPanelPopup" IsVisible="False" Background="#CC000000">
+            <Border MaxWidth="520" MaxHeight="760" Margin="16" Padding="20" CornerRadius="16" Background="#FF23252C"
+                    VerticalAlignment="Center" HorizontalAlignment="Center">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="歌曲信息" FontSize="18" FontWeight="SemiBold" Foreground="White"/>
+                        <Button x:Name="TrackInfoCloseBtn" Content="关闭" Classes="playerControl" Grid.Column="1"/>
+                    </Grid>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="InfoTitleText" FontSize="16" FontWeight="SemiBold" Foreground="White" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="InfoArtistText" FontSize="14" Opacity="0.8" Foreground="White" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="InfoAlbumText" FontSize="14" Opacity="0.8" Foreground="White" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="InfoDurationText" FontSize="13" Opacity="0.7" Foreground="White"/>
+                            <TextBlock x:Name="InfoPathText" FontSize="12" Opacity="0.65" Foreground="White" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                </StackPanel>
+            </Border>
+        </Border>
+
+        <Border x:Name="FavoritesPanel" IsVisible="False" Background="#CC000000">
+            <Border MaxWidth="560" MaxHeight="760" Margin="16" Padding="18" CornerRadius="16" Background="#FF23252C"
+                    VerticalAlignment="Center" HorizontalAlignment="Center">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="收藏列表" FontSize="18" FontWeight="SemiBold" Foreground="White"/>
+                        <Button x:Name="FavoritesCloseBtn" Content="关闭" Classes="playerControl" Grid.Column="1"/>
+                    </Grid>
+                    <TextBlock Text="只记录歌曲信息，不复制文件。点歌即播，点 ♡ 取消收藏。"
+                               FontSize="12" Opacity="0.7" Foreground="White" TextWrapping="Wrap"/>
+                    <ScrollViewer MaxHeight="600" VerticalScrollBarVisibility="Auto">
+                        <ItemsControl x:Name="FavoritesList"/>
+                    </ScrollViewer>
+                </StackPanel>
+            </Border>
+        </Border>
+
+        <Border x:Name="LibraryPanel" IsVisible="False" Background="#CC000000">
+            <Border MaxWidth="560" MaxHeight="760" Margin="16" Padding="18" CornerRadius="16" Background="#FF23252C"
+                    VerticalAlignment="Center" HorizontalAlignment="Center">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto,Auto">
+                        <TextBlock Text="曲库" FontSize="18" FontWeight="SemiBold" Foreground="White"/>
+                        <Button x:Name="LibraryScanBtn" Content="扫描文件夹" Classes="playerControl" Grid.Column="1" Margin="4,0,0,0"/>
+                        <Button x:Name="LibraryCloseBtn" Content="关闭" Classes="playerControl" Grid.Column="2" Margin="4,0,0,0"/>
+                    </Grid>
+                    <TextBlock Text="只记录歌曲信息，不复制文件。点歌即播，可加入当前播放队列。"
+                               FontSize="12" Opacity="0.7" Foreground="White" TextWrapping="Wrap"/>
+                    <ScrollViewer MaxHeight="600" VerticalScrollBarVisibility="Auto">
+                        <ItemsControl x:Name="LibraryList"/>
+                    </ScrollViewer>
+                </StackPanel>
             </Border>
         </Border>
 
