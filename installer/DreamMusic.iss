@@ -7,7 +7,7 @@
 
 #define MyAppName "梦之音乐"
 #define MyAppNameEn "DreamMusic"
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "guanyanxiao"
 #define MyAppURL "https://github.com/guanyanxiao/DreamMusic1.0"
 #define MyAppExeName "梦之音乐.exe"
@@ -24,11 +24,11 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
-VersionInfoVersion=1.2.0.0
+VersionInfoVersion=1.3.0.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} 安装程序
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=1.2.0.0
+VersionInfoProductVersion=1.3.0.0
 
 ; 默认装到 Program Files\DreamMusic，向导里用户可自由改路径
 DefaultDirName={autopf}\{#MyAppNameEn}
