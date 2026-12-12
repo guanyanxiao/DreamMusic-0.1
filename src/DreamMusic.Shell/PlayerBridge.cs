@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -29,6 +29,8 @@ public sealed class PlayerBridge : IDisposable
         public int Bits { get; init; }
         public int BitrateKbps { get; init; }
         public byte[]? Cover { get; init; }
+        /// <summary>列表用的 96px 缩略图（data URI），扫描时在后台线程生成，别让 UI 线程去解大图</summary>
+        public string? Thumb { get; init; }
     }
 
     private static readonly string[] SupportedExtensions =
@@ -289,8 +291,13 @@ public sealed class PlayerBridge : IDisposable
                     SetSleep(root);
                     break;
                 case "get-cover":
-                    // 列表封面按需拉：191 首一次性下发 base64 会有好几兆，只给滚到眼前的那几行
-                    PushCoverOnly((int)ReadNumber(root, "index"));
+                    // 列表封面按需拉：191 首一次性下发 base64 会有好几兆，只给滚到眼前的那几行。
+                    // size 不传 = 列表行用的小图（96px）；推荐卡、详情面板这些大尺寸位置传 480，
+                    // 否则小图被拉到 200~300px 显示就一片糊。
+                    PushCoverOnly(
+                        (int)ReadNumber(root, "index"),
+                        root.TryGetProperty("lib", out var libFlag) && libFlag.ValueKind == JsonValueKind.True,
+                        (int)ReadNumber(root, "size"));
                     break;
                 case "all-tracks":
                     RestoreFullQueue();
@@ -770,7 +777,8 @@ private Size? _miniSize;
                 SampleRate = sampleRate,
                 Bits = bits,
                 BitrateKbps = bitrate,
-                Cover = info.CoverBytes
+                Cover = info.CoverBytes,
+                Thumb = MakeThumb(info.CoverBytes, 96)
             };
         }
         catch
@@ -1833,14 +1841,81 @@ private Size? _miniSize;
     /// <summary>
     /// 只回一张封面。页面队列按需请求，避免一次推 191 首的 base64 图片。
     /// </summary>
-    private void PushCoverOnly(int index)
+    // 列表缩略图缓存：封面原图动辄 1000px 以上，直接 base64 丢给页面，
+    // 一屏十几张解码出来就是几十上百兆位图，滚两下渲染线程就卡死。
+    // 列表只显示 40~56px，这里统一缩到 96px 再发，体积从几百 KB 降到几 KB。
+    private readonly Dictionary<(Item, int), string?> _thumbCache = new();
+
+    private const int ThumbSmall = 96;   // 列表行只有 40px
+    private const int ThumbBig = 1024;   // 推荐卡、详情面板这类 150~300px 的位置，留足放大余量
+
+    private string? ThumbDataUri(Item item, int size)
     {
-        if (index < 0 || index >= _items.Count) return;
+        if (size <= 0) size = ThumbSmall;
+        // 小图扫描时已经缩好了，直接命中
+        if (size == ThumbSmall && item.Thumb is { Length: > 0 }) return item.Thumb;
+        var key = (item, size);
+        if (_thumbCache.TryGetValue(key, out var hit)) return hit;
+        // 大图只给推荐卡/详情面板用，一次最多 9 张；给个上限，换几轮推荐也不至于越攒越多
+        if (_thumbCache.Count > 240) _thumbCache.Clear();
+        var uri = MakeThumb(item.Cover, size);
+        _thumbCache[key] = uri;
+        return uri;
+    }
+
+    private static string? MakeThumb(byte[]? data, int size)
+    {
+        if (data is not { Length: > 0 }) return null;
+        try
+        {
+            using var src = new MemoryStream(data);
+            using var img = Image.FromStream(src, false, false);
+            // 原图本来就比缩略图小就不放大了，省一次重编码
+            if (img.Width <= size && img.Height <= size) return ToDataUri(data);
+
+            using var bmp = new Bitmap(size, size);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+                // 居中裁正方形，别把封面拉变形
+                var side = Math.Min(img.Width, img.Height);
+                var sx = (img.Width - side) / 2;
+                var sy = (img.Height - side) / 2;
+                g.DrawImage(img, new Rectangle(0, 0, size, size), new Rectangle(sx, sy, side, side), GraphicsUnit.Pixel);
+            }
+            using var ms = new MemoryStream();
+            var codec = System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders()
+                .First(c => c.FormatID == System.Drawing.Imaging.ImageFormat.Jpeg.Guid);
+            using var ep = new System.Drawing.Imaging.EncoderParameters(1);
+            // 大图给小一点的压缩比，避开大尺寸下的块状噪点
+            ep.Param[0] = new System.Drawing.Imaging.EncoderParameter(
+                System.Drawing.Imaging.Encoder.Quality, size >= 256 ? 92L : 82L);
+            bmp.Save(ms, codec, ep);
+            return "data:image/jpeg;base64," + Convert.ToBase64String(ms.ToArray());
+        }
+        catch
+        {
+            // 解码失败就退回原图，别让列表空着
+            return ToDataUri(data);
+        }
+    }
+
+    private void PushCoverOnly(int index, bool fromLibrary, int size)
+    {
+        // lib:true 表示这个下标是「整个曲库」的位置（列表页用），
+        // 否则是「当前播放队列」的位置（队列面板用）。队列排序后两者不再重合，必须分开。
+        var list = fromLibrary ? _all : _items;
+        if (index < 0 || index >= list.Count) return;
+        if (size <= 0) size = ThumbSmall;
         Post(new
         {
             type = "cover",
             index,
-            cover = ToDataUri(_items[index].Cover)
+            lib = fromLibrary,
+            size,
+            cover = ThumbDataUri(list[index], size)
         });
     }
 

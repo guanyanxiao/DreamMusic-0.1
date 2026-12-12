@@ -556,6 +556,18 @@ body.is-playing .cta__glyph .cta__pause { display: block; }
   border-radius: 20px;
   box-shadow: 0 30px 60px -30px rgb(0 0 0 / 0.8);
 }
+/* 大封面 + 下面那排小封面一起缓慢浮动：动画挂在外层，
+   两者共用同一个坐标系，永远不会因为各自计时不同而错开 */
+.hero-cover__float {
+  position: relative;
+  animation: heroFloat 14s ease-in-out infinite;
+  will-change: transform;
+}
+@keyframes heroFloat {
+  0%   { transform: translate3d(0, 0, 0) rotate(0deg) scale(1); }
+  50%  { transform: translate3d(0, -10px, 0) rotate(-0.6deg) scale(1.008); }
+  100% { transform: translate3d(0, 0, 0) rotate(0deg) scale(1); }
+}
 
 .hero-cover__tiles {
   position: absolute;
@@ -578,7 +590,32 @@ body.is-playing .cta__glyph .cta__pause { display: block; }
     0 4px 10px -6px rgb(0 0 0 / 0.55);
   transition: transform 340ms var(--ease), box-shadow 340ms var(--ease);
 }
-/* 大小、高低都错开：一模一样排一排就是死的，浮不起来 */
+/* 首页封面旁的小条：照原版来——5 张一样大，第 1 张底边与大封面底边齐平、
+   右边压住大封面左边缘，之后逐张下沉 5px（第 5 张最深，压在大封面下半部分）。
+   这里刻意用绝对定位逐张摆放，不再靠 flex + margin：容器高度归零贴在封面底边上，
+   每张的 bottom 就是它相对封面底边的下沉量，数学上可控、不会被别的规则带偏。 */
+.hero-cover__tiles {
+  --tile: 56px;
+  --step: 62px;
+  position: absolute;
+  left: -44px;
+  bottom: 0;
+  width: 0;
+  height: 0;
+}
+.hero-cover__tiles > .mini {
+  position: absolute;
+  width: var(--tile);
+  height: var(--tile);
+  border-radius: calc(var(--tile) * 0.27);
+  margin: 0;
+  bottom: 0;
+}
+.hero-cover__tiles > .mini:nth-child(1) { left: 0; bottom: 0; }
+.hero-cover__tiles > .mini:nth-child(2) { left: var(--step); bottom: -5px; }
+.hero-cover__tiles > .mini:nth-child(3) { left: calc(var(--step) * 2); bottom: -10px; }
+.hero-cover__tiles > .mini:nth-child(4) { left: calc(var(--step) * 3); bottom: -15px; }
+.hero-cover__tiles > .mini:nth-child(5) { left: calc(var(--step) * 4); bottom: -20px; }
 .mini:nth-child(1) { width: 68px; height: 68px; border-radius: 18px; }
 .mini:nth-child(2) { width: 58px; height: 58px; margin-bottom: 3px; }
 .mini:nth-child(3) { width: 52px; height: 52px; border-radius: 14px; margin-bottom: 7px; }
@@ -1013,8 +1050,8 @@ body.is-playing .playbtn__pause { display: block; stroke: currentColor; stroke-w
   .hero-title { font-size: clamp(26px, 3vw, 34px); margin-bottom: 8px; }
   .hero-sub { margin-bottom: 16px; }
   .hero-cover { max-width: min(260px, 22vw); }
-  /* 整排等比缩一点，避免 5 张叠到封面右边界外被裁 */
-  .hero-cover__tiles { left: -56px; bottom: 0; gap: 6px; transform: scale(0.86); transform-origin: left bottom; }
+  /* 整排跟着封面一起收：50px + 6px 间距 ≈ 封面宽的 1.1 倍，和原版比例一致 */
+  .hero-cover__tiles { --tile: 50px; --step: 56px; left: -40px; }
   .mini { width: 52px; height: 52px; border-radius: 14px; }
   .mini--active { width: 58px; height: 58px; }
   .queue { padding: 12px 0 20px; }
@@ -1299,7 +1336,7 @@ body.light .np { background: #f3f1ec; color: var(--ink); }
 /* 曲目表 */
 .lhead, .lrow {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) minmax(0, 0.55fr) 64px 28px 28px 28px 28px;
+  grid-template-columns: 44px 40px minmax(0, 1fr) minmax(0, 0.55fr) 64px 28px 28px 28px 28px;
   align-items: center;
   gap: 12px;
   padding: 0 12px;
@@ -1323,6 +1360,22 @@ body.light .np { background: #f3f1ec; color: var(--ink); }
 }
 .lrow:hover { background: var(--tone-2); }
 .lrow__idx { color: var(--ink-3); font-size: 12px; }
+/* 曲目行首的专辑封面 */
+.lrow__cover {
+  width: 40px; height: 40px;
+  border-radius: 9px;
+  background-size: cover;
+  background-position: center;
+}
+.lrow__cover--empty {
+  background-image:
+    url("assets/logo-mark.png"),
+    radial-gradient(120% 120% at 30% 16%, #262d3b, #12151c 74%);
+  background-size: 42% auto, cover;
+  background-position: center, center;
+  background-repeat: no-repeat, no-repeat;
+  background-color: #12151c;
+}
 .lrow__main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .lrow__title {
   font-size: 14px; font-weight: 500;
@@ -1988,7 +2041,7 @@ body.light .hlyric__row.is-cur {
   .canvas__lyrics { display: none; }
   /* 封面被压到 160 出头，5 张 60px 的小封面一定会冲出去，留 3 张再缩一档 */
   .hero-cover { max-width: min(240px, 30vw); }
-  .hero-cover__tiles { left: -6px; gap: 6px; transform: scale(0.72); transform-origin: left bottom; }
+  .hero-cover__tiles { --tile: 46px; --step: 52px; left: -30px; }
   .hero-cover__tiles > .mini:nth-child(n+4) { display: none; }
 }
 
@@ -3119,6 +3172,8 @@ body[data-vfx="reduced"] .np__ambient,
 body[data-vfx="reduced"] .grain,
 body[data-vfx="reduced"] .hero-cover__glow,
 body[data-vfx="reduced"] .recs__glow { display: none !important; }
+/* 关掉特效时封面也别飘，静止 */
+body[data-vfx="reduced"] .hero-cover__float { animation: none !important; }
 body[data-vfx="reduced"] .hlyric__row.is-cur { filter: none; }
 body[data-vfx="reduced"] .cover,
 body[data-vfx="reduced"] .player__cover { box-shadow: none !important; }
@@ -3435,30 +3490,8 @@ body.is-mini .topbar { height: 56px; }
   .rail .avatar { width: 42px; height: 42px; }
 }
 
-/* =====================================================================
-   首页「最近播放」缩略条：原来贴在封面左缘、压住封面左下角，
-   看着像没加载完。改成封面正下方一行右对齐的小图，不再压图。
-   ===================================================================== */
-.hero-cover { display: flex; flex-direction: column; }
-.hero-cover__art { order: 0; }
-.hero-cover__tiles {
-  position: static;
-  order: 1;
-  left: auto;
-  right: auto;
-  bottom: auto;
-  margin-top: 12px;
-  gap: 7px;
-  align-items: flex-end;
-  justify-content: flex-end;
-  transform: none;
-}
-.hero-cover__tiles > .mini {
-  width: 40px; height: 40px; border-radius: 11px;
-  margin-bottom: 0;
-}
-.hero-cover__tiles > .mini:nth-child(1) { width: 48px; height: 48px; border-radius: 13px; }
-.hero-cover__tiles > .mini:nth-child(3) { width: 36px; height: 36px; border-radius: 10px; }
+/* 首页「最近播放」缩略条：按 base 的 absolute(left:-74px/bottom:8px) 压在封面左下角、
+   往左探出去一截，5 张同样大小、从左往右斜着往下，这是设计要求，别改成"排列在封面下方"。 */
 
 /* =====================================================================
    设置页层级：分组标题（外观 / 歌词 / 播放页 …）原来和二级小标题

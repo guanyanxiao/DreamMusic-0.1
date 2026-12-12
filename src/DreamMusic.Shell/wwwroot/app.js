@@ -68,14 +68,39 @@ const fmt = (ms) => {
 /* ---------------- 封面与取色 ---------------- */
 
 /* ---------------- 列表封面按需加载 ----------------
-   191 首一次性下发 base64 会有好几兆，改成滚到眼前才向后端要一张。 */
+   两套下标各有各的坑：队列面板用「队列位置」，列表/推荐用「曲库位置」，
+   队列一排序两者就不重合，所以缓存键和请求都带上前缀分开存。 */
+const COVER_MAX = 600;
 const coverCache = new Map();
 const coverPendingAt = new Map();
 let coverObserver = null;
 
-function applyRowCover(index) {
-  const src = coverCache.get(index);
+const ckeyQ = (i) => 'q' + i;
+const ckeyL = (i) => 'l' + i;
+// 推荐卡、详情面板这种大尺寸位置单独存一份 480px，别跟列表 96px 小图抢同一个键
+const ckeyBig = (i) => 'B' + i;
+
+// 缓存只增不减的话，翻完整个曲库就攒下一堆用不到的缩略图，超量就按插入顺序丢最旧的
+function putCover(key, src) {
+  coverCache.set(key, src);
+  while (coverCache.size > COVER_MAX) {
+    const oldest = coverCache.keys().next().value;
+    coverCache.delete(oldest);
+  }
+}
+
+function applyRowCover(key) {
+  const src = coverCache.get(key);
   if (!src) return;
+  if (key[0] === 'l') {
+    const index = key.slice(1);
+    document.querySelectorAll(`.lrow[data-index="${index}"] .lrow__cover`).forEach((n) => {
+      n.style.backgroundImage = `url("${src}")`;
+      n.classList.remove('lrow__cover--empty');
+    });
+    return;
+  }
+  const index = key.slice(1);
   document.querySelectorAll(`.qrow[data-index="${index}"] .qrow__cover`).forEach((n) => {
     n.style.backgroundImage = `url("${src}")`;
     n.classList.remove('qrow__cover--empty');
@@ -84,6 +109,22 @@ function applyRowCover(index) {
     n.style.backgroundImage = `url("${src}")`;
     // 之前挂的是 logo 占位样式，真封面到手就得把它摘掉，否则被 64% 的 background-size 缩成小图
     n.classList.remove('mini--ph');
+  });
+}
+
+/* 曲目列表的封面：渲染完先把缓存里有的贴上，没有的交给滚动观察器按需取 */
+function paintListCovers(scope) {
+  scope.querySelectorAll('.lrow[data-index]').forEach((li) => {
+    const idx = Number(li.dataset.index);
+    const node = li.querySelector('.lrow__cover');
+    if (!node) return;
+    const src = coverCache.get(ckeyL(idx));
+    if (src) {
+      node.style.backgroundImage = `url("${src}")`;
+      node.classList.remove('lrow__cover--empty');
+      return;
+    }
+    if (Number.isFinite(idx)) ensureCoverObserver().observe(li);
   });
 }
 
@@ -96,7 +137,7 @@ function ensureCoverObserver() {
       coverObserver.unobserve(row);
       const idx = Number(row.dataset.index);
       if (!Number.isFinite(idx)) return;
-      needCover(idx);
+      needCover(idx, true);
     });
   }, { rootMargin: '200px 0px' });
   return coverObserver;
@@ -139,7 +180,7 @@ function applyCoverArt(dataUri) {
   picks.forEach(({ item, idx }, i) => {
     const b = document.createElement('button');
     b.className = 'mini cover' + (i === 0 ? ' mini--active' : '');
-    const tileCover = item.cover || (idx === state.index ? dataUri : coverCache.get(idx));
+    const tileCover = item.cover || (idx === state.index ? dataUri : coverCache.get(ckeyQ(idx)));
     if (tileCover) {
       b.style.backgroundImage = `url("${tileCover}")`;
     } else {
@@ -420,7 +461,7 @@ function renderQueue() {
       <span class="qrow__time tnum">${fmt(item.durationMs)}</span>`;
     li.querySelector('.qrow__title').textContent = item.title;
     li.querySelector('.qrow__artist').textContent = [item.artist, item.album].filter(Boolean).join(' · ');
-    const rowCover = item.cover || (i === state.index ? lastCover : coverCache.get(i));
+    const rowCover = item.cover || (i === state.index ? lastCover : coverCache.get(ckeyQ(i)));
     const coverNode = li.querySelector('.qrow__cover');
     if (rowCover) {
       coverNode.style.backgroundImage = `url("${rowCover}")`;
@@ -690,11 +731,18 @@ if (host) {
           resumeOnStart: m.resumeOnStart === undefined ? true : !!m.resumeOnStart
         };
         window.__prefs = prefs;
-        if (currentView === 'settings') {
-          const page = $('#pageOther');
-          const keep = page ? page.scrollTop : 0;
-          renderView('settings');
-          if (page) page.scrollTop = keep;
+        {
+          // 内容没变就别重绘：设置页每重建一次，正在拖的那一行就断一次
+          const sig = JSON.stringify(prefs);
+          if (sig !== lastPrefsSig && currentView === 'settings') {
+            lastPrefsSig = sig;
+            const page = $('#pageOther');
+            const keep = page ? page.scrollTop : 0;
+            renderView('settings');
+            if (page) page.scrollTop = keep;
+          } else {
+            lastPrefsSig = sig;
+          }
         }
         break;
       case 'stats':
@@ -705,11 +753,17 @@ if (host) {
         break;
       case 'winstate':
         winState = m;
-        if (currentView === 'settings') {
-          const page = $('#pageOther');
-          const keep = page ? page.scrollTop : 0;
-          renderView('settings');
-          if (page) page.scrollTop = keep;
+        {
+          const sig = JSON.stringify(m);
+          if (sig !== lastWinSig && currentView === 'settings') {
+            lastWinSig = sig;
+            const page = $('#pageOther');
+            const keep = page ? page.scrollTop : 0;
+            renderView('settings');
+            if (page) page.scrollTop = keep;
+          } else {
+            lastWinSig = sig;
+          }
         }
         break;
       case 'resumed':
@@ -738,13 +792,17 @@ if (host) {
         renderQueue();
         renderTrack();
         break;
-      case 'cover':
-        // 后端按需回的列表封面，缓存住，重绘列表时直接用
-        if (typeof m.index === 'number' && m.cover) coverCache.set(m.index, m.cover);
-        if (typeof m.index === 'number') coverPendingAt.delete(m.index);
-        applyRowCover(m.index);
-        applyRecCover(m.index);
+      case 'cover': {
+        // 后端按需回的封面，缓存住，重绘列表时直接用
+        if (typeof m.index === 'number') {
+          const key = m.size >= 256 ? ckeyBig(m.index) : (m.lib ? ckeyL(m.index) : ckeyQ(m.index));
+          if (m.cover) putCover(key, m.cover);
+          coverPendingAt.delete(key);
+          if (key[0] === 'B') applyRecCover(m.index);
+          else applyRowCover(key);
+        }
         break;
+      }
       case 'track':
         state.index = m.index;
         state.track = { title: m.title, artist: m.artist, album: m.album };
@@ -1140,10 +1198,13 @@ function renderRail() {
 }
 
 /* 设置里的那份列表：整行可拖，眼睛控制显隐，横线本身也能拖 */
+const EYE_ON_SVG = '<svg viewBox="0 0 24 24"><path d="M2.6 12S6 5.8 12 5.8 21.4 12 21.4 12 18 18.2 12 18.2 2.6 12 2.6 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF_SVG = '<svg viewBox="0 0 24 24"><path d="M4 4l16 16"/><path d="M7.4 7.6C4.3 9.5 2.6 12 2.6 12S6 18.2 12 18.2c1.6 0 3-.5 4.2-1.2"/><path d="M10.2 5.9A9.6 9.6 0 0 1 12 5.8c6 0 9.4 6.2 9.4 6.2s-.9 1.7-2.6 3.3"/></svg>';
+
 function railRowsHtml() {
   const cfg = loadRailCfg();
-  const eyeOn = '<svg viewBox="0 0 24 24"><path d="M2.6 12S6 5.8 12 5.8 21.4 12 21.4 12 18 18.2 12 18.2 2.6 12 2.6 12z"/><circle cx="12" cy="12" r="3"/></svg>';
-  const eyeOff = '<svg viewBox="0 0 24 24"><path d="M4 4l16 16"/><path d="M7.4 7.6C4.3 9.5 2.6 12 2.6 12S6 18.2 12 18.2c1.6 0 3-.5 4.2-1.2"/><path d="M10.2 5.9A9.6 9.6 0 0 1 12 5.8c6 0 9.4 6.2 9.4 6.2s-.9 1.7-2.6 3.3"/></svg>';
+  const eyeOn = EYE_ON_SVG;
+  const eyeOff = EYE_OFF_SVG;
   return cfg.order.map((id) => {
     if (id === RAIL_DIV) {
       return `<div class="railedit__row railedit__row--div" data-rid="${RAIL_DIV}" draggable="true">
@@ -1160,7 +1221,7 @@ function railRowsHtml() {
       <span class="railedit__name">${it.label}</span>
       ${lock
         ? '<span class="railedit__tag">常驻</span>'
-        : `<button class="railedit__eye" data-act="rail-eye:${id}" title="${off ? '在侧栏显示' : '从侧栏隐藏'}">${off ? eyeOff : eyeOn}</button>`}
+        : `<button class="railedit__eye" draggable="false" data-act="rail-eye:${id}" title="${off ? '在侧栏显示' : '从侧栏隐藏'}">${off ? eyeOff : eyeOn}</button>`}
     </div>`;
   }).join('');
 }
@@ -1187,7 +1248,8 @@ function bindRailEditor() {
 
   box.addEventListener('dragstart', (e) => {
     const row = e.target.closest('[data-rid]');
-    if (!row) return;
+    // 点在眼睛按钮上不该拖行，否则手一抖就把点击吃掉了（表现为「要连点好几次才生效」）
+    if (!row || e.target.closest('.railedit__eye')) { e.preventDefault(); return; }
     dragId = row.dataset.rid;
     row.classList.add('is-drag');
     e.dataTransfer.effectAllowed = 'move';
@@ -1599,6 +1661,9 @@ let prefs = { minimizeToTray: true, preventSleep: true, autoStart: false, scanOn
 
 /* Windows 集成现状：宿主推上来的（关联了几种格式、系统媒体控制通不通） */
 let winState = null;
+// 宿主推过来的设置/集成状态，内容没变就不重绘设置页（重绘会打断侧栏拖拽）
+let lastPrefsSig = '';
+let lastWinSig = '';
 window.__prefs = prefs;
 
 /* 速度/保音/移调/均衡这几项是长期偏好，下次开应用还要在；
@@ -1995,7 +2060,9 @@ function renderDPanel() {
   const bits = [t.format, t.sampleRate ? (t.sampleRate / 1000).toFixed(1) + ' kHz' : '',
     t.bits ? t.bits + ' bit' : '', t.bitrateKbps ? t.bitrateKbps + ' kbps' : ''].filter(Boolean);
   const cov = (dpIndex === state.index && state.cover) ? state.cover
-    : (t.cover || coverCache.get(dpIndex) || '');
+    : (t.cover || coverCache.get(ckeyBig(dpIndex)) || '');
+  // 详情面板的封面块有 156px 高，拿 96px 小图会糊，单独要一张 480
+  if (!cov && Number.isFinite(dpIndex)) needCover(dpIndex, true, 1024);
   /* 没封面就放应用 logo，不再退回首字母 */
   const coverHtml = cov
     ? `<div class="dp__cover"><img src="${cov}" alt="" /></div>`
@@ -2110,7 +2177,7 @@ function renderQPanel() {
       <span class="qrow__time tnum">${fmt(item.durationMs)}</span>`;
     li.querySelector('.qrow__title').textContent = item.title;
     li.querySelector('.qrow__artist').textContent = [item.artist, item.album].filter(Boolean).join(' · ');
-    const cover = item.cover || (i === state.index ? lastCover : coverCache.get(i));
+    const cover = item.cover || (i === state.index ? lastCover : coverCache.get(ckeyQ(i)));
     const cn = li.querySelector('.qrow__cover');
     if (cover) {
       cn.style.backgroundImage = `url("${cover}")`;
@@ -2235,8 +2302,9 @@ function playIndices(indices) {
 function trackRow(t, i, opts = {}) {
   const abs = lib().indexOf(t);
   const on = liked.has(likeKey(t));
-  return `<li class="lrow" data-i="${i}" data-abs="${abs}">
+  return `<li class="lrow" data-i="${i}" data-abs="${abs}" data-index="${abs}">
     <span class="lrow__idx tnum">${opts.num ?? i + 1}</span>
+    <span class="lrow__cover cover lrow__cover--empty"></span>
     <span class="lrow__main">
       <span class="lrow__title">${safe(t.title)}</span>
       <span class="lrow__sub">${safe(t.artist || '未知艺人')}${t.album ? ' · ' + safe(t.album) : ''}</span>
@@ -2430,7 +2498,7 @@ function viewLibrary() {
         <button class="btn" data-act="scan">添加文件夹</button>
       </div>
     </header>
-    <div class="lhead"><span>#</span><span ${th('title')}>标题${mark('title')}</span><span ${th('album')}>专辑${mark('album')}</span><span ${th('duration')}>时长${mark('duration')}</span></div>
+    <div class="lhead"><span>#</span><span></span><span ${th('title')}>标题${mark('title')}</span><span ${th('album')}>专辑${mark('album')}</span><span ${th('duration')}>时长${mark('duration')}</span></div>
     ${trackList(items, { key: 'lib' })}`;
 }
 
@@ -2531,8 +2599,9 @@ function viewRecent() {
     .filter((x) => x.t);
   const list = rows.map(({ r, t }, i) => {
     const abs = lib().indexOf(t);
-    return `<li class="lrow" data-i="${i}">
+    return `<li class="lrow" data-i="${i}" data-index="${abs}">
       <span class="lrow__idx tnum">${i + 1}</span>
+      <span class="lrow__cover cover lrow__cover--empty"></span>
       <span class="lrow__main">
         <span class="lrow__title">${safe(t.title)}</span>
         <span class="lrow__sub">${safe(t.artist || '未知艺人')}${t.album ? ' · ' + safe(t.album) : ''}</span>
@@ -3135,6 +3204,7 @@ function renderView(view) {
   else if (base === 'search') html = viewSearch(arg || '');
   else html = `<header class="vhead"><div><h1>${VIEW_TITLE[base] || base}</h1></div></header>`;
   root.innerHTML = html;
+  paintListCovers(root);
   if (base === 'smartedit') updateSmartPreview();
   if (base === 'settings') bindRailEditor();
   if (base === 'settings' && window.DMLyricSource) window.DMLyricSource.bind();
@@ -3527,10 +3597,18 @@ $('#viewRoot').addEventListener('click', (e) => {
     cfg.hidden = cfg.hidden.includes(id) ? cfg.hidden.filter((x) => x !== id) : cfg.hidden.concat([id]);
     saveRailCfg(cfg);
     renderRail();
-    const page = $('#pageOther');
-    const keep = page ? page.scrollTop : 0;
-    renderView('settings');
-    if (page) page.scrollTop = keep;
+    // 只改这一行和它的眼睛图标，不整页重绘：
+    // 整页重绘会把滚动位置、正在进行的拖拽、鼠标下的按钮一起冲掉，点击就"没反应"了
+    const row = document.querySelector(`#railEdit [data-rid="${id}"]`);
+    if (row) {
+      const off = cfg.hidden.includes(id);
+      row.classList.toggle('is-off', off);
+      const eye = row.querySelector('.railedit__eye');
+      if (eye) {
+        eye.innerHTML = off ? EYE_OFF_SVG : EYE_ON_SVG;
+        eye.title = off ? '在侧栏显示' : '从侧栏隐藏';
+      }
+    }
     return;
   }
   if (a === 'rail-reset') {
@@ -3686,9 +3764,9 @@ function renderRecs() {
   if (count) count.textContent = `· 共 ${recList.length} 首`;
 
   const hero = recList[0];
-  const heroCov = coverCache.get(hero.i);
+  const heroCov = coverCache.get(ckeyBig(hero.i));
   const cells = recList.slice(1).map((x, k) => {
-    const cov = coverCache.get(x.i);
+    const cov = coverCache.get(ckeyBig(x.i));
     return `
       <button class="reccell" data-reci="${k + 1}">
         <span class="reccell__art${cov ? '' : ' reccell__art--ph'}" data-reccover="${x.i}"${cov ? ` style="background-image:url('${cov}')"` : ''}></span>
@@ -3713,21 +3791,26 @@ function renderRecs() {
 
 /* 没缓存的封面主动要一张（网格和左侧大卡共用一份缓存）
    之前那套 asked 集合只增不减，某次请求丢了那张封面就永远补不回来 —— 改成带超时的待办表 */
-function needCover(idx) {
-  if (coverCache.has(idx)) return;
-  const t = coverPendingAt.get(idx);
+function needCover(idx, fromLibrary, size) {
+  const big = size >= 256;
+  const key = big ? ckeyBig(idx) : (fromLibrary ? ckeyL(idx) : ckeyQ(idx));
+  if (coverCache.has(key)) return;
+  const t = coverPendingAt.get(key);
   if (t && Date.now() - t < 5000) return;
-  coverPendingAt.set(idx, Date.now());
-  send('get-cover', { index: idx });
+  coverPendingAt.set(key, Date.now());
+  if (big) send('get-cover', { index: idx, lib: true, size });
+  else if (fromLibrary) send('get-cover', { index: idx, lib: true });
+  else send('get-cover', { index: idx });
 }
 
 function askRecCovers() {
-  recList.forEach((x) => needCover(x.i));
+  // 推荐卡最大能铺到 300px 宽，高 DPI 下要 1024 才跟原图一样清，单独要大图
+  recList.forEach((x) => needCover(x.i, true, 1024));
 }
 
 /* 后端回封面时就地贴，不整块重绘，免得 hover 状态和滚动位置乱跳 */
 function applyRecCover(index) {
-  const src = coverCache.get(index);
+  const src = coverCache.get(ckeyBig(index));
   if (!src) return;
   $$(`[data-reccover="${index}"]`).forEach((n) => {
     n.style.backgroundImage = `url('${src}')`;
