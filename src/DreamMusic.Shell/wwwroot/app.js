@@ -703,6 +703,15 @@ if (host) {
         if (currentView === 'stats') renderView('stats');
         refreshMetaStats();
         break;
+      case 'winstate':
+        winState = m;
+        if (currentView === 'settings') {
+          const page = $('#pageOther');
+          const keep = page ? page.scrollTop : 0;
+          renderView('settings');
+          if (page) page.scrollTop = keep;
+        }
+        break;
       case 'resumed':
         /* 宿主把上次那首摆回来了（暂停、停在原秒数）：说一声，别让人以为自动放歌了 */
         modeToast(`接着上次：${m.title || '上一首'}` + (m.positionMs ? ` · ${fmt(m.positionMs)}` : ''));
@@ -1587,6 +1596,9 @@ let fxSleepTick = 0;
 
 /* 系统开关：页面只存影子，真实状态一律以宿主回推为准 */
 let prefs = { minimizeToTray: true, preventSleep: true, autoStart: false, scanOnStart: true, resumeOnStart: true };
+
+/* Windows 集成现状：宿主推上来的（关联了几种格式、系统媒体控制通不通） */
+let winState = null;
 window.__prefs = prefs;
 
 /* 速度/保音/移调/均衡这几项是长期偏好，下次开应用还要在；
@@ -3031,8 +3043,29 @@ function viewSettings() {
     </section>
 
     <section class="sgroup">
+      <h2>Windows 集成</h2>
+      <p class="snote">让它像系统自带播放器那样长进 Windows：媒体键、音量面板上的媒体卡片、任务栏图标按钮、双击音频文件直接开。</p>
+      <div class="srow"><span>系统媒体控制</span><b id="wgMedia">${winState ? (winState.media ? '已接管' : '未接管') : '…'}</b>
+        <span class="sdimb">音量面板 / 锁屏 / 蓝牙耳机读的是这一份</span>
+      </div>
+      <div class="srow"><span>音频文件关联</span><b id="wgAssoc">${winState ? (winState.registered ? '已登记' : '未登记') : '…'}</b>
+        <span class="sdimb" id="wgFormats">${winState ? `${winState.exts} / ${winState.total} 种格式挂在「打开方式」里${winState.defaults ? ` · ${winState.defaults} 种已是默认` : ''}` : ''}</span>
+      </div>
+      <div class="srow"><span>登记与默认</span>
+        <div class="seg">
+          <button class="seg__btn seg__btn--accent" data-act="win-assoc">登记并去设置</button>
+          <button class="seg__btn" data-act="win-unassoc">取消登记</button>
+        </div>
+      </div>
+      <p class="snote">Win10 起系统不允许程序自己抢默认应用，必须你本人在设置里点一下确认——上面那个按钮会直接把「默认应用」翻到梦之音乐。</p>
+      <div class="srow"><span>默认应用页</span>
+        <button class="btn btn--ghost" data-act="win-defaults">打开设置</button>
+      </div>
+    </section>
+
+    <section class="sgroup">
       <h2>关于</h2>
-      <div class="srow"><span>版本</span><b>梦之音乐 0.3 · 内核 NAudio + WebView2</b></div>
+      <div class="srow"><span>版本</span><b>梦之音乐 1.0 · 内核 NAudio + WebView2</b></div>
       <div class="srow"><span>界面参考</span><span class="sdimb">一款第三方播放器（GPL-3.0）— 仅对齐布局与交互，未复制其源码</span></div>
     </section>
 
@@ -3106,6 +3139,8 @@ function renderView(view) {
   if (base === 'settings') bindRailEditor();
   if (base === 'settings' && window.DMLyricSource) window.DMLyricSource.bind();
   if (base === 'settings') bindHomeSettings();
+  /* 进设置页顺便问一次 Windows 集成现状，别拿旧数据糊人 */
+  if (base === 'settings') send('win-state');
 }
 
 /* ---- 视图内交互 ---- */
@@ -3416,6 +3451,9 @@ $('#viewRoot').addEventListener('click', (e) => {
     return;
   }
   if (a === 'rescan') { send('rescan'); return modeToast('正在重新扫描音乐库…'); }
+  if (a === 'win-assoc') { send('win-assoc', { action: 'register' }); return modeToast('正在登记音频格式…'); }
+  if (a === 'win-unassoc') { send('win-assoc', { action: 'remove' }); return; }
+  if (a === 'win-defaults') { send('win-open-defaults'); return; }
   if (a === 'dupes') { send('dupes'); return modeToast('正在比对重复文件…'); }
   if (a === 'go-stats') { return goView('stats'); }
   if (a === 'preset-export') {

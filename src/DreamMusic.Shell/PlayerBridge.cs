@@ -1,6 +1,4 @@
 using System.Diagnostics;
-
-using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -8,6 +6,7 @@ using System.Text.Json;
 using System.Windows.Forms;
 using DreamMusic.Core;
 using DreamMusic.Desktop;
+using DreamMusic.Shell.Win;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -89,6 +88,9 @@ public sealed class PlayerBridge : IDisposable
     private LyricWindow? _lyricWindow;
     private LyricStyle _lyricStyle = LyricStyle.Load();
 
+    // 系统媒体控制（SMTC）：把播放状态播报给 Windows，接收系统侧的按键
+    private readonly MediaSession _media;
+
     // 歌词来源顺序，页面可以整条重排。默认：内嵌歌词 → 逐字歌词(SPL) → LRC 文件 → 网络 → 自定义源
     private List<string> _lyricOrder = ["embed", "spl", "lrc", "web", "custom"];
     private string _customAsked = "";
@@ -116,6 +118,26 @@ public sealed class PlayerBridge : IDisposable
         _tick.Tick += (_, _) => OnTick();
         _sleepTimer.Tick += (_, _) => CheckSleep();
         _specTimer.Tick += (_, _) => PushSpectrum();
+
+        // 系统媒体控制（音量弹窗里的那块媒体卡、媒体键、蓝牙耳机按键）
+        _media = new MediaSession(form, OnSystemMediaCommand);
+    }
+
+    /// <summary>系统发来的播放指令，和页面点按钮走同一套出口。</summary>
+    private void OnSystemMediaCommand(string cmd, long value)
+    {
+        switch (cmd)
+        {
+            case "play":
+                if (!_player.IsPlaying) { _player.Play(); SyncTick(); PushState(); }
+                break;
+            case "pause":
+                if (_player.IsPlaying) { _player.Pause(); SyncTick(); PushState(); }
+                break;
+            case "next": Next(); break;
+            case "prev": Prev(); break;
+            case "seek": SeekToMs((int)value); break;
+        }
     }
 
     public async void Start()
@@ -158,6 +180,9 @@ public sealed class PlayerBridge : IDisposable
 
             core.WebMessageReceived += (_, e) => Handle(e.WebMessageAsJson);
             core.Navigate("https://dreammusic.local/index.html");
+
+            // 媒体控制挂在窗口句柄上，句柄此时一定已经建好了
+            _media.Init();
         }
         catch (Exception ex)
         {
@@ -191,7 +216,9 @@ public sealed class PlayerBridge : IDisposable
                     PushAll();
                     PushPrefs();
                     PushFonts();
+                    PushWinState();
                     LoadStartupArgs();
+                    MaybeAutoRegister();
                     break;
                 case "open-files":
                     OpenFiles();
@@ -345,6 +372,30 @@ public sealed class PlayerBridge : IDisposable
                     _session.PosMs = 0;
                     _session.Save();
                     Post(new { type = "toast", text = "已清掉续播记录" });
+                    break;
+
+                // ---------------- Windows 集成 ----------------
+                case "win-state":
+                    PushWinState();
+                    break;
+                case "win-assoc":
+                    // action: register（登记并翻到系统设置）/ register-quiet（只登记）/ remove
+                    var wact = root.TryGetProperty("action", out var wa) ? wa.GetString() : null;
+                    if (wact == "remove")
+                    {
+                        ShellIntegration.Unregister();
+                        Post(new { type = "toast", text = "已取消音频文件关联" });
+                    }
+                    else
+                    {
+                        var n = ShellIntegration.Register();
+                        Post(new { type = "toast", text = n > 0 ? $"已登记 {n} 种音频格式，接下来在系统设置里选梦之音乐" : "登记失败，详见日志" });
+                        if (wact != "register-quiet") ShellIntegration.OpenDefaultApps();
+                    }
+                    PushWinState();
+                    break;
+                case "win-open-defaults":
+                    ShellIntegration.OpenDefaultApps();
                     break;
             }
         }
@@ -1476,6 +1527,77 @@ private Size? _miniSize;
         Post(new { type = "fonts", list });
     }
 
+    /// <summary>
+    /// 别的实例把文件递过来了（在资源管理器里双击音频＝默认播放器的日常用法）。
+    /// 先把文件并进曲库，然后直接播第一个。
+    /// </summary>
+    public async void OpenExternalFiles(IReadOnlyList<string> paths)
+    {
+        var files = paths.Where(p => File.Exists(p)).ToList();
+        if (files.Count == 0)
+        {
+            // 没有文件：到前面来就行（配合"再点一次图标"的用法）
+            Post(new { type = "toast", text = "梦之音乐已经在运行" });
+            return;
+        }
+
+        try
+        {
+            await LoadAsync(files);
+            var idx = _items.FindIndex(i => string.Equals(i.Path, files[0], StringComparison.OrdinalIgnoreCase));
+            if (idx >= 0) PlayAt(idx);
+        }
+        catch (Exception ex)
+        {
+            Log("external-open: " + ex);
+        }
+    }
+
+    /// <summary>
+    /// 正式版第一次跑就自己把音频格式登记上——用户说了"要它自己注册成默认"。
+    /// 但有两个克制：一是不在 Debug 目录下运行时才做（免得开发期把 HKCU 指到 bin\Debug）；
+    /// 二是只登记、不抢默认（Win10 起系统根本不允许程序替用户改默认），登记完提示一句去设置里点一下。
+    /// </summary>
+    private bool _assocChecked;
+
+    private void MaybeAutoRegister()
+    {
+        if (_assocChecked) return;
+        _assocChecked = true;
+        try
+        {
+            if (Application.ExecutablePath.Contains(@"\bin\Debug\", StringComparison.OrdinalIgnoreCase)) return;
+            if (Application.ExecutablePath.Contains(@"\bin\Release\", StringComparison.OrdinalIgnoreCase)) return;
+
+            var (registered, listed, _) = ShellIntegration.State();
+            // 换过目录/重装过也要重登记：命令还指着旧的 exe 就等于没登记
+            if (registered && listed >= ShellIntegration.Exts.Length && ShellIntegration.PointsAtCurrentExe()) return;
+
+            var n = ShellIntegration.Register();
+            if (n > 0)
+                Post(new { type = "toast", text = $"已登记 {n} 种音频格式，去「设置 → 默认应用」点一下就能接管双击播放" });
+            PushWinState();
+        }
+        catch { }
+    }
+
+    /// <summary>把 Windows 集成的现状告诉页面：注册没注册、关联了几种、媒体控制通不通。</summary>
+    private void PushWinState()
+    {
+        var (registered, listed, defaults) = ShellIntegration.State();
+        Post(new
+        {
+            type = "winstate",
+            registered,
+            exts = listed,
+            defaults,
+            total = ShellIntegration.Exts.Length,
+            formats = ShellIntegration.Exts,
+            media = _media.IsActive,
+            exe = Application.ExecutablePath
+        });
+    }
+
     /// <summary>导出预设：页面把所有 dm.* 键交上来，宿主办文件对话框写盘。</summary>
     private void ExportPreset(JsonElement root)
     {
@@ -1635,6 +1757,11 @@ private Size? _miniSize;
             positionMs = (long)_player.Position.TotalMilliseconds,
             durationMs = (long)_player.Duration.TotalMilliseconds
         });
+
+        // 进度也报给系统面板（内部限流到每秒一次）
+        _media.SetPlayback(true,
+            (int)_player.Position.TotalMilliseconds,
+            (int)_player.Duration.TotalMilliseconds);
     }
 
     // ---------------- 下行推送 ----------------
@@ -1695,6 +1822,12 @@ private Size? _miniSize;
                 path = item.Path
             }
         });
+
+        // 状态同步给系统：媒体键、音量卡片上的播放/暂停图标都看这一份
+        _media.SetPlayback(_player.IsPlaying,
+            (int)_player.Position.TotalMilliseconds,
+            (int)_player.Duration.TotalMilliseconds, force: true);
+        ShellIntegration.UpdateThumbPlay(_form.Handle, _player.IsPlaying);
     }
 
     /// <summary>
@@ -1725,6 +1858,9 @@ private Size? _miniSize;
             cover = ToDataUri(item.Cover),
             path = item.Path
         });
+
+        // 系统媒体面板里的封面/曲名（音量弹窗、锁屏、蓝牙耳机都读这一份）
+        _media.SetTrack(item.Info.Title, item.Info.Artist, item.Info.Album, item.Cover);
     }
 
     // ---------------- 歌词 ----------------
@@ -2466,6 +2602,9 @@ private Size? _miniSize;
                 format = i.Format
             }).ToArray()
         });
+
+        // 任务栏图标的右键跳转列表：直接列出当前这批里的前几首
+        ShellIntegration.ApplyJumpList(_items.Select(i => (i.Path, i.Info.Title)));
     }
 
     private static string? ToDataUri(byte[]? data)
@@ -2522,6 +2661,9 @@ private Size? _miniSize;
         _tick.Dispose();
         _sleepTimer.Stop();
         _sleepTimer.Dispose();
+
+        // 先跟系统断开，免得退出后媒体卡片上还挂着一首永远播不完的歌
+        _media.Dispose();
 
         if (_lyricWindow is { IsDisposed: false })
         {

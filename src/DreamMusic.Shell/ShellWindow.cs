@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using DreamMusic.Shell.Win;
 
 namespace DreamMusic.Shell;
 
@@ -12,21 +13,24 @@ public sealed class ShellWindow : Form
 {
     private const int WM_NCHITTEST = 0x0084;
     private const int WM_HOTKEY = 0x0312;
+    private const int WM_COMMAND = 0x0111;
     private const int HTCLIENT = 1;
     private const int HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13,
         HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
 
     private readonly string[] _startupArgs;
     private readonly PlayerBridge _bridge;
+    private readonly SingleInstance? _single;
     private TrayHost? _tray;
     private bool _exiting;
 
     /// <summary>最小化时是否收进托盘。设置在页面里，默认开。</summary>
     public bool MinimizeToTray { get; set; } = true;
 
-    public ShellWindow(string[] startupArgs)
+    public ShellWindow(string[] startupArgs, SingleInstance? single = null)
     {
         _startupArgs = startupArgs;
+        _single = single;
 
         Text = "梦之音乐";
         FormBorderStyle = FormBorderStyle.None;
@@ -48,7 +52,20 @@ public sealed class ShellWindow : Form
         SetStyle(ControlStyles.OptimizedDoubleBuffer, true);
 
         _bridge = new PlayerBridge(this, startupArgs);
-        Load += (_, _) => _bridge.Start();
+        Load += (_, _) =>
+        {
+            _bridge.Start();
+
+            // 任务栏右键图标就有的三个按钮
+            ShellIntegration.AddThumbButtons(Handle);
+
+            // 第二个实例递过来的文件
+            if (_single != null)
+            {
+                _single.FilesReceived += paths => BeginInvoke(new Action(() => OnExternalOpen(paths)));
+                _single.Start();
+            }
+        };
 
         // 最小化不是"缩小窗口"，是收进托盘：音乐不该因为点了最小化就断。
         // 用户在设置里关掉这一项时，就老老实实缩到任务栏。
@@ -67,6 +84,8 @@ public sealed class ShellWindow : Form
         {
             _tray?.Dispose();
             _bridge.Dispose();
+            _single?.Dispose();
+            ShellIntegration.ReleaseIcons();
         };
 
         _tray = new TrayHost(this, _bridge);
@@ -77,6 +96,26 @@ public sealed class ShellWindow : Form
     {
         _exiting = true;
         Close();
+    }
+
+    /// <summary>别的实例把文件丢过来了：窗口叫到前面，然后播这个文件。</summary>
+    private void OnExternalOpen(string[] paths)
+    {
+        try
+        {
+            if (WindowState == FormWindowState.Minimized || !Visible)
+            {
+                ShowInTaskbar = true;
+                Show();
+                WindowState = FormWindowState.Normal;
+            }
+            Show();
+            Activate();
+            BringToFront();
+        }
+        catch { }
+
+        if (paths.Length > 0) _bridge.OpenExternalFiles(paths);
     }
 
     // ---------------- 系统级透明（让窗口真的透出桌面） ----------------
@@ -212,6 +251,15 @@ public sealed class ShellWindow : Form
         {
             _tray?.OnHotkey(m.WParam.ToInt32());
             return;
+        }
+
+        // 任务栏缩略图按钮：低 16 位是按钮 id，高 16 位是 THBN_CLICKED
+        if (m.Msg == WM_COMMAND)
+        {
+            int id = m.WParam.ToInt32() & 0xFFFF;
+            if (id == ShellIntegration.ThumbPrev) { _bridge.PrevTrack(); return; }
+            if (id == ShellIntegration.ThumbPlay) { _bridge.TogglePlay(); return; }
+            if (id == ShellIntegration.ThumbNext) { _bridge.NextTrack(); return; }
         }
 
         if (m.Msg == WM_NCHITTEST && WindowState == FormWindowState.Normal)

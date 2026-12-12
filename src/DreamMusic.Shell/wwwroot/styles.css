@@ -3531,3 +3531,11 @@ body.is-mini .topbar { height: 56px; }
 .hlyric__row[data-i] { cursor: pointer; }
 .hlyric__row[data-i]:hover { opacity: 0.86; color: var(--ink); }
 .hlyric__row.is-cur:hover { opacity: 1; }
+
+/* Windows 集成卡片：分段按钮里那个"主操作"，用强调色垫一层，和普通段按钮区分开 */
+.seg__btn--accent {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent);
+}
+.seg__btn--accent:hover { background: color-mix(in srgb, var(--accent) 36%, transparent); }

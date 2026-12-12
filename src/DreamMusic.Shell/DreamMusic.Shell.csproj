@@ -2,7 +2,10 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <!-- 带 Windows SDK 版本：要用系统媒体控制（SMTC）、跳转列表、缩略图工具栏这些 WinRT/Shell 接口，
+         纯 net8.0-windows 拿不到投影。19041 是 Win10 2004 的 SDK，Win10/11 通吃。 -->
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>梦之音乐</AssemblyName>
     <RootNamespace>DreamMusic.Shell</RootNamespace>
