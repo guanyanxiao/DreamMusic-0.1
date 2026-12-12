@@ -7,7 +7,7 @@
 
 #define MyAppName "梦之音乐"
 #define MyAppNameEn "DreamMusic"
-#define MyAppVersion "1.3.2"
+#define MyAppVersion "1.3.3"
 #define MyAppPublisher "guanyanxiao"
 #define MyAppURL "https://github.com/guanyanxiao/DreamMusic1.0"
 #define MyAppExeName "梦之音乐.exe"
@@ -24,11 +24,11 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
-VersionInfoVersion=1.3.2.0
+VersionInfoVersion=1.3.3.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} 安装程序
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=1.3.2.0
+VersionInfoProductVersion=1.3.3.0
 
 ; 默认装到 Program Files\DreamMusic，向导里用户可自由改路径
 DefaultDirName={autopf}\{#MyAppNameEn}
@@ -77,6 +77,15 @@ Name: "startmenuicon"; Description: "创建开始菜单快捷方式"; GroupDescr
 ; 升级时先清掉前端与运行库目录，避免旧文件残留导致界面错乱
 Type: filesandordirs; Name: "{app}\wwwroot"
 Type: filesandordirs; Name: "{app}\runtimes"
+; 早期版本是 self-contained 发布，安装目录里留着 hostfxr.dll / hostpolicy.dll / coreclr.dll 这一套。
+; 现在改成 framework-dependent，如果这些文件还在，apphost 会把安装目录当成 .NET 位置，
+; 直接报「You must install or update .NET…No frameworks were found」——正是 1.3.2 在这个目录上的现象。
+; 所以升级时一律清掉程序文件，只保留卸载器本体，再由安装程序重新铺一遍。
+Type: files; Name: "{app}\*.dll"
+Type: files; Name: "{app}\*.json"
+Type: files; Name: "{app}\*.pdb"
+Type: files; Name: "{app}\DreamMusic*.exe"
+Type: files; Name: "{app}\createdump.exe"
 
 [Files]
 ; 主程序（framework-dependent 发布目录，全部打包）
