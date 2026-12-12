@@ -629,8 +629,10 @@ const snake = (() => {
   let head = null;    // 拖动时的临时比例，null 表示没在拖（必须是 null，写 0 会让浪头永远卡在最左边）
   let raf = 0, last = 0, tick = 0;
   let colorMain = '#3ddc97', colorBase = 'rgba(255,255,255,.22)';
+  let hue = 0;        // 七彩流光的色相游走量（度），一直往前转
 
   const WAVE_MODE = () => document.body.dataset.seekfx === 'wave';
+  const RAINBOW = () => document.body.dataset.seekrainbow === 'on';
 
   function resize() {
     const r = c.getBoundingClientRect();
@@ -654,6 +656,21 @@ const snake = (() => {
     return state.durationMs > 0 ? Math.min(1, state.positionMs / state.durationMs) : 0;
   }
 
+  /* 七彩流光：按 x 位置映射色相（整条轨道正好走完一圈 360°），
+     再整体按 hue 往前推，颜色就像一条彩虹在轨道里往前流。
+     用一条线性渐变 + 一次 stroke 就能浓淡均匀，比逐段改色省得多。 */
+  function rainbowGrad(x0, x1, base) {
+    const g = ctx.createLinearGradient(x0, 0, x1, 0);
+    const N = 14;
+    for (let i = 0; i <= N; i++) {
+      const u = i / N;
+      const h = (base + u * 360) % 360;
+      const l = 56 + 9 * Math.sin(u * Math.PI);   // 两端略深、中间略亮，不至于发灰
+      g.addColorStop(u, `hsl(${h.toFixed(1)} 92% ${l.toFixed(1)}%)`);
+    }
+    return g;
+  }
+
   function draw(dt) {
     if (!W || !H) resize();
     if (!W || !H) return;
@@ -661,10 +678,16 @@ const snake = (() => {
 
     const target = WAVE_MODE() && (state.playing || head != null) ? 1 : 0;
     env += (target - env) * Math.min(1, dt * 6);
-    if (state.playing || env > 0.02) phase += dt * 5.6;   // 相位推进 = 波形往前游
+    if (state.playing || env > 0.02) {
+      phase += dt * 5.6;                    // 相位推进 = 波形往前游
+      hue = (hue + dt * 78) % 360;          // 色相推进 = 彩虹往前流
+    }
 
     /* 浪头位置：拖动时跟手；平时朝目标比例缓动，避免宿主推数据时跳格 */
     const want = ratioOf();
+    /* 暂停且没在拖的时候直接对齐：不然刚启动/刚暂停时只画了一帧，
+       缓动走不完，进度条会停在离真实位置很远的地方（越靠后越明显） */
+    if (!state.playing && head == null) shown = want;
     shown += (want - shown) * (head != null ? 1 : Math.min(1, dt * 14));
     if (Math.abs(want - shown) < 0.0004) shown = want;
 
@@ -692,19 +715,33 @@ const snake = (() => {
       const t = Math.min(1, Math.max(0, (x - padL) / Math.max(1, hx - padL)));
       return mid + amp * (0.3 + 0.7 * t) * Math.sin(k * (x - padL) - phase);
     };
-    ctx.strokeStyle = colorMain;
+    const rb = RAINBOW();
+    /* 浪头那一处的色相，圆点跟着它走，才不会和线脱节 */
+    const hueAt = (x) => (hue + ((x - padL) / usable) * 360) % 360;
     ctx.lineWidth = 2.8;
+    if (rb) {
+      ctx.strokeStyle = rainbowGrad(padL, Math.max(padL + 1, W - padR), hue);
+      /* 「精简」档不给外发光，省一次离屏模糊 */
+      const glow = document.body.dataset.vfx === 'reduced' ? 0 : 5 + 6 * env;
+      ctx.shadowColor = `hsl(${hueAt(hx).toFixed(1)} 95% 62% / .5)`;
+      ctx.shadowBlur = glow;
+    } else {
+      ctx.strokeStyle = colorMain;
+      ctx.shadowBlur = 0;
+    }
     ctx.beginPath();
     for (let x = padL; x <= hx; x += 1.5) {
       x === padL ? ctx.moveTo(x, ampAt(x)) : ctx.lineTo(x, ampAt(x));
     }
     ctx.stroke();
+    ctx.shadowBlur = 0;
 
     /* 3) 浪头：实心点 + 淡光晕 */
     const hy = ampAt(hx);
+    const headColor = rb ? `hsl(${hueAt(hx).toFixed(1)} 92% 70%)` : colorMain;
     ctx.beginPath();
     ctx.arc(hx, hy, 5.6, 0, Math.PI * 2);
-    ctx.fillStyle = colorMain;
+    ctx.fillStyle = headColor;
     ctx.fill();
     ctx.globalAlpha = 0.26;
     ctx.beginPath();
@@ -3669,7 +3706,7 @@ $('#viewRoot').addEventListener('click', (e) => {
     if (window.DMExp) {
       if (key === 'ctl') DMExp.set('ctl', val);
       else if (key === 'center' || key === 'karaoke' || key === 'longnote' ||
-               key === 'ignoreArt' || key === 'scanOnStart') DMExp.set(key, null);
+               key === 'ignoreArt' || key === 'scanOnStart' || key === 'rainbow') DMExp.set(key, null);
       else DMExp.set(key, val);
     }
     const page = $('#pageOther');

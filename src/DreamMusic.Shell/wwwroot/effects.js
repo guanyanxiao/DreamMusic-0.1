@@ -17,7 +17,8 @@
     contrast: 'auto',      /* auto | normal | high */
     vfx: 'auto',           /* auto | full | reduced */
     scale: 100,            /* 70 ~ 150 */
-    seek: 'none',          /* none | shake | flow | glow | flowshake */
+    seek: 'none',          /* none | wave | shake | flow | glow | flowshake */
+    waveRainbow: true,     /* 蛇形波浪是否走七彩流光 */
     lyrCenter: false,
     karaoke: false,
     longNote: true,
@@ -114,6 +115,7 @@
     b.dataset.vfx = v;
     b.dataset.vfxUser = s.vfx;
     b.dataset.seekfx = s.seek;
+    b.dataset.seekrainbow = s.waveRainbow ? 'on' : 'off';
     b.dataset.karaoke = s.karaoke ? 'on' : 'off';
     b.dataset.longnote = s.longNote ? 'on' : 'off';
     b.dataset.lyrcenter = s.lyrCenter ? 'on' : 'off';
@@ -245,6 +247,9 @@
         '<b>完全抖动</b>是整条轻微高频抖，' +
         '<b>色彩流动</b>是一段色带在条内往前跑，<b>辉光呼吸</b>是外发光慢慢涨落；全屏播放或长时间听建议选前两个之一，抖动更"带感"。</p>' +
 
+      swRow('exp:rainbow', !!s.waveRainbow, '蛇形波浪七彩流光',
+        '已播放的那段波浪变成一条往前流的彩虹，浪头圆点跟着变色；关掉就回到跟随强调色的纯色。只在上面选了「蛇形波浪」时才有') +
+
       '<div class="swrow swrow--col"><div class="swrow__txt"><b>点击封面时</b>' +
         '<span>点播放栏左边那块封面（播放栏左侧整块区域）会发生什么</span></div>' +
         '<div class="picks">' +
@@ -301,6 +306,7 @@
     else if (key === 'karaoke') s.karaoke = !s.karaoke;
     else if (key === 'longnote') s.longNote = !s.longNote;
     else if (key === 'ignoreArt') s.ignoreArt = !s.ignoreArt;
+    else if (key === 'rainbow') s.waveRainbow = !s.waveRainbow;
     else if (key === 'scanOnStart') {
       var on = !(window.__prefs && window.__prefs.scanOnStart === false);
       try {
