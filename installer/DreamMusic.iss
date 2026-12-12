@@ -7,7 +7,7 @@
 
 #define MyAppName "梦之音乐"
 #define MyAppNameEn "DreamMusic"
-#define MyAppVersion "1.3.0"
+#define MyAppVersion "1.3.2"
 #define MyAppPublisher "guanyanxiao"
 #define MyAppURL "https://github.com/guanyanxiao/DreamMusic1.0"
 #define MyAppExeName "梦之音乐.exe"
@@ -24,11 +24,11 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
-VersionInfoVersion=1.3.0.0
+VersionInfoVersion=1.3.2.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} 安装程序
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=1.3.0.0
+VersionInfoProductVersion=1.3.2.0
 
 ; 默认装到 Program Files\DreamMusic，向导里用户可自由改路径
 DefaultDirName={autopf}\{#MyAppNameEn}
@@ -110,13 +110,34 @@ var
 
 { ---------- 运行环境检测 ---------- }
 
-function IsDotNet8DesktopInstalled: Boolean;
+{ 目录里是否存在 8.x 版本的 Microsoft.WindowsDesktop.App }
+function HasDesktop8In(const Dir: String): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := False;
+  if not DirExists(Dir) then Exit;
+  if FindFirst(AddBackslash(Dir) + '8.*', FindRec) then
+  try
+    repeat
+      if (FindRec.Attributes and $10 <> 0) and (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+      begin
+        Result := True;
+        Exit;
+      end;
+    until not FindNext(FindRec);
+  finally
+    FindClose(FindRec);
+  end;
+end;
+
+function HasDesktop8InReg(RootKey: Integer): Boolean;
 var
   Names: TArrayOfString;
   I: Integer;
 begin
   Result := False;
-  if RegGetValueNames(HKLM64,
+  if RegGetValueNames(RootKey,
        'SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App', Names) then
     for I := 0 to GetArrayLength(Names) - 1 do
       if Pos('8.', Names[I]) = 1 then
@@ -124,6 +145,20 @@ begin
         Result := True;
         Exit;
       end;
+end;
+
+{ .NET 8 桌面运行时检测：
+  1) 优先看安装目录（Program Files\dotnet\shared\Microsoft.WindowsDesktop.App\8.x）——
+     .NET 8 的安装器在这台机器上并没有写 64 位注册表视图，只看注册表会误判为“未安装”。
+  2) 再兼容 32/64 两个注册表视图，照顾其它安装方式。 }
+function IsDotNet8DesktopInstalled: Boolean;
+begin
+  Result :=
+    HasDesktop8In(ExpandConstant('{commonpf}\dotnet\shared\Microsoft.WindowsDesktop.App')) or
+    HasDesktop8In(ExpandConstant('{commonpf32}\dotnet\shared\Microsoft.WindowsDesktop.App')) or
+    HasDesktop8In(ExpandConstant('{localappdata}\Microsoft\dotnet\shared\Microsoft.WindowsDesktop.App')) or
+    HasDesktop8InReg(HKLM64) or
+    HasDesktop8InReg(HKLM32);
 end;
 
 function HasWebView2In(const BaseDir: String): Boolean;
