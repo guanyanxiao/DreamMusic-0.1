@@ -212,12 +212,10 @@ begin
 
   if UninstallSilent or (not UserDataExists) then Exit;
 
-  Form := TSetupForm.CreateNew(Application);
+  Form := TSetupForm.CreateNew(nil);
   Form.Caption := '卸载 {#MyAppName}';
-  Form.BorderStyle := bsDialog;
   Form.ClientWidth := ScaleX(470);
   Form.ClientHeight := ScaleY(232);
-  Form.Position := poScreenCenter;
 
   Lbl := TNewStaticText.Create(Form);
   Lbl.Parent := Form;
@@ -263,8 +261,6 @@ begin
   CancelBtn.Top := Form.ClientHeight - ScaleY(30) - ScaleY(18);
   CancelBtn.Cancel := True;
 
-  Form.ActiveControl := Chk;
-
   try
     if Form.ShowModal = mrOk then
       DeleteUserData := Chk.Checked
@@ -305,7 +301,7 @@ begin
   if CurUninstallStep = usUninstall then
   begin
     CleanAssociations;
-    TempDir := GetEnv('TEMP');
+    TempDir := ExpandConstant('{%TEMP}');
     DeleteFile(TempDir + '\dm-shell.log');
     DeleteFile(TempDir + '\dm-backdrop.log');
   end;
