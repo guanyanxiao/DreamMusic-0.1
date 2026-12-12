@@ -776,28 +776,15 @@ body[data-profile="translucent"] .player { backdrop-filter: none !important; -we
   overflow: hidden;
 }
 .player__wave { position: absolute; inset: 0; width: 100%; height: 100%; }
-/* 蛇形波浪进度：默认隐藏，只有 data-seekfx="wave" 时才顶上来接管整条轨道 */
+/* 蛇形波浪进度：默认隐藏，只有 data-seekfx="wave" 时才顶上来接管整条轨道。
+   这一层是 canvas，不是 SVG：波浪要一帧一帧往前游（相位推进），
+   SVG 只能靠改 dash 骗人，做不出"小波浪一浪叠一浪地游"的连续感。 */
 .player__snake {
   display: none;
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  overflow: visible;
-}
-.player__snake path {
-  fill: none;
-  stroke-width: 3.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  vector-effect: non-scaling-stroke;   /* 横拉变形时线宽不被拉扁 */
-}
-.player__snake-base { stroke: color-mix(in srgb, var(--accent) 22%, transparent); }
-.player__snake-fill {
-  stroke: var(--accent);
-  stroke-dasharray: var(--seek-p, 0) 1;  /* pathLength=1 归一化，值即播放比例 */
-  transition: stroke-dasharray 140ms linear;
-  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--accent) 58%, transparent));
 }
 body[data-seekfx="wave"] .player__seek-track {
   top: 0;
@@ -807,14 +794,9 @@ body[data-seekfx="wave"] .player__seek-track {
 }
 body[data-seekfx="wave"] .player__wave,
 body[data-seekfx="wave"] .player__seek-played { display: none; }
-body[data-seekfx="wave"] .player__snake {
-  display: block;
-  animation: snakeBob 5.2s ease-in-out infinite;
-}
-@keyframes snakeBob {
-  0%, 100% { transform: translateY(0) scaleY(1); }
-  50%      { transform: translateY(-0.9px) scaleY(1.05); }
-}
+body[data-seekfx="wave"] .player__snake { display: block; }
+/* 拖拽时把指针变成手，并压住文字选择 */
+body[data-seekfx="wave"] .player__seek.is-drag { cursor: grabbing; }
 .player__seek-played {
   position: absolute;
   top: 0; left: 0; bottom: 0;

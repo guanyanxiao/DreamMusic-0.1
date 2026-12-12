@@ -4,11 +4,11 @@
 <meta charset="utf-8" />
 <title>梦之音乐</title>
 <link rel="icon" type="image/png" href="assets/logo-mark.png" />
-<link rel="stylesheet" href="styles.css?v=12281900" />
-<link rel="stylesheet" href="themes.css?v=12281900" />
-<link rel="stylesheet" href="profiles.css?v=12281900" />
-<link rel="stylesheet" href="lyrics.css?v=12281900" />
-<link rel="stylesheet" href="visuals.css?v=12281900" />
+<link rel="stylesheet" href="styles.css?v=12283100" />
+<link rel="stylesheet" href="themes.css?v=12283100" />
+<link rel="stylesheet" href="profiles.css?v=12283100" />
+<link rel="stylesheet" href="lyrics.css?v=12283100" />
+<link rel="stylesheet" href="visuals.css?v=12283100" />
 </head>
 <body data-profile="card">
 
@@ -153,12 +153,9 @@
       <div class="player__seek-track">
         <canvas class="player__wave" id="wave" aria-hidden="true"></canvas>
         <div class="player__seek-played" id="seekPlayed"></div>
-        <!-- 蛇形波浪进度：两条完全同形的正弦路径叠着，底层暗色是整条轨道，
-             上层亮色用 stroke-dasharray 只画 0~当前进度那一段（pathLength=1 归一化） -->
-        <svg class="player__snake" viewBox="0 0 1000 20" preserveAspectRatio="none" aria-hidden="true">
-          <path class="player__snake-base" d=""></path>
-          <path class="player__snake-fill" pathLength="1" d=""></path>
-        </svg>
+        <!-- 蛇形波浪进度：一块 canvas 自己画。已播放段是一串高频小波浪（浪头随播放往前游），
+             未播放段是一条平直的线，浪尖上有圆点+光晕当播放头 -->
+        <canvas class="player__snake" id="seekSnake" aria-hidden="true"></canvas>
       </div>
       <span class="player__time player__time--now tnum" id="timeNow">0:00</span>
       <span class="player__time player__time--end tnum" id="timeEnd">0:00</span>
@@ -509,16 +506,16 @@
 
 <!-- ========== 为你推荐（浮动卡） ========== -->
 
-<script src="effects.js?v=12281900"></script>
-<script src="visuals.js?v=12281900"></script>
-<script src="ripple.js?v=12281900"></script>
-<script src="app.js?v=12281900"></script>
-<script src="themes.js?v=12281900"></script>
-<script src="profiles.js?v=12281900"></script>
-<script src="lyrics.js?v=12281900"></script>
-  <script src="home-lyrics.js?v=12281900"></script>
-  <script src="lyric-sources.js?v=12281900"></script>
-  <script src="np-lyrics.js?v=12281900"></script>
-  <script src="spectrum.js?v=12281900"></script>
+<script src="effects.js?v=12283100"></script>
+<script src="visuals.js?v=12283100"></script>
+<script src="ripple.js?v=12283100"></script>
+<script src="app.js?v=12283100"></script>
+<script src="themes.js?v=12283100"></script>
+<script src="profiles.js?v=12283100"></script>
+<script src="lyrics.js?v=12283100"></script>
+  <script src="home-lyrics.js?v=12283100"></script>
+  <script src="lyric-sources.js?v=12283100"></script>
+  <script src="np-lyrics.js?v=12283100"></script>
+  <script src="spectrum.js?v=12283100"></script>
 </body>
 </html>

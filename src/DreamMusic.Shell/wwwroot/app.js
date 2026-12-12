@@ -46,8 +46,7 @@ const el = {
   npBadge: $('#npBadge'),
   seek: $('#seek'),
   seekTrack: $('.player__seek-track'),
-  snakeBase: $('.player__snake-base'),
-  snakeFill: $('.player__snake-fill'),
+  snake: $('#seekSnake'),
   played: $('#seekPlayed'),
   wave: $('#wave'),
   timeNow: $('#timeNow'),
@@ -611,25 +610,156 @@ $('#queueSortBtn')?.addEventListener('click', (e) => {
   }, { allowDefault: true, title: '播放队列排序' });
 });
 
-/* 蛇形（波浪）进度条的路径：viewBox 1000×20 里画 4 个波峰的正弦线，
-   靠 preserveAspectRatio="none" 横向拉满整条轨道，所以窗口怎么变宽波形都会自动跟着伸展 */
-(function buildSnakePath() {
-  const W = 1000, H = 20, amp = 7, period = 250;
-  let d = '';
-  for (let x = 0; x <= W; x += 4) {
-    const y = (H / 2 + Math.sin((x / period) * Math.PI * 2) * amp).toFixed(2);
-    d += `${x === 0 ? 'M' : 'L'}${x} ${y} `;
+/* ---------------- 蛇形（波浪）进度条 ----------------
+   思路：一块 canvas，自己一帧一帧画。
+   · 未播放段：一条水平直线（不是波浪）
+   · 已播放段：一条高频正弦小波浪（波长 34px），浪幅从起点 30% 渐升到浪头 100%，
+     所以起点是"刚冒头"的微微起伏、越往浪头起伏越饱满，整段像一条活着的蛇
+   · 相位（phase）一直往前推，波形就自己往前游，不是原地抖动
+   · 浪头：一个圆点 + 一圈淡光晕，当播放头
+   暂停时浪幅会平滑收成 0（波浪自己摊平成一条直线），继续播放再缓缓鼓起来。 */
+const snake = (() => {
+  const c = el.snake;
+  if (!c) return null;
+  const ctx = c.getContext('2d');
+  let W = 0, H = 0, dpr = 1;
+  let env = 0;        // 浪幅包络 0..1
+  let phase = 0;      // 相位
+  let shown = 0;      // 平滑后的播放比例（防止宿主 200ms 一推导致浪头跳格）
+  let head = 0;       // 拖动时的临时比例，null 表示不拖
+  let raf = 0, last = 0, tick = 0;
+  let colorMain = '#3ddc97', colorBase = 'rgba(255,255,255,.22)';
+
+  const WAVE_MODE = () => document.body.dataset.seekfx === 'wave';
+
+  function resize() {
+    const r = c.getBoundingClientRect();
+    dpr = window.devicePixelRatio || 1;
+    W = Math.max(1, Math.round(r.width));
+    H = Math.max(1, Math.round(r.height));
+    c.width = Math.round(W * dpr);
+    c.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
-  const path = d.trim();
-  el.snakeBase?.setAttribute('d', path);
-  el.snakeFill?.setAttribute('d', path);
+
+  /* 颜色每 30 帧读一次就够了，别每帧都 getComputedStyle（会强制重算样式，掉帧） */
+  function readColors() {
+    const cs = getComputedStyle(document.documentElement);
+    colorMain = cs.getPropertyValue('--accent').trim() || colorMain;
+    colorBase = cs.getPropertyValue('--tone-2').trim() || colorBase;
+  }
+
+  function ratioOf() {
+    if (head != null) return head;
+    return state.durationMs > 0 ? Math.min(1, state.positionMs / state.durationMs) : 0;
+  }
+
+  function draw(dt) {
+    if (!W || !H) resize();
+    if (!W || !H) return;
+    if (tick++ % 30 === 0) readColors();
+
+    const target = WAVE_MODE() && (state.playing || head != null) ? 1 : 0;
+    env += (target - env) * Math.min(1, dt * 6);
+    if (state.playing || env > 0.02) phase += dt * 5.6;   // 相位推进 = 波形往前游
+
+    /* 浪头位置：拖动时跟手；平时朝目标比例缓动，避免宿主推数据时跳格 */
+    const want = ratioOf();
+    shown += (want - shown) * (head != null ? 1 : Math.min(1, dt * 14));
+    if (Math.abs(want - shown) < 0.0004) shown = want;
+
+    const padL = 4, padR = 4;
+    const usable = Math.max(1, W - padL - padR);
+    const hx = padL + usable * Math.min(1, Math.max(0, shown));
+    const mid = H / 2;
+    const amp = 6.2 * env;              // 最大浪幅（CSS px）
+    const k = (Math.PI * 2) / 34;       // 波长 34px
+
+    ctx.clearRect(0, 0, W, H);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    /* 1) 未播放段：直线 */
+    ctx.strokeStyle = colorBase;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(hx, mid);
+    ctx.lineTo(W - padR, mid);
+    ctx.stroke();
+
+    /* 2) 已播放段：高频小波浪，浪幅从尾端 30% 渐升到浪头 100% */
+    const ampAt = (x) => {
+      const t = Math.min(1, Math.max(0, (x - padL) / Math.max(1, hx - padL)));
+      return mid + amp * (0.3 + 0.7 * t) * Math.sin(k * (x - padL) - phase);
+    };
+    ctx.strokeStyle = colorMain;
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    for (let x = padL; x <= hx; x += 1.5) {
+      x === padL ? ctx.moveTo(x, ampAt(x)) : ctx.lineTo(x, ampAt(x));
+    }
+    ctx.stroke();
+
+    /* 3) 浪头：实心点 + 淡光晕 */
+    const hy = ampAt(hx);
+    ctx.beginPath();
+    ctx.arc(hx, hy, 5.6, 0, Math.PI * 2);
+    ctx.fillStyle = colorMain;
+    ctx.fill();
+    ctx.globalAlpha = 0.26;
+    ctx.beginPath();
+    ctx.arc(hx, hy, 9.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  function loop(t) {
+    const now = t || performance.now();
+    const dt = Math.min(0.1, (now - last) / 1000 || 0.016);
+    last = now;
+    draw(dt);
+    /* 只要还在播、在拖、或者浪还没摊平，就继续跑；全都静止了就停掉 rAF 省电 */
+    if (WAVE_MODE() && (state.playing || head != null || env > 0.02)) {
+      raf = requestAnimationFrame(loop);
+    } else {
+      raf = 0;
+    }
+  }
+
+  function kick() {
+    if (!WAVE_MODE() || raf) return;
+    last = performance.now();
+    raf = requestAnimationFrame(loop);
+  }
+
+  /* 外部只需要：进度变了 → kick()；模式切换/尺寸变化 → refresh() */
+  const api = {
+    kick,
+    refresh() {
+      resize();
+      kick();
+      draw(0.016);
+    },
+    setHead(r) {   // 拖动中：传比例；结束传 null
+      head = r;
+      kick();
+      if (r == null) draw(0.016);
+    },
+    redraw() { draw(0.016); },
+  };
+
+  new ResizeObserver(() => { resize(); kick(); }).observe(c);
+  window.addEventListener('resize', () => { resize(); kick(); });
+  /* 设置页切到波浪 / 切回来时立刻接管或交还 */
+  window.addEventListener('dm:exp', () => { resize(); kick(); });
+  resize();
+  return api;
 })();
 
 function renderProgress() {
   const ratio = state.durationMs > 0 ? Math.min(1, state.positionMs / state.durationMs) : 0;
   el.played.style.width = `${ratio * 100}%`;
-  /* 蛇形进度：pathLength 归一成 1，dasharray 直接吃 0~1 的比例 */
-  el.seekTrack?.style.setProperty('--seek-p', ratio.toFixed(4));
+  snake?.kick();
   el.timeNow.textContent = fmt(state.positionMs);
   el.timeEnd.textContent = fmt(state.durationMs);
   el.ctaRemain.textContent = state.track && state.durationMs
@@ -642,6 +772,7 @@ function setPlaying(on) {
   state.playing = on;
   el.body.classList.toggle('is-playing', on);
   if (state.track) el.ctaLabel.textContent = on ? '暂停' : '继续';
+  snake?.kick();   // 播放/暂停切换时让波浪立刻起浪或摊平
 }
 
 /* ---------------- 进度波浪 ---------------- */
@@ -909,17 +1040,26 @@ const seekTo = (clientX) => {
   const r = el.seek.getBoundingClientRect();
   const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
   state.positionMs = ratio * state.durationMs;
+  snake?.setHead(ratio);   // 拖动时浪头跟手，不等宿主回推
   renderProgress();
   send('seek', { value: Math.round(state.positionMs) });
 };
 el.seek.addEventListener('pointerdown', (e) => {
   if (!state.durationMs) return;
   dragging = true;
+  el.seek.classList.add('is-drag');
   el.seek.setPointerCapture(e.pointerId);
   seekTo(e.clientX);
 });
 el.seek.addEventListener('pointermove', (e) => { if (dragging) seekTo(e.clientX); });
-el.seek.addEventListener('pointerup', () => { dragging = false; });
+const endSeekDrag = () => {
+  if (!dragging) return;
+  dragging = false;
+  el.seek.classList.remove('is-drag');
+  snake?.setHead(null);
+};
+el.seek.addEventListener('pointerup', endSeekDrag);
+el.seek.addEventListener('pointercancel', endSeekDrag);
 
 el.volBar.addEventListener('pointerdown', (e) => {
   const r = el.volBar.getBoundingClientRect();
