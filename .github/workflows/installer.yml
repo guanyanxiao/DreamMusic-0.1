@@ -72,6 +72,13 @@ jobs:
             } catch { "Skip $u : $($_.Exception.Message)" }
           }
           if (-not $ok) { throw 'Could not download ChineseSimplified.isl' }
+          # Inno 只有在 .isl 为 UTF-8 BOM 时才能正确读取中文
+          $bytes = [System.IO.File]::ReadAllBytes($out)
+          if (-not ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)) {
+            $txt = [System.IO.File]::ReadAllText($out, [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText($out, $txt, [System.Text.UTF8Encoding]::new($true))
+            'Added UTF-8 BOM to ChineseSimplified.isl'
+          }
 
       - name: Compile DreamMusic-Setup.exe
         run: |
