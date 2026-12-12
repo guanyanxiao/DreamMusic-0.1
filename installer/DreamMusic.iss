@@ -201,74 +201,20 @@ begin
 end;
 
 function InitializeUninstall: Boolean;
-var
-  Form: TSetupForm;
-  Lbl: TNewStaticText;
-  Chk: TNewCheckBox;
-  OkBtn, CancelBtn: TNewButton;
 begin
   Result := True;
   DeleteUserData := True;   { 默认清理；静默卸载同样按默认处理 }
 
   if UninstallSilent or (not UserDataExists) then Exit;
 
-  Form := TSetupForm.CreateNew(nil);
-  Form.Caption := '卸载 {#MyAppName}';
-  Form.ClientWidth := ScaleX(470);
-  Form.ClientHeight := ScaleY(232);
-
-  Lbl := TNewStaticText.Create(Form);
-  Lbl.Parent := Form;
-  Lbl.Left := ScaleX(18);
-  Lbl.Top := ScaleY(16);
-  Lbl.Width := Form.ClientWidth - ScaleX(36);
-  Lbl.Height := ScaleY(112);
-  Lbl.AutoSize := False;
-  Lbl.WordWrap := True;
-  Lbl.Caption :=
-    '即将卸载「{#MyAppName}」：安装目录、桌面/开始菜单快捷方式、' +
-    '以及写入系统的音频关联信息都会被清除。' + #13#10 + #13#10 +
-    '是否同时清理本应用的用户数据（默认勾选）？' + #13#10 +
-    '包含：播放设置、播放统计、上次播放的会话/播放列表、歌词缓存、' +
-    '封面与标签缓存、WebView2 页面缓存。' + #13#10 +
-    '注意：不会删除你的音乐文件，也不会修改音乐文件里的标签。';
-
-  Chk := TNewCheckBox.Create(Form);
-  Chk.Parent := Form;
-  Chk.Left := ScaleX(18);
-  Chk.Top := ScaleY(132);
-  Chk.Width := Form.ClientWidth - ScaleX(36);
-  Chk.Caption := '清理用户数据（推荐；取消勾选则保留，重装后设置和统计还在）';
-  Chk.Checked := True;
-
-  OkBtn := TNewButton.Create(Form);
-  OkBtn.Parent := Form;
-  OkBtn.Caption := '确定';
-  OkBtn.ModalResult := mrOk;
-  OkBtn.Width := ScaleX(96);
-  OkBtn.Height := ScaleY(30);
-  OkBtn.Left := Form.ClientWidth - ScaleX(96) * 2 - ScaleX(34);
-  OkBtn.Top := Form.ClientHeight - ScaleY(30) - ScaleY(18);
-  OkBtn.Default := True;
-
-  CancelBtn := TNewButton.Create(Form);
-  CancelBtn.Parent := Form;
-  CancelBtn.Caption := '取消';
-  CancelBtn.ModalResult := mrCancel;
-  CancelBtn.Width := ScaleX(96);
-  CancelBtn.Height := ScaleY(30);
-  CancelBtn.Left := Form.ClientWidth - ScaleX(96) - ScaleX(18);
-  CancelBtn.Top := Form.ClientHeight - ScaleY(30) - ScaleY(18);
-  CancelBtn.Cancel := True;
-
-  try
-    if Form.ShowModal = mrOk then
-      DeleteUserData := Chk.Checked
-    else
-      Result := False;
-  finally
-    Form.Free;
-  end;
+  { MB_DEFBUTTON1 => 默认按钮是“是”，即默认清理 }
+  DeleteUserData := MsgBox(
+    '即将卸载「{#MyAppName}」：安装目录、桌面/开始菜单快捷方式，以及写入系统的音频关联信息都会被清除。' + #13#10 + #13#10 +
+    '是否同时清理本应用的用户数据（默认：是）？' + #13#10 +
+    '包含：播放设置、播放统计、上次播放的会话与播放列表、歌词缓存、封面与标签缓存、WebView2 页面缓存。' + #13#10 + #13#10 +
+    '注意：不会删除你的音乐文件，也不会修改音乐文件里的标签。' + #13#10 + #13#10 +
+    '选择“是”= 清理并卸载；选择“否”= 保留数据只卸载。',
+    mbConfirmation, MB_YESNO or MB_DEFBUTTON1) = IDYES;
 end;
 
 { ---------- 卸载：清注册表关联 ---------- }
