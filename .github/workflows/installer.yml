@@ -79,8 +79,13 @@ jobs:
             'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
             'C:\Program Files\Inno Setup 6\ISCC.exe'
           ) | Where-Object { Test-Path $_ } | Select-Object -First 1
-          & $iscc 'installer\DreamMusic.iss'
-          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          $out = & $iscc 'installer\DreamMusic.iss' 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) {
+            $lines = ($out -split "`r?`n") | Where-Object { $_ -match '\S' } | Select-Object -Last 6
+            foreach ($l in $lines) { Write-Host "::error file=installer/DreamMusic.iss::$l" }
+            throw "ISCC failed with exit code $LASTEXITCODE"
+          }
           Get-ChildItem installer/output/*.exe | ForEach-Object {
             "$($_.Name)  $([math]::Round($_.Length/1MB,2)) MB"
             "SHA256 $((Get-FileHash $_.FullName -Algorithm SHA256).Hash)"
