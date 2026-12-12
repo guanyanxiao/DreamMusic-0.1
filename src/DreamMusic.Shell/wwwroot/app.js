@@ -626,7 +626,7 @@ const snake = (() => {
   let env = 0;        // 浪幅包络 0..1
   let phase = 0;      // 相位
   let shown = 0;      // 平滑后的播放比例（防止宿主 200ms 一推导致浪头跳格）
-  let head = 0;       // 拖动时的临时比例，null 表示不拖
+  let head = null;    // 拖动时的临时比例，null 表示没在拖（必须是 null，写 0 会让浪头永远卡在最左边）
   let raf = 0, last = 0, tick = 0;
   let colorMain = '#3ddc97', colorBase = 'rgba(255,255,255,.22)';
 
@@ -714,15 +714,16 @@ const snake = (() => {
   }
 
   function loop(t) {
+    raf = 0;   /* 先把自己标记成"没排下一帧"：万一这一帧里抛异常，kick() 才能重新把它拉起来 */
     const now = t || performance.now();
     const dt = Math.min(0.1, (now - last) / 1000 || 0.016);
     last = now;
-    draw(dt);
+    try {
+      draw(dt);
+    } catch (e) { /* 画崩了也不能把整条进度冻死，下一帧继续 */ }
     /* 只要还在播、在拖、或者浪还没摊平，就继续跑；全都静止了就停掉 rAF 省电 */
     if (WAVE_MODE() && (state.playing || head != null || env > 0.02)) {
       raf = requestAnimationFrame(loop);
-    } else {
-      raf = 0;
     }
   }
 
