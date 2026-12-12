@@ -659,17 +659,39 @@ const snake = (() => {
     return state.durationMs > 0 ? Math.min(1, state.positionMs / state.durationMs) : 0;
   }
 
-  /* 七彩流光：按 x 位置映射色相（整条轨道正好走完一圈 360°），
-     再整体按 hue 往前推，颜色就像一条彩虹在轨道里往前流。
+  /* 七彩流光：高饱和七色循环。
+     一个完整七色周期占 RB_PERIOD 像素，轨道上一共有几个周期就是几道彩虹，
+     再整体按 hue 往前推，颜色就像一条彩带在轨道里往前流。
      用一条线性渐变 + 一次 stroke 就能浓淡均匀，比逐段改色省得多。 */
+  const RB7 = [
+    [255, 32, 74],    // 红
+    [255, 126, 0],    // 橙
+    [255, 222, 0],    // 黄
+    [0, 226, 118],    // 绿
+    [0, 168, 255],    // 青蓝
+    [124, 77, 255],   // 蓝紫
+    [214, 0, 249],    // 紫
+  ];
+  const RB_PERIOD = 320;   // 一个七色周期占的横向像素
+  /* t 是「色标位置」，进位到几就是第几道彩虹，小数部分在相邻两色之间插值 */
+  function rbColor(t) {
+    const n = RB7.length;
+    let x = t % n;
+    if (x < 0) x += n;
+    const i = Math.floor(x), f = x - i;
+    const a = RB7[i], b = RB7[(i + 1) % n];
+    const mix = (k) => Math.round(a[k] + (b[k] - a[k]) * f);
+    return `rgb(${mix(0)} ${mix(1)} ${mix(2)})`;
+  }
   function rainbowGrad(x0, x1, base) {
     const g = ctx.createLinearGradient(x0, 0, x1, 0);
-    const N = 14;
+    const span = Math.max(1, x1 - x0);
+    const cycles = span / RB_PERIOD;
+    const N = Math.max(7, Math.ceil(cycles * 7));
+    const shift = (base / 360) * 7;          // 色相推进换算成色标推进
     for (let i = 0; i <= N; i++) {
       const u = i / N;
-      const h = (base + u * 360) % 360;
-      const l = 56 + 9 * Math.sin(u * Math.PI);   // 两端略深、中间略亮，不至于发灰
-      g.addColorStop(u, `hsl(${h.toFixed(1)} 92% ${l.toFixed(1)}%)`);
+      g.addColorStop(u, rbColor(shift + u * cycles * 7));
     }
     return g;
   }
@@ -719,14 +741,14 @@ const snake = (() => {
       return mid + amp * (0.3 + 0.7 * t) * Math.sin(k * (x - padL) - phase);
     };
     const rb = RAINBOW();
-    /* 浪头那一处的色相，圆点跟着它走，才不会和线脱节 */
-    const hueAt = (x) => (hue + ((x - padL) / usable) * 360) % 360;
+    /* 浪头那一处的颜色，圆点跟着它走，才不会和线脱节 */
+    const rbAt = (x) => rbColor((hue / 360) * 7 + ((x - padL) / RB_PERIOD) * 7);
     ctx.lineWidth = 2.8;
     if (rb) {
       ctx.strokeStyle = rainbowGrad(padL, Math.max(padL + 1, W - padR), hue);
       /* 「精简」档不给外发光，省一次离屏模糊 */
       const glow = document.body.dataset.vfx === 'reduced' ? 0 : 5 + 6 * env;
-      ctx.shadowColor = `hsl(${hueAt(hx).toFixed(1)} 95% 62% / .5)`;
+      ctx.shadowColor = rbAt(hx).replace(')', ' / .5)');
       ctx.shadowBlur = glow;
     } else {
       ctx.strokeStyle = colorMain;
@@ -741,7 +763,7 @@ const snake = (() => {
 
     /* 3) 浪头：实心点 + 淡光晕 */
     const hy = ampAt(hx);
-    const headColor = rb ? `hsl(${hueAt(hx).toFixed(1)} 92% 70%)` : colorMain;
+    const headColor = rb ? rbAt(hx) : colorMain;
     ctx.beginPath();
     ctx.arc(hx, hy, 5.6, 0, Math.PI * 2);
     ctx.fillStyle = headColor;
