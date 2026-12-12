@@ -1,0 +1,1869 @@
+/* ==================================================================
+   梦之音乐 · 视觉层（visuals.css）
+   ------------------------------------------------------------------
+   这一层只干四件事，全部和「配色/主题」正交，可以任意组合：
+     1) 背景四态：封面模糊 / 渐变 / 极光动效 / 纯色
+     2) 配色预设：12 套现成色板（含 4 套浅色）
+     3) 毛玻璃：面板半透 + backdrop-filter 强度
+     4) 歌词字号倍率
+
+   背景层沿用 profiles.css 的 .app-bg，绝不新开一层盖住它 ——
+   clear 档的壁纸归 profile 管，这里统一用 :not([data-profile="clear"])
+   让开，免得把用户自己导入的壁纸顶掉。
+   ================================================================== */
+
+/* ---------------- 0. 默认色阶（没有选预设时按主题色现算） ---------------- */
+body {
+  --bg1: color-mix(in oklab, var(--theme-accent) 18%, #0a0b0f);
+  --bg2: color-mix(in oklab, var(--theme-accent) 4%, #05060a);
+  --glass-px: 0px;
+  --lyr-scale: 1;
+}
+body.light {
+  --bg1: color-mix(in oklab, var(--theme-accent) 16%, #ffffff);
+  --bg2: color-mix(in oklab, var(--theme-accent) 4%, #eef0f4);
+}
+
+/* ---------------- 1. 背景四态 ---------------- */
+body:not([data-profile="clear"])[data-bgmode="gradient"] .app-bg {
+  background-image: linear-gradient(135deg, var(--bg1), var(--bg2));
+  background-color: transparent;
+}
+
+body:not([data-profile="clear"])[data-bgmode="solid"] .app-bg {
+  background-image: none;
+  background-color: var(--bg1);
+}
+
+body:not([data-profile="clear"])[data-bgmode="blur"] .app-bg {
+  background-image: none;
+}
+
+/* 有封面才铺，没封面退回渐变，避免开局一片死黑 */
+body:not([data-profile="clear"])[data-bgmode="blur"][data-bgcover="1"] .app-bg {
+  background-image: var(--bg-cover, none);
+  background-size: cover;
+  background-position: center;
+  filter: blur(46px) saturate(1.35) brightness(0.92);
+  transform: scale(1.16);
+}
+body.light:not([data-profile="clear"])[data-bgmode="blur"][data-bgcover="1"] .app-bg {
+  filter: blur(46px) saturate(1.2) brightness(1.06);
+}
+
+body:not([data-profile="clear"])[data-bgmode="aurora"] .app-bg {
+  background-image: linear-gradient(160deg, var(--bg1), var(--bg2));
+  background-color: transparent;
+}
+
+/* ---------------- 1.5 鼠标水波 ---------------- */
+#ripple {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 60;
+  pointer-events: none;
+  /* 混合模式由 ripple.js 按深浅主题切换：深色 screen 提亮、浅色 multiply 压暗 */
+  mix-blend-mode: screen;
+}
+
+/* ---------------- 2. 极光团 ---------------- */
+#bgAur {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 480ms ease;
+}
+body[data-bgmode="aurora"] #bgAur { opacity: 1; }
+
+#bgAur i {
+  position: absolute;
+  width: 58vmax;
+  height: 58vmax;
+  border-radius: 50%;
+  filter: blur(72px);
+  opacity: 0.5;
+  mix-blend-mode: screen;
+  will-change: transform;
+}
+#bgAur i:nth-child(1) {
+  top: -20vmax; left: -12vmax;
+  background: color-mix(in oklab, var(--theme-accent) 62%, transparent);
+  animation: aurA 18s ease-in-out infinite alternate;
+}
+#bgAur i:nth-child(2) {
+  bottom: -24vmax; right: -10vmax;
+  background: color-mix(in oklab, var(--accent-2, var(--theme-accent)) 46%, transparent);
+  animation: aurB 24s ease-in-out infinite alternate;
+}
+#bgAur i:nth-child(3) {
+  top: 28%; left: 42%;
+  width: 44vmax; height: 44vmax;
+  background: color-mix(in oklab, var(--theme-accent) 30%, #ffffff 8%);
+  animation: aurC 30s ease-in-out infinite alternate;
+}
+body.light #bgAur i { mix-blend-mode: multiply; opacity: 0.32; }
+
+@keyframes aurA {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to   { transform: translate3d(10vmax, 8vmax, 0) scale(1.18); }
+}
+@keyframes aurB {
+  from { transform: translate3d(0, 0, 0) scale(1.06); }
+  to   { transform: translate3d(-9vmax, -10vmax, 0) scale(0.94); }
+}
+@keyframes aurC {
+  from { transform: translate3d(-6vmax, 4vmax, 0) scale(0.9); }
+  to   { transform: translate3d(7vmax, -7vmax, 0) scale(1.14); }
+}
+
+/* ---------------- 3. 毛玻璃 ---------------- */
+body[data-glass="on"]:not([data-profile="clear"]) .rail,
+body[data-glass="on"]:not([data-profile="clear"]) .player,
+body[data-glass="on"]:not([data-profile="clear"]) .sgroup,
+body[data-glass="on"]:not([data-profile="clear"]) .statcard,
+body[data-glass="on"]:not([data-profile="clear"]) .np__side,
+body[data-glass="on"]:not([data-profile="clear"]) .qpanel,
+body[data-glass="on"]:not([data-profile="clear"]) .fx-pop,
+body[data-glass="on"]:not([data-profile="clear"]) .info-pop,
+body[data-glass="on"]:not([data-profile="clear"]) .dpanel {
+  backdrop-filter: blur(var(--glass-px)) saturate(132%);
+  -webkit-backdrop-filter: blur(var(--glass-px)) saturate(132%);
+}
+
+body[data-glass="on"]:not([data-profile="clear"]) .rail {
+  background: color-mix(in oklab, var(--theme-panel) 70%, transparent);
+}
+body[data-glass="on"]:not([data-profile="clear"]) .sgroup {
+  background: color-mix(in oklab, var(--theme-surface) 76%, transparent);
+}
+body[data-glass="on"]:not([data-profile="clear"]) .player {
+  background: color-mix(in oklab, var(--player-bg) 76%, transparent);
+}
+body[data-glass="on"]:not([data-profile="clear"]) .statcard {
+  background: color-mix(in oklab, var(--theme-surface-2) 72%, transparent);
+}
+
+/* ---------------- 4. 设置页：背景模式 / 预设色卡 ---------------- */
+.vseg4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+
+.pal-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 8px;
+  margin: 6px 0 2px;
+}
+.pal-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 7px 6px;
+  border-radius: 12px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+  background: var(--theme-surface);
+  cursor: pointer;
+  text-align: left;
+  transition: transform 160ms var(--ease), border-color 160ms var(--ease);
+}
+.pal-card:hover { transform: translateY(-1px); }
+.pal-card.is-on {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 6px 18px -10px var(--accent);
+}
+.pal-card__sw {
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.pal-card__name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.2;
+}
+.pal-card__tag { font-size: 11px; color: var(--ink-3); }
+
+/* ---------------- 5. 歌词字号倍率 ---------------- */
+.hlyric { font-size: calc(14.5px * var(--lyr-scale, 1)); }
+.hlyric__row.is-cur { font-size: calc(17px * var(--lyr-scale, 1)); }
+
+/* 唱片样式选择：四个小唱片预览，样本封面直接用应用图标 */
+.disc-grid { display: flex; gap: 10px; flex-wrap: wrap; margin: 10px 0 4px; }
+.disc-pick {
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  width: 92px; padding: 12px 8px 9px;
+  border-radius: 16px; cursor: pointer;
+  border: 1px solid var(--line, rgb(255 255 255 / 0.08));
+  background: rgb(255 255 255 / 0.03);
+  transition: border-color .18s, box-shadow .18s, transform .18s;
+}
+.disc-pick:hover { transform: translateY(-1px); border-color: rgb(255 255 255 / 0.18); }
+.disc-pick.is-on {
+  border-color: var(--theme-accent);
+  box-shadow: 0 0 0 1px var(--theme-accent), 0 14px 28px -18px var(--theme-accent);
+}
+.disc-pick__name { font-size: 12px; color: var(--ink-3, #8a8f98); letter-spacing: .2px; }
+.disc-pick.is-on .disc-pick__name { color: var(--ink, #e8eaee); }
+
+.disc-thumb {
+  width: 54px; height: 54px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  position: relative;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.08), 0 10px 18px -12px rgb(0 0 0 / 0.8);
+}
+.disc-thumb__cov {
+  display: block; width: 100%; height: 100%; border-radius: 50%;
+  background: url("assets/logo.png") center / cover no-repeat;
+  position: relative;
+}
+.disc-thumb__cov::after {
+  content: ""; position: absolute; inset: 44%; border-radius: 50%;
+  background: radial-gradient(circle, #0b0b0e 38%, #2a2a31 100%);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.1);
+}
+.disc-pick[data-act="disc:plain"] .disc-thumb__cov::after { display: none; }
+.disc-pick[data-act="disc:vinyl"] .disc-thumb,
+.disc-pick[data-act="disc:label"] .disc-thumb {
+  background:
+    repeating-radial-gradient(circle at 50% 50%,
+      rgb(255 255 255 / 0.06) 0 1px, rgb(255 255 255 / 0) 1px 3px),
+    radial-gradient(circle at 50% 46%, #23232a 0%, #101014 55%, #050507 100%);
+}
+.disc-pick[data-act="disc:vinyl"] .disc-thumb__cov { width: 46%; height: 46%; }
+.disc-pick[data-act="disc:label"] .disc-thumb__cov {
+  width: 33%; height: 33%;
+  box-shadow: 0 0 0 4px var(--theme-accent);
+}
+.disc-pick[data-act="disc:vinyl"] .disc-thumb__cov::after,
+.disc-pick[data-act="disc:label"] .disc-thumb__cov::after { inset: 46%; }
+
+/* ================= 7. 大图 / 沉浸歌词 / 光斑（仿照常见播放页三段式） ================= */
+
+/* 7.1 封面卡片：大圆角封面 + 右侧信息 + 两行歌词预览 */
+.np__poster-lyr { display: none; }
+#nowPlaying[data-npmode="poster"] .np__poster-lyr {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin: 20px 0 0;
+  min-height: 2.9em;
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--ink-2);
+  letter-spacing: .01em;
+}
+#nowPlaying[data-npmode="poster"] .np__art-img {
+  border-radius: 24px;
+  box-shadow: 0 40px 90px -46px rgb(0 0 0 / 0.85), 0 0 0 1px rgb(255 255 255 / 0.06);
+}
+
+/* 7.2 沉浸歌词 / 7.3 光斑：共用一套"底部一条控制栏 + 中间大字歌词" */
+#nowPlaying[data-npmode="immersive"] .np__ambient { opacity: .85; }
+
+#nowPlaying[data-npmode="immersive"] .np__main,
+#nowPlaying[data-npmode="blob"] .np__main {
+  display: block;
+  position: relative;
+  padding: 0;
+  height: 100%;
+}
+
+#nowPlaying[data-npmode="immersive"] .np__art,
+#nowPlaying[data-npmode="blob"] .np__art {
+  position: absolute;
+  left: clamp(22px, 4vw, 56px);
+  bottom: 26px;
+  width: 58px;
+  height: 58px;
+  z-index: 4;
+}
+#nowPlaying[data-npmode="immersive"] .np__art-img,
+#nowPlaying[data-npmode="blob"] .np__art-img {
+  width: 58px;
+  height: 58px;
+  animation: none;
+  border-radius: 12px;
+  box-shadow: 0 8px 20px -8px rgb(0 0 0 / .8), 0 0 0 1px rgb(255 255 255 / .12);
+}
+
+#nowPlaying[data-npmode="immersive"] .np__side,
+#nowPlaying[data-npmode="blob"] .np__side {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  flex: none;
+  max-width: none;
+  display: block;
+}
+#nowPlaying[data-npmode="immersive"] .np__eyebrow,
+#nowPlaying[data-npmode="blob"] .np__eyebrow,
+#nowPlaying[data-npmode="immersive"] .np__spec,
+#nowPlaying[data-npmode="blob"] .np__spec,
+#nowPlaying[data-npmode="immersive"] .np__poster-lyr,
+#nowPlaying[data-npmode="blob"] .np__poster-lyr { display: none; }
+
+#nowPlaying[data-npmode="immersive"] .np__title,
+#nowPlaying[data-npmode="blob"] .np__title {
+  position: absolute;
+  left: calc(clamp(22px, 4vw, 56px) + 72px);
+  bottom: 54px;
+  margin: 0;
+  font-size: 19px;
+  line-height: 1.2;
+  max-width: 34vw;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  z-index: 4;
+}
+#nowPlaying[data-npmode="immersive"] .np__artist,
+#nowPlaying[data-npmode="blob"] .np__artist {
+  position: absolute;
+  left: calc(clamp(22px, 4vw, 56px) + 72px);
+  bottom: 32px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-3);
+  max-width: 34vw;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  z-index: 4;
+}
+
+/* 大字歌词 */
+#nowPlaying[data-npmode="immersive"] .np__lyric,
+#nowPlaying[data-npmode="blob"] .np__lyric {
+  display: block;
+  position: absolute;
+  left: clamp(40px, 8vw, 150px);
+  right: clamp(40px, 8vw, 150px);
+  top: 10vh;
+  bottom: 176px;
+  height: auto;
+  margin: 0;
+  z-index: 2;
+  text-align: center;
+  -webkit-mask-image: linear-gradient(180deg, transparent, #000 14%, #000 86%, transparent);
+  mask-image: linear-gradient(180deg, transparent, #000 14%, #000 86%, transparent);
+}
+#nowPlaying[data-npmode="immersive"] .npl,
+#nowPlaying[data-npmode="blob"] .npl {
+  font-size: clamp(22px, 2.4vw, 34px);
+  line-height: 1.5;
+  padding: 10px 2px;
+  white-space: normal;
+  color: rgb(255 255 255 / .34);
+  opacity: 1;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-shadow: 0 2px 26px rgb(0 0 0 / .45);
+  transition: color .28s var(--ease), transform .28s var(--ease), font-size .28s var(--ease);
+}
+#nowPlaying[data-npmode="immersive"] .npl.is-near,
+#nowPlaying[data-npmode="blob"] .npl.is-near { color: rgb(255 255 255 / .55); }
+#nowPlaying[data-npmode="immersive"] .npl.is-cur,
+#nowPlaying[data-npmode="blob"] .npl.is-cur {
+  font-size: clamp(30px, 3.4vw, 48px);
+  color: #fff;
+  text-shadow: 0 3px 14px rgb(0 0 0 / .5), 0 0 24px color-mix(in srgb, var(--theme-accent) 24%, transparent);
+}
+#nowPlaying[data-npmode="immersive"] .np__lyric-inner,
+#nowPlaying[data-npmode="blob"] .np__lyric-inner { padding: 0 2px; }
+
+/* 底部一条：进度 + 控制 + 喜欢 */
+#nowPlaying[data-npmode="immersive"] .np__seek,
+#nowPlaying[data-npmode="blob"] .np__seek {
+  position: absolute;
+  left: clamp(22px, 4vw, 56px);
+  right: clamp(22px, 4vw, 56px);
+  bottom: 126px;
+  z-index: 3;
+  margin: 0;
+}
+#nowPlaying[data-npmode="immersive"] .np__controls,
+#nowPlaying[data-npmode="blob"] .np__controls {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  gap: 22px;
+  z-index: 3;
+}
+#nowPlaying[data-npmode="immersive"] .np__controls .iconbtn:first-child,
+#nowPlaying[data-npmode="blob"] .np__controls .iconbtn:first-child,
+#nowPlaying[data-npmode="immersive"] .np__controls .iconbtn:last-child,
+#nowPlaying[data-npmode="blob"] .np__controls .iconbtn:last-child { display: none; }
+#nowPlaying[data-npmode="immersive"] .np__foot,
+#nowPlaying[data-npmode="blob"] .np__foot {
+  position: absolute;
+  right: clamp(22px, 4vw, 56px);
+  bottom: 22px;
+  z-index: 3;
+  margin: 0;
+  gap: 10px;
+}
+#nowPlaying[data-npmode="immersive"] .volume--np,
+#nowPlaying[data-npmode="blob"] .volume--np { display: none; }
+#nowPlaying[data-npmode="immersive"] .np__title.np__title,
+#nowPlaying[data-npmode="blob"] .np__title.np__title { letter-spacing: -.01em; }
+
+/* 沉浸形态的背景：封面自身糊成一片流动的光（背景设成纯色时自动关掉，就是纯黑版） */
+#nowPlaying[data-npmode="immersive"]::before {
+  content: "";
+  position: absolute;
+  inset: -8%;
+  z-index: 0;
+  background-image: var(--bg-cover, none);
+  background-size: cover;
+  background-position: center;
+  filter: blur(72px) saturate(1.25);
+  opacity: .5;
+  transform: scale(1.12);
+  animation: immDrift 26s ease-in-out infinite alternate;
+  pointer-events: none;
+}
+body[data-bgmode="solid"] #nowPlaying[data-npmode="immersive"]::before { display: none; }
+@keyframes immDrift {
+  0% { transform: scale(1.12) translate3d(-1.5%, 1%, 0); }
+  100% { transform: scale(1.2) translate3d(1.5%, -1.5%, 0); }
+}
+
+/* 7.3 光斑：三个慢慢变形、互相叠色的霓虹团 */
+.np__blob { display: none; }
+#nowPlaying[data-npmode="blob"] .np__blob {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  background: #050506;
+}
+#nowPlaying[data-npmode="blob"] .np__ambient { display: none; }
+
+/* 关键：这层 .np__side 盖在光斑上面且带 backdrop-filter，会把光斑整体糊成雾，
+   连白描边一起吃掉 —— 光斑形态下必须关掉它 */
+#nowPlaying[data-npmode="blob"] .np__side {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: none;
+}
+
+.np__blob .blob {
+  position: absolute;
+  mix-blend-mode: screen;
+  will-change: transform, border-radius;
+}
+.np__blob::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 46%, transparent 58%, rgb(0 0 0 / .22) 86%, rgb(0 0 0 / .38) 100%);
+}
+.np__blob .blob--a {
+  z-index: 1;
+  width: 40vmin;
+  height: 40vmin;
+  left: 50%;
+  top: 44%;
+  margin: -20vmin 0 0 -20vmin;
+  background-image:
+    radial-gradient(circle at 38% 28%, rgb(255 255 255 / .34), transparent 56%);
+  background-color: color-mix(in srgb, var(--theme-accent) 72%, #ff5f2e 28%);
+  border-radius: 46% 54% 62% 38% / 52% 42% 58% 48%;
+  border: 2.5px solid #fff;
+  box-shadow:
+    0 0 0 3px rgb(255 255 255 / .22),
+    0 0 26px 6px rgb(255 255 255 / .34),
+    0 0 60px 12px color-mix(in srgb, var(--theme-accent) 40%, transparent);
+  animation: blobMorph 9s ease-in-out infinite, blobDrift 12s ease-in-out infinite;
+}
+.np__blob .blob--b {
+  z-index: 1;
+  width: 17vmin;
+  height: 17vmin;
+  left: 21%;
+  top: 26%;
+  background-image: radial-gradient(circle at 36% 30%, rgb(255 255 255 / .45), transparent 60%);
+  background-color: #35e3b0;
+  border-radius: 58% 42% 46% 54% / 54% 60% 40% 46%;
+  border: 2px solid #fff;
+  box-shadow: 0 0 34px 8px rgb(53 227 176 / .55), 0 0 70px 16px rgb(53 227 176 / .22);
+  animation: blobMorph 7s ease-in-out infinite, blobDrift2 11s ease-in-out infinite;
+}
+.np__blob .blob--c {
+  z-index: 1;
+  width: 13vmin;
+  height: 13vmin;
+  left: 73%;
+  top: 21%;
+  background-image: radial-gradient(circle at 40% 28%, rgb(255 255 255 / .45), transparent 58%);
+  background-color: #a259ff;
+  border-radius: 52% 48% 62% 38% / 48% 55% 45% 52%;
+  border: 2px solid #fff;
+  box-shadow: 0 0 36px 9px rgb(162 89 255 / .5), 0 0 74px 18px rgb(162 89 255 / .2);
+  animation: blobMorph 8s ease-in-out infinite, blobDrift 10s ease-in-out infinite;
+}
+@keyframes blobMorph {
+  0%   { border-radius: 46% 54% 62% 38% / 52% 42% 58% 48%; }
+  20%  { border-radius: 66% 34% 34% 66% / 34% 64% 36% 66%; }
+  45%  { border-radius: 58% 42% 30% 70% / 64% 34% 66% 36%; }
+  70%  { border-radius: 32% 68% 70% 30% / 40% 62% 38% 60%; }
+  100% { border-radius: 46% 54% 62% 38% / 52% 42% 58% 48%; }
+}
+@keyframes blobDrift {
+  0%   { transform: translate3d(-11%, 7%, 0) scale(.88); }
+  30%  { transform: translate3d(8%, -9%, 0) scale(1.12); }
+  60%  { transform: translate3d(12%, 8%, 0) scale(.94); }
+  100% { transform: translate3d(-11%, 7%, 0) scale(.88); }
+}
+@keyframes blobDrift2 {
+  0%   { transform: translate3d(6%, -4%, 0) scale(1.06); }
+  35%  { transform: translate3d(-10%, 9%, 0) scale(.86); }
+  70%  { transform: translate3d(9%, -7%, 0) scale(1.14); }
+  100% { transform: translate3d(6%, -4%, 0) scale(1.06); }
+}
+/* 低特效 / 省电：光斑停下，只留形状 */
+body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: blur(10px); }
+
+/* ---- 播放页通用：控制键永远居中，且不许压到进度条 ---- */
+.np__controls { justify-content: center; }
+.np__seek { margin-bottom: 22px; }
+#nowPlaying[data-npmode="immersive"] .np__seek,
+#nowPlaying[data-npmode="blob"] .np__seek { margin-bottom: 0; }
+
+/* ---- 歌词对齐（左 / 中 / 右） ---- */
+#nowPlaying[data-lyralign="left"] .np__lyric,
+#nowPlaying[data-lyralign="left"] .np__poster-lyr { text-align: left; }
+#nowPlaying[data-lyralign="center"] .np__lyric,
+#nowPlaying[data-lyralign="center"] .np__poster-lyr { text-align: center; }
+#nowPlaying[data-lyralign="right"] .np__lyric,
+#nowPlaying[data-lyralign="right"] .np__poster-lyr { text-align: right; }
+
+/* ---- 歌词特效：跳动 / 变色 ---- */
+#nowPlaying[data-lyreffect="bounce"] .npl.is-cur { animation: lyrBounce 1.5s ease-in-out infinite; }
+@keyframes lyrBounce {
+  0%, 100% { transform: translateY(0) scale(1); }
+  30% { transform: translateY(-7px) scale(1.035); }
+  55% { transform: translateY(0) scale(1); }
+  70% { transform: translateY(-3px) scale(1.015); }
+}
+#nowPlaying[data-lyreffect="hue"] .npl.is-cur,
+#nowPlaying[data-lyreffect="both"] .npl.is-cur {
+  background-image: linear-gradient(92deg, #fff 0%, var(--theme-accent) 30%, #7be7ff 55%, #ffb46b 78%, #fff 100%);
+  background-size: 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  text-shadow: none;
+  animation: lyrHue 5.5s linear infinite;
+}
+#nowPlaying[data-lyreffect="both"] .npl.is-cur { animation: lyrHue 5.5s linear infinite, lyrBounce 1.5s ease-in-out infinite; }
+@keyframes lyrHue {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 300% 50%; }
+}
+
+/* ---- 歌词字体：跟随用户指定的本机字体 ---- */
+#nowPlaying[data-npfont="1"] .np__lyric .npl,
+#nowPlaying[data-npfont="1"] .np__poster-lyr { font-family: var(--np-font, inherit); }
+.srow #vNpFont { flex: 1 1 240px; min-width: 0; }
+.srow [data-act="npfontclear"] { white-space: nowrap; flex: 0 0 auto; }
+
+/* ---------------- 6. 播放页三种形态 ----------------
+   唱片：封面变黑胶盘，播放时才转；
+   经典歌词：整页歌词，当前行吃强调色；
+   迷你：交给宿主窗口（已有按钮），这里不管。 */
+.np__modes { margin-left: auto; margin-right: 10px; }
+
+/* 唱片 */
+#nowPlaying[data-npmode="disc"] .np__art-img {
+  border-radius: 50%;
+  animation: npspin 18s linear infinite;
+  animation-play-state: paused;
+  position: relative;
+  box-shadow:
+    0 40px 90px -40px rgb(0 0 0 / 0.9),
+    0 0 0 1px rgb(255 255 255 / 0.08),
+    inset 0 0 0 10px rgb(0 0 0 / 0.34),
+    inset 0 0 0 11px rgb(255 255 255 / 0.07);
+}
+#nowPlaying[data-npmode="disc"].is-playing .np__art-img { animation-play-state: running; }
+#nowPlaying[data-npmode="disc"] .np__art-img::after {
+  content: "";
+  position: absolute;
+  inset: 46.5%;
+  border-radius: 50%;
+  background: radial-gradient(circle, #0b0b0e 38%, #2a2a31 100%);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.1);
+}
+@keyframes npspin { to { transform: rotate(360deg); } }
+
+/* 唱片样式四档：中心开孔 / 封面封片 / 黑胶外圈 / 黑胶圆标 */
+#nowPlaying[data-npmode="disc"][data-disc="plain"] .np__art-img::after { display: none; }
+
+#nowPlaying[data-npmode="disc"][data-disc="vinyl"] .np__art,
+#nowPlaying[data-npmode="disc"][data-disc="label"] .np__art {
+  width: min(44vh, 400px);
+  aspect-ratio: 1 / 1;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  animation: npspin 18s linear infinite;
+  animation-play-state: paused;
+  background:
+    repeating-radial-gradient(circle at 50% 50%,
+      rgb(255 255 255 / 0.05) 0 1px,
+      rgb(255 255 255 / 0) 1px 4px),
+    radial-gradient(circle at 50% 46%, #23232a 0%, #101014 55%, #050507 100%);
+  box-shadow:
+    0 40px 90px -40px rgb(0 0 0 / 0.92),
+    0 0 0 1px rgb(255 255 255 / 0.07),
+    inset 0 0 70px rgb(0 0 0 / 0.55);
+}
+#nowPlaying[data-npmode="disc"][data-disc="vinyl"].is-playing .np__art,
+#nowPlaying[data-npmode="disc"][data-disc="label"].is-playing .np__art { animation-play-state: running; }
+
+#nowPlaying[data-npmode="disc"][data-disc="vinyl"] .np__art::before,
+#nowPlaying[data-npmode="disc"][data-disc="label"] .np__art::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  pointer-events: none;
+  background: conic-gradient(from 200deg,
+    rgb(255 255 255 / 0.10), rgb(255 255 255 / 0) 22%,
+    rgb(255 255 255 / 0) 52%, rgb(255 255 255 / 0.07) 66%, rgb(255 255 255 / 0) 82%);
+  z-index: 0;
+}
+
+#nowPlaying[data-npmode="disc"][data-disc="vinyl"] .np__art-img,
+#nowPlaying[data-npmode="disc"][data-disc="label"] .np__art-img {
+  animation: none;
+  border-radius: 50%;
+  position: relative;
+  z-index: 1;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.12), 0 8px 24px rgb(0 0 0 / 0.55);
+}
+#nowPlaying[data-npmode="disc"][data-disc="vinyl"] .np__art-img { width: 46%; }
+#nowPlaying[data-npmode="disc"][data-disc="label"] .np__art-img {
+  width: 33%;
+  box-shadow:
+    0 0 0 7px var(--theme-accent),
+    0 0 0 8px rgb(0 0 0 / 0.55),
+    0 8px 24px rgb(0 0 0 / 0.6);
+}
+/* 黑胶档的中心孔：小一号、只在小封面上 */
+#nowPlaying[data-npmode="disc"][data-disc="vinyl"] .np__art-img::after,
+#nowPlaying[data-npmode="disc"][data-disc="label"] .np__art-img::after {
+  inset: 47%;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.14);
+}
+
+/* 经典歌词 */
+.np__lyric {
+  display: none;
+  position: relative;
+  height: min(46vh, 380px);
+  margin: 4px 0 16px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(180deg, transparent, #000 10%, #000 88%, transparent);
+  mask-image: linear-gradient(180deg, transparent, #000 10%, #000 88%, transparent);
+}
+#nowPlaying[data-npmode="lyric"] .np__art { display: none; }
+#nowPlaying[data-npmode="lyric"] .np__side { flex: 1 1 auto; max-width: 880px; }
+#nowPlaying[data-npmode="lyric"] .np__lyric { display: block; }
+#nowPlaying[data-npmode="lyric"] .np__title { font-size: clamp(20px, 2.2vw, 28px); }
+#nowPlaying[data-npmode="lyric"] .np__spec { margin-bottom: 4px; }
+
+.np__lyric-inner {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  transition: transform 420ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  will-change: transform;
+}
+.npl {
+  padding: 4px 2px;
+  font-size: 18px;
+  line-height: 1.6;
+  color: var(--ink-2);
+  opacity: 0.62;
+  transition: color 300ms var(--ease), opacity 300ms var(--ease), font-size 300ms var(--ease);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.npl.is-near { opacity: 0.8; }
+/* 歌词行可点：点哪行跳哪行；滚轮/拖动翻看 */
+.npl { cursor: pointer; user-select: none; }
+.npl:hover { color: var(--ink-2); opacity: 0.92; }
+#nowPlaying[data-npmode="immersive"] .npl:hover,
+#nowPlaying[data-npmode="blob"] .npl:hover { color: rgb(255 255 255 / 0.82); }
+.npl.is-cur {
+  opacity: 1;
+  color: var(--lyr-hi, var(--accent));
+  font-weight: 600;
+  font-size: 22px;
+  text-shadow: 0 0 22px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.np__lyric-empty {
+  padding-top: 40%;
+  text-align: center;
+  color: var(--ink-3);
+  font-size: 14px;
+}
+/* ---- 音量滚轮微调：滚的时候短促高亮一下，让人知道确实动了 ---- */
+.volume.is-live .volume__bar {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--theme-accent) 42%, transparent);
+}
+.volume.is-live .volume__num { color: var(--theme-ink-1, #fff); opacity: 1; }
+
+/* ==================================================================
+   舞台：唱片与封面是同一页，只有封面形状不同
+   ================================================================== */
+#nowPlaying[data-npmode="disc"] .np__main,
+#nowPlaying[data-npmode="poster"] .np__main {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  height: 100%;
+  padding: clamp(6px, 1.6vh, 20px) 0 0;
+}
+#nowPlaying[data-npmode="disc"] .np__art,
+#nowPlaying[data-npmode="poster"] .np__art {
+  position: relative;
+  width: clamp(220px, 50vh, 400px);
+  height: clamp(220px, 50vh, 400px);
+  flex: 0 0 auto;
+  margin: 0 auto;
+}
+#nowPlaying[data-npmode="disc"] .np__art-img,
+#nowPlaying[data-npmode="poster"] .np__art-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 22px;
+}
+#nowPlaying[data-npmode="disc"] .np__art-img { border-radius: 50%; }
+#nowPlaying[data-disc="square"] .np__art-img {
+  border-radius: 22px;
+  animation: none;
+  box-shadow: 0 40px 90px -46px rgb(0 0 0 / .85), 0 0 0 1px rgb(255 255 255 / .07);
+}
+#nowPlaying[data-disc="square"] .np__art-img::after { display: none; }
+
+/* 封面形状切换：平时藏起来，鼠标进入封面才浮出来 */
+.np__artpick {
+  position: relative;
+  display: flex;
+  gap: 6px;
+  padding: 5px 7px;
+  margin: -12px auto 0;
+  width: max-content;
+  border-radius: 999px;
+  background: rgb(10 10 12 / .52);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgb(255 255 255 / .1);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(6px);
+  transition: opacity .18s var(--ease), transform .18s var(--ease), background .18s var(--ease);
+  z-index: 40;
+}
+.np__art:hover + .np__artpick,
+.np__artpick:hover,
+.np__artpick:focus-within,
+.np__artpick.is-peek,
+.np__artpick.is-open {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+  background: rgb(10 10 12 / .74);
+}
+#nowPlaying:not([data-npmode="disc"]):not([data-npmode="poster"]) .np__artpick { display: none; }
+.np__chip {
+  width: 26px; height: 26px;
+  border-radius: 50%;
+  border: 1px solid rgb(255 255 255 / .16);
+  background: rgb(255 255 255 / .06);
+  color: rgb(255 255 255 / .82);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background .16s var(--ease), color .16s var(--ease), border-color .16s var(--ease);
+}
+.np__chip:hover { background: rgb(255 255 255 / .16); color: #fff; }
+.np__chip.is-on {
+  background: var(--theme-accent);
+  border-color: transparent;
+  color: #0b0b0e;
+  font-weight: 700;
+}
+
+/* 歌词区与信息区：竖排居中 */
+#nowPlaying[data-npmode="disc"] .np__side,
+#nowPlaying[data-npmode="poster"] .np__side {
+  position: relative;
+  width: min(720px, 92vw);
+  max-width: none;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  margin-top: clamp(10px, 2.2vh, 26px);
+}
+#nowPlaying[data-npmode="disc"] .np__eyebrow,
+#nowPlaying[data-npmode="poster"] .np__eyebrow { display: none; }
+#nowPlaying[data-npmode="disc"] .np__title,
+#nowPlaying[data-npmode="poster"] .np__title {
+  font-size: clamp(24px, 4.4vh, 38px);
+  margin: 0 0 6px;
+}
+#nowPlaying[data-npmode="disc"] .np__artist,
+#nowPlaying[data-npmode="poster"] .np__artist { font-size: 15px; margin: 0 0 4px; }
+#nowPlaying[data-npmode="disc"] .np__spec,
+#nowPlaying[data-npmode="poster"] .np__spec { margin: 0 0 2px; font-size: 12px; }
+#nowPlaying[data-npmode="poster"] .np__poster-lyr {
+  margin: 14px 0 0;
+  font-size: 15px;
+  color: rgb(255 255 255 / .62);
+  min-height: 0;
+}
+#nowPlaying[data-npmode="disc"] .np__poster-lyr { display: none; }
+
+#nowPlaying[data-npmode="disc"] .np__seek,
+#nowPlaying[data-npmode="poster"] .np__seek {
+  width: 100%;
+  margin: clamp(10px, 2vh, 22px) 0 0;
+}
+#nowPlaying[data-npmode="disc"] .np__controls,
+#nowPlaying[data-npmode="poster"] .np__controls {
+  justify-content: center;
+  margin: clamp(14px, 2.6vh, 26px) 0 0;
+}
+/* 底部这一行：左边工具、中间播放键、右边音量，三段对齐 */
+.np__row { display: contents; }
+#nowPlaying[data-npmode="disc"] .np__row,
+#nowPlaying[data-npmode="poster"] .np__row {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  width: 100%;
+  margin: clamp(12px, 2.4vh, 24px) 0 0;
+}
+#nowPlaying[data-npmode="disc"] .np__tools,
+#nowPlaying[data-npmode="poster"] .np__tools {
+  display: flex;
+  gap: 8px;
+  justify-self: start;
+  align-items: center;
+}
+#nowPlaying[data-npmode="disc"] .np__controls,
+#nowPlaying[data-npmode="poster"] .np__controls { margin: 0; }
+#nowPlaying[data-npmode="disc"] .np__foot,
+#nowPlaying[data-npmode="poster"] .np__foot {
+  position: static;
+  justify-self: end;
+  margin: 0;
+  gap: 8px;
+  align-items: center;
+}
+
+/* 歌词文字浮层：字号 / 对齐 / 特效 / 字体 */
+.np__text {
+  position: absolute;
+  right: max(18px, 4vw);
+  bottom: 92px;
+  width: 300px;
+  padding: 14px;
+  border-radius: 16px;
+  background: rgb(12 12 14 / .86);
+  backdrop-filter: blur(18px) saturate(1.2);
+  border: 1px solid rgb(255 255 255 / .1);
+  box-shadow: 0 24px 60px -24px rgb(0 0 0 / .8);
+  z-index: 20;
+}
+.np__text-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; font-size: 12px; color: var(--ink-3); }
+.np__text-row > span { flex: 0 0 34px; }
+.np__text-row .srange { flex: 1 1 auto; min-width: 0; }
+.np__text-row .seg { flex: 1 1 auto; justify-content: flex-end; }
+.seg--sm .seg__btn { padding: 4px 10px; font-size: 12px; }
+.sinput--sm { flex: 1 1 auto; min-width: 0; height: 28px; font-size: 12px; }
+
+/* 歌词面板（图2 那种右侧歌词栏）：独立侧栏，主舞台整体左让 */
+#nowPlaying .np__main { position: relative; }
+.np__drawer {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: 360px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px 16px 22px 22px;
+  background: rgb(10 10 12 / .52);
+  backdrop-filter: blur(24px) saturate(1.25);
+  border-left: 1px solid rgb(255 255 255 / .07);
+  z-index: 14;
+  animation: npDwIn .22s var(--ease);
+}
+@keyframes npDwIn { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
+.np__dtabs { display: flex; gap: 4px; padding: 4px; border-radius: 999px; background: rgb(255 255 255 / .05); }
+.np__dtab {
+  flex: 1 1 0;
+  height: 30px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: rgb(255 255 255 / .6);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background .16s var(--ease), color .16s var(--ease);
+}
+.np__dtab:hover { color: #fff; }
+.np__dtab.is-on { background: rgb(255 255 255 / .14); color: #fff; font-weight: 650; }
+.np__dbody { flex: 1 1 auto; min-height: 0; position: relative; display: flex; }
+.np__drail {
+  flex: 1 1 auto;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 16%, #000 84%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 16%, #000 84%, transparent 100%);
+}
+.np__dtrack {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  transition: transform .45s cubic-bezier(.22, .9, .24, 1);
+  will-change: transform;
+}
+.np__dtrack .npl {
+  padding: 9px 0;
+  font-size: 16px;
+  line-height: 1.45;
+  font-weight: 620;
+  color: rgb(255 255 255 / .3);
+  text-align: left;
+}
+.np__dtrack .npl.is-near { color: rgb(255 255 255 / .56); }
+.np__dtrack .npl.is-cur { color: #fff; font-size: 20px; }
+.np__dq { list-style: none; margin: 0; padding: 0 6px 0 0; overflow: auto; flex: 1 1 auto; min-height: 0; }
+.np__dq li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 13px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.np__dq li:hover { background: rgb(255 255 255 / .06); }
+.np__dq li.is-on { background: rgb(255 255 255 / .09); color: #fff; }
+.np__dq-i { flex: 0 0 22px; text-align: right; color: var(--ink-3); font-variant-numeric: tabular-nums; font-size: 12px; }
+.np__dq-t { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np__dq-a { flex: 0 0 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-size: 12px; }
+.np__dq-empty { color: var(--ink-3); font-size: 13px; padding: 14px 4px; }
+#nowPlaying.has-drawer .np__main { padding-right: 372px; padding-left: clamp(10px, 1.8vw, 26px); }
+#nowPlaying.has-drawer .np__side,
+#nowPlaying.has-drawer .np__art { width: min(720px, 100%); }
+#nowPlaying.has-drawer[data-npmode="disc"] .np__art,
+#nowPlaying.has-drawer[data-npmode="poster"] .np__art { width: clamp(200px, 43vh, 330px); height: clamp(200px, 43vh, 330px); }
+#nowPlaying.has-drawer .np__lyric { display: none; }
+/* 播放页字号倍率 */
+#nowPlaying { --np-fs: 1; }
+#nowPlaying .np__lyric-inner { zoom: var(--np-fs); }
+
+/* 沉浸 / 光斑：工具键挪到左下，别挡住中间歌词 */
+#nowPlaying[data-npmode="immersive"] .np__row,
+#nowPlaying[data-npmode="blob"] .np__row { display: contents; }
+#nowPlaying[data-npmode="immersive"] .np__tools,
+#nowPlaying[data-npmode="blob"] .np__tools {
+  position: absolute;
+  left: clamp(22px, 4vw, 56px);
+  bottom: 118px;
+  display: flex;
+  gap: 8px;
+  z-index: 5;
+}
+
+/* 右栏打开时音量条自动收缩，别顶到歌词栏底下 */
+#nowPlaying[data-npmode="disc"] .np__row,
+#nowPlaying[data-npmode="poster"] .np__row { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+#nowPlaying .np__foot .volume { max-width: 100%; min-width: 0; }
+#nowPlaying .np__foot .volume__bar { flex: 1 1 auto; width: auto; min-width: 40px; }
+#nowPlaying .np__foot .volume__num { flex: 0 0 auto; }
+
+/* 歌词栏内列表滚动条：细、深色 */
+.np__dq { scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / .18) transparent; }
+.np__dq::-webkit-scrollbar { width: 6px; }
+.np__dq::-webkit-scrollbar-thumb { background: rgb(255 255 255 / .16); border-radius: 999px; }
+.np__dq::-webkit-scrollbar-track { background: none; }
+
+/* 播放页频谱条：封面下方、进度条上方 */
+.np__spec {
+  display: block;
+  width: 100%;
+  height: clamp(44px, 9vh, 72px);
+  margin: clamp(10px, 2vh, 20px) 0 0;
+  pointer-events: none;
+}
+#nowPlaying[data-npmode="lyric"] .np__spec,
+#nowPlaying[data-npmode="immersive"] .np__spec,
+#nowPlaying[data-npmode="blob"] .np__spec { display: none; }
+
+/* 频谱设置浮层：比歌词那个宽一点，四行并排更好点 */
+.np__specpop { width: 336px; bottom: 92px; }
+.np__specpop .np__text-row .seg { gap: 3px; }
+.np__specpop .seg--sm .seg__btn { padding: 4px 8px; }
+
+/* 唱片/小圆标：宽高必须等比，否则圆盘被压成椭圆 */
+#nowPlaying[data-npmode="disc"][data-disc="vinyl"] .np__art,
+#nowPlaying[data-npmode="disc"][data-disc="label"] .np__art { height: auto; }
+#nowPlaying[data-npmode="disc"][data-disc="vinyl"] .np__art-img,
+#nowPlaying[data-npmode="disc"][data-disc="label"] .np__art-img { height: auto; aspect-ratio: 1 / 1; }
+
+/* 舞台纵向自适应：窗口矮时收封面、缩间距，保证进度条和控制行不被挤出屏幕 */
+#nowPlaying[data-npmode="disc"] .np__main,
+#nowPlaying[data-npmode="poster"] .np__main { justify-content: center; overflow: hidden; }
+#nowPlaying[data-npmode="disc"] .np__art,
+#nowPlaying[data-npmode="poster"] .np__art {
+  width: clamp(150px, min(32vh, 30vw), 360px);
+  height: clamp(150px, min(32vh, 30vw), 360px);
+}
+#nowPlaying[data-npmode="disc"][data-disc="vinyl"] .np__art,
+#nowPlaying[data-npmode="disc"][data-disc="label"] .np__art { width: min(32vh, 360px); }
+#nowPlaying[data-npmode="disc"] .np__side,
+#nowPlaying[data-npmode="poster"] .np__side { margin-top: clamp(6px, 1.2vh, 16px); }
+#nowPlaying[data-npmode="disc"] .np__spec,
+#nowPlaying[data-npmode="poster"] .np__spec { height: clamp(38px, 7.5vh, 64px); }
+#nowPlaying[data-npmode="disc"] .np__row,
+#nowPlaying[data-npmode="poster"] .np__row { margin-top: clamp(8px, 1.6vh, 20px); }
+
+/* 封面在竖直方向按剩余空间伸缩，保证整列一定塞进窗口 */
+#nowPlaying[data-npmode="disc"] .np__art,
+#nowPlaying[data-npmode="poster"] .np__art {
+  flex: 1 1 auto;
+  width: auto;
+  height: auto;
+  min-height: 110px;
+  max-height: min(38vh, 360px);
+  aspect-ratio: 1 / 1;
+}
+#nowPlaying[data-npmode="disc"] .np__art-img,
+#nowPlaying[data-npmode="poster"] .np__art-img { height: 100%; width: 100%; }
+#nowPlaying[data-npmode="disc"] .np__artpick,
+#nowPlaying[data-npmode="poster"] .np__artpick { flex: 0 0 auto; }
+#nowPlaying[data-npmode="disc"] .np__side,
+#nowPlaying[data-npmode="poster"] .np__side { flex: 0 0 auto; margin-top: clamp(6px, 1.2vh, 16px); }
+#nowPlaying[data-npmode="disc"] .np__row,
+#nowPlaying[data-npmode="poster"] .np__row { flex: 0 0 auto; }
+
+/* 主干列不要 gap，间距交给各块自己的 margin，省下来的高度全给封面 */
+#nowPlaying[data-npmode="disc"] .np__main,
+#nowPlaying[data-npmode="poster"] .np__main { gap: 0; }
+#nowPlaying[data-npmode="disc"] .np__art,
+#nowPlaying[data-npmode="poster"] .np__art { max-height: min(40vh, 380px); }
+
+/* 沉浸 / 光斑：工具键收起（要调样式回舞台），音量仍钉在右下，别掉到屏幕外 */
+#nowPlaying[data-npmode="immersive"] .np__tools,
+#nowPlaying[data-npmode="blob"] .np__tools { display: none; }
+#nowPlaying[data-npmode="immersive"] .np__foot,
+#nowPlaying[data-npmode="blob"] .np__foot {
+  position: absolute;
+  right: clamp(20px, 3.6vw, 48px);
+  bottom: 34px;
+  width: auto;
+  min-width: max-content;
+  display: flex;
+  z-index: 12;
+}
+
+/* 歌词形态：整页竖向排布，歌词居中滚动，工具行横排、控件居中、音量靠右 */
+#nowPlaying[data-npmode="lyric"] .np__main {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: clamp(4px, 1.2vh, 14px) 0 0;
+  gap: 0;
+}
+#nowPlaying[data-npmode="lyric"] .np__side {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: min(880px, 92vw);
+  max-width: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  margin: 0;
+  overflow: hidden;
+}
+#nowPlaying[data-npmode="lyric"] .np__lyric { flex: 1 1 auto; min-height: 0; height: auto; }
+#nowPlaying[data-npmode="lyric"] .np__tools { display: flex; flex-direction: row; gap: 8px; align-items: center; }
+#nowPlaying[data-npmode="lyric"] .np__row {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  width: 100%;
+  margin-top: clamp(6px, 1.4vh, 16px);
+  flex: 0 0 auto;
+}
+#nowPlaying[data-npmode="lyric"] .np__controls { margin: 0; }
+#nowPlaying[data-npmode="lyric"] .np__foot {
+  position: static;
+  justify-self: end;
+  margin: 0;
+  width: auto;
+  min-width: max-content;
+  display: flex;
+}
+#nowPlaying[data-npmode="lyric"] .np__artpick { display: none; }
+
+/* 唱片 / 小圆标：宽高必须由同一把尺子算，禁止用 flex 拉伸（否则被拉成椭圆） */
+#nowPlaying[data-npmode="disc"][data-disc="vinyl"] .np__art,
+#nowPlaying[data-npmode="disc"][data-disc="label"] .np__art {
+  flex: 0 0 auto;
+  width: clamp(140px, min(34vh, 30vw), 340px);
+  height: clamp(140px, min(34vh, 30vw), 340px);
+  aspect-ratio: auto;
+}
+
+/* 唱片类封面：播放时随音乐转，暂停就停住（中心小标与封面同步转） */
+#nowPlaying[data-npmode="disc"][data-disc="hole"] .np__art,
+#nowPlaying[data-npmode="disc"][data-disc="plain"] .np__art {
+  animation: npspin 18s linear infinite;
+  animation-play-state: paused;
+}
+#nowPlaying.is-playing[data-npmode="disc"][data-disc="hole"] .np__art,
+#nowPlaying.is-playing[data-npmode="disc"][data-disc="plain"] .np__art,
+#nowPlaying.is-playing[data-npmode="poster"][data-disc="hole"] .np__art,
+#nowPlaying.is-playing[data-npmode="poster"][data-disc="plain"] .np__art { animation-play-state: running; }
+#nowPlaying[data-disc="hole"] .np__art-img,
+#nowPlaying[data-disc="plain"] .np__art-img { border-radius: 50%; }
+
+/* ==================================================================
+   舞台第二种排布：左封面 / 右信息列
+   右列自上而下：标题 → 歌手 → 规格 → 歌词 → 频谱 → 时间轴 → 按钮
+   频谱贴着时间轴上沿，当作进度条的「波形背板」
+   ================================================================== */
+#nowPlaying[data-stage="split"][data-npmode="disc"] .np__main,
+#nowPlaying[data-stage="split"][data-npmode="poster"] .np__main {
+  display: grid;
+  grid-template-columns: minmax(170px, 36%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  column-gap: clamp(18px, 3vw, 54px);
+  align-items: center;
+  padding: clamp(6px, 1.6vh, 18px) clamp(20px, 4vw, 58px) clamp(4px, 1.2vh, 12px);
+  overflow: hidden;
+}
+#nowPlaying[data-stage="split"] .np__art {
+  grid-area: 1 / 1;
+  justify-self: center;
+  align-self: center;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: min(52vh, 380px);
+}
+#nowPlaying[data-stage="split"] .np__artpick {
+  grid-area: 2 / 1;
+  justify-self: center;
+  margin: 6px 0 0;
+}
+#nowPlaying[data-stage="split"] .np__side {
+  grid-area: 1 / 2;
+  align-self: stretch;
+  justify-content: flex-end;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  max-width: none;
+  min-height: 0;
+  margin: 0;
+  text-align: left;
+}
+#nowPlaying[data-stage="split"] .np__eyebrow { display: none; }
+#nowPlaying[data-stage="split"] .np__title {
+  font-size: clamp(19px, 2.6vh, 30px);
+  margin: 0 0 4px;
+  text-align: left;
+}
+#nowPlaying[data-stage="split"] .np__artist { font-size: 14px; margin: 0 0 2px; text-align: left; }
+#nowPlaying[data-stage="split"] .np__poster-lyr { display: none; }
+
+/* 右列歌词：只开一扇小窗，上下渐隐 */
+#nowPlaying[data-stage="split"] .np__lyric {
+  display: block;
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  width: 100%;
+  margin: 8px 0 0;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(180deg, transparent, #000 14%, #000 86%, transparent);
+  mask-image: linear-gradient(180deg, transparent, #000 14%, #000 86%, transparent);
+}
+#nowPlaying[data-stage="split"] .npl { font-size: 15px; padding: 5px 0; }
+#nowPlaying[data-stage="split"] .npl.is-cur { font-size: 18px; }
+#nowPlaying[data-stage="split"] .np__lyric-empty { padding-top: 22%; }
+
+/* 频谱：右列底部、时间轴正上方的一条窄带 */
+#nowPlaying[data-stage="split"] #npSpec {
+  width: 100%;
+  height: clamp(30px, 4.4vh, 46px);
+  margin: 6px 0 0;
+  flex: 0 0 auto;
+  opacity: .92;
+}
+#nowPlaying[data-stage="split"] .np__seek { width: 100%; margin: 8px 0 0; }
+#nowPlaying[data-stage="split"] .np__row {
+  grid-area: 2 / 2;
+  width: 100%;
+  margin-top: 8px;
+}
+#nowPlaying[data-stage="split"] .np__controls { margin: 0; }
+@media (max-width: 900px) {
+  #nowPlaying[data-stage="split"] .np__main { grid-template-columns: minmax(140px, 30%) minmax(0, 1fr); }
+}
+
+/* 封面列：封面 + 形状键包成一层，居中/分栏两种排布都靠它对齐 */
+.np__artcol {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+.np__artcol > .np__art { flex: 1 1 auto; }
+.np__artcol > .np__artpick { flex: 0 0 auto; }
+
+/* 分栏里：左列撑满、封面按列宽和可用高度取小的一边；底部一行跨两列 */
+#nowPlaying[data-stage="split"] .np__artcol {
+  grid-area: 1 / 1;
+  width: 100%;
+  height: 100%;
+  justify-content: center;
+}
+#nowPlaying[data-stage="split"] .np__art {
+  width: 100%;
+  max-width: min(46vh, 360px);
+  height: auto;
+  max-height: none;
+  aspect-ratio: 1 / 1;
+}
+#nowPlaying[data-stage="split"] .np__artcol > .np__artpick { margin: 6px 0 0; }
+#nowPlaying[data-stage="split"] .np__row { grid-area: 2 / 1 / 3 / 3; }
+
+/* 修正：封面在分栏里不吃 flex 拉伸，严格按 aspect-ratio 正方；底部一行跨满两列 */
+#nowPlaying[data-stage="split"] .np__art {
+  flex: 0 0 auto;
+  height: auto;
+  width: min(100%, 44vh);
+  max-height: 44vh;
+  aspect-ratio: 1 / 1;
+}
+#nowPlaying[data-stage="split"] .np__row {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  width: auto;
+  justify-self: stretch;
+}
+
+/* 分栏里底部一行：工具 / 播放键 / 音量 三段排开，图标收小一点才塞得下 */
+#nowPlaying[data-stage="split"] .np__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  margin-top: 10px;
+}
+#nowPlaying[data-stage="split"] .np__tools { gap: 4px; }
+#nowPlaying[data-stage="split"] .np__tools .iconbtn { width: 32px; height: 32px; }
+#nowPlaying[data-stage="split"] .np__tools .iconbtn svg { width: 19px; height: 19px; }
+#nowPlaying[data-stage="split"] .np__controls { gap: 4px; }
+#nowPlaying[data-stage="split"] .np__controls .iconbtn { width: 34px; height: 34px; }
+#nowPlaying[data-stage="split"] .np__foot { gap: 6px; }
+#nowPlaying[data-stage="split"] .np__foot .volume { width: 132px; }
+#nowPlaying[data-stage="split"] #npSpec { height: clamp(34px, 5vh, 54px); }
+
+/* 居中排布加了「布局」键后工具行变长，图标略收一点，避免和播放键压在一起 */
+#nowPlaying[data-npmode="disc"] .np__tools,
+#nowPlaying[data-npmode="poster"] .np__tools { gap: 5px; }
+#nowPlaying[data-npmode="disc"] .np__tools .iconbtn,
+#nowPlaying[data-npmode="poster"] .np__tools .iconbtn { width: 34px; height: 34px; }
+#nowPlaying[data-npmode="disc"] .np__tools .iconbtn svg,
+#nowPlaying[data-npmode="poster"] .np__tools .iconbtn svg { width: 19px; height: 19px; }
+
+/* ===== 收尾修正 2 ===== */
+
+/* (1) 封面/唱片必须正圆：宽高绑同一个尺寸，高度被 max-height 压扁是椭圆的老病根 */
+#nowPlaying[data-npmode="disc"] .np__art,
+#nowPlaying[data-npmode="poster"] .np__art {
+  width: min(40vh, 380px);
+  height: auto;
+  max-width: 100%;
+  max-height: none;
+  aspect-ratio: 1 / 1;
+  flex: 0 0 auto;
+}
+#nowPlaying[data-npmode="disc"] .np__art-img,
+#nowPlaying[data-npmode="poster"] .np__art-img {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+}
+
+/* (2) 形状键不再压在封面/唱片上：留 8px 视觉间隙，上方 14px 做成透明过渡区，鼠标从封面滑下来不会断 */
+.np__artpick {
+  margin: 0 auto;
+  padding: 14px 4px 3px;
+  background: none;
+  box-shadow: none;
+  border: 0;
+  backdrop-filter: none;
+}
+.np__artpick .dpick {
+  background: rgb(20 20 24 / 0.62);
+  border: 1px solid rgb(255 255 255 / 0.10);
+  backdrop-filter: blur(18px);
+  border-radius: 999px;
+}
+
+
+/* ===== 歌词形态重排：头部贴顶、歌词吃满中间、底部控件不动 ===== */
+#nowPlaying[data-npmode="lyric"] .np__main {
+  justify-content: flex-start;
+  padding-top: clamp(4px, 1.6vh, 18px);
+}
+#nowPlaying[data-npmode="lyric"] .np__side {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  justify-content: flex-start;
+  gap: 0;
+}
+#nowPlaying[data-npmode="lyric"] .np__lyric {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  margin: 8px 0 12px;
+}
+/* 头部跟歌词用同一套对齐方式，不再一边贴左一边居中 */
+#nowPlaying[data-npmode="lyric"][data-lyralign="center"] .np__eyebrow,
+#nowPlaying[data-npmode="lyric"][data-lyralign="center"] .np__title,
+#nowPlaying[data-npmode="lyric"][data-lyralign="center"] .np__artist,
+#nowPlaying[data-npmode="lyric"][data-lyralign="center"] .np__spec { text-align: center; }
+#nowPlaying[data-npmode="lyric"][data-lyralign="right"] .np__eyebrow,
+#nowPlaying[data-npmode="lyric"][data-lyralign="right"] .np__title,
+#nowPlaying[data-npmode="lyric"][data-lyralign="right"] .np__artist,
+#nowPlaying[data-npmode="lyric"][data-lyralign="right"] .np__spec { text-align: right; }
+#nowPlaying[data-npmode="lyric"][data-lyralign="left"] .np__eyebrow,
+#nowPlaying[data-npmode="lyric"][data-lyralign="left"] .np__title,
+#nowPlaying[data-npmode="lyric"][data-lyralign="left"] .np__artist,
+#nowPlaying[data-npmode="lyric"][data-lyralign="left"] .np__spec { text-align: left; }
+
+/* 歌词形态里封面列空了也得收掉，否则它在头顶占一截高度 */
+#nowPlaying[data-npmode="lyric"] .np__artcol,
+#nowPlaying[data-npmode="immersive"] .np__artcol,
+#nowPlaying[data-npmode="blob"] .np__artcol { display: none; }
+
+/* 居中排布里频谱别横跨整页，跟封面成比例 */
+#nowPlaying[data-stage="center"][data-npmode="disc"] .np__spec,
+#nowPlaying[data-stage="center"][data-npmode="poster"] .np__spec {
+  width: min(680px, 82%);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+/* 形状键的显示范围改成整条「封面列」：鼠标从封面滑到键上、或在键上停着，都不会中途消失 */
+.np__artcol:hover .np__artpick,
+.np__artcol:focus-within .np__artpick,
+.np__artcol:hover .np__artpick .np__chip { opacity: 1; pointer-events: auto; transform: none; }
+.np__artcol:hover .np__artpick { opacity: 1; pointer-events: auto; }
+
+/* 分栏里左列空得比较多，封面放大一档撑起来（仍是正圆） */
+#nowPlaying[data-stage="split"][data-npmode="disc"] .np__art,
+#nowPlaying[data-stage="split"][data-npmode="poster"] .np__art { width: min(46vh, 340px); }
+
+
+/* ===== 分栏底部一行：收藏在左、播放键居中、音量在右（单行，不换行） ===== */
+#nowPlaying[data-stage="split"] .np__row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(36px, 1fr) auto minmax(120px, 1fr);
+  align-items: center;
+  gap: 0;
+  min-height: 48px;
+}
+#nowPlaying[data-stage="split"] .np__tools {
+  justify-self: start;
+  display: flex;
+  flex-direction: row;
+  gap: 4px;
+  opacity: 1;
+}
+#nowPlaying[data-stage="split"] #npLike { width: 36px; height: 36px; }
+#nowPlaying[data-stage="split"] .np__controls {
+  justify-self: center;
+  display: flex;
+  gap: 4px;
+}
+#nowPlaying[data-stage="split"] .np__foot {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  width: auto;
+  min-width: 0;
+}
+#nowPlaying[data-stage="split"] .np__foot .volume { width: auto; gap: 7px; }
+#nowPlaying[data-stage="split"] .np__foot .volume__bar { width: 92px; min-width: 56px; }
+#nowPlaying[data-stage="split"] .np__foot .volume__num { font-size: 11px; min-width: 28px; }
+
+/* 被挪到右列右上角的样式键 */
+.np__stylebar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: flex;
+  flex-direction: row;
+  gap: 2px;
+  opacity: 0.5;
+  transition: opacity 160ms ease;
+  z-index: 3;
+}
+.np__stylebar:hover { opacity: 1; }
+.np__stylebar .iconbtn { width: 28px; height: 28px; }
+.np__stylebar .iconbtn svg { width: 17px; height: 17px; }
+
+/* ===== 右侧面板的关闭叉号 ===== */
+.np__dclose {
+  margin-left: auto;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.06);
+  color: var(--fg-dim, #b9b9c2);
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+.np__dclose:hover { background: rgb(255 255 255 / 0.16); color: #fff; }
+.np__dclose svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+
+/* ===== 封面/唱片尺寸：宽高绑死成方形，任何布局任何窗口都不许变椭圆 ===== */
+#nowPlaying[data-npmode="disc"] .np__art,
+#nowPlaying[data-npmode="poster"] .np__art {
+  --np-art: min(40vh, 380px);
+  width: min(var(--np-art), 100%);
+  aspect-ratio: 1 / 1;
+  height: auto;
+  min-height: 0;
+  max-height: none;
+  flex: 0 0 auto;
+}
+#nowPlaying[data-stage="split"][data-npmode="disc"] .np__art,
+#nowPlaying[data-stage="split"][data-npmode="poster"] .np__art { --np-art: min(46vh, 340px); }
+#nowPlaying[data-npmode="disc"] .np__art-img,
+#nowPlaying[data-npmode="poster"] .np__art-img { width: 100%; height: 100%; object-fit: cover; }
+
+/* 打开右侧面板时那条旧规则会单独写死 height，跟分栏宽度对不上就成椭圆了——统一交给 aspect-ratio */
+#nowPlaying.has-drawer[data-npmode="disc"] .np__art,
+#nowPlaying.has-drawer[data-npmode="poster"] .np__art {
+  width: clamp(200px, 43vh, 330px);
+  height: auto;
+  aspect-ratio: 1 / 1;
+  flex: 0 0 auto;
+}
+#nowPlaying.has-drawer[data-stage="split"][data-npmode="disc"] .np__art,
+#nowPlaying.has-drawer[data-stage="split"][data-npmode="poster"] .np__art {
+  width: min(40vh, 300px);
+  height: auto;
+  aspect-ratio: 1 / 1;
+}
+
+/* 分栏那套 padding 简写把「给右侧面板让位」的 padding-right 冲掉了，补回来 */
+#nowPlaying.has-drawer[data-stage="split"][data-npmode="disc"] .np__main,
+#nowPlaying.has-drawer[data-stage="split"][data-npmode="poster"] .np__main { padding-right: 372px; }
+
+/* ===== 顶栏：形态托盘 + 样式键上移 ===== */
+.np__bar { position: relative; }
+.np__tools {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  margin: 0 4px 0 0;
+}
+.np__tools .iconbtn { width: 30px; height: 30px; }
+.np__tools .iconbtn svg { width: 18px; height: 18px; }
+.np__tools .iconbtn.is-on { color: var(--theme-accent); }
+
+.np__modebtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: rgb(255 255 255 / .07);
+  color: var(--ink-1, #f2f2f5);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  margin-left: auto;
+  margin-right: 8px;
+  transition: background 140ms ease;
+}
+.np__modebtn:hover { background: rgb(255 255 255 / .13); }
+.np__modebtn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; opacity: .7; }
+
+.np__modes--tray {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 12px;
+  margin: 0;
+  z-index: 48;
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  min-width: 132px;
+  border-radius: 14px;
+  background: rgb(16 16 20 / .97);
+  border: 1px solid rgb(255 255 255 / .10);
+  box-shadow: 0 24px 60px -22px rgb(0 0 0 / .85);
+}
+.np__modes--tray.is-open { display: flex; }
+.np__modes--tray .seg__btn {
+  justify-content: flex-start;
+  width: 100%;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 13px;
+}
+.np__modes--tray .seg__btn.is-on { background: rgb(255 255 255 / .12); }
+
+/* ===== 底部一行统一：收藏 · 播放键 · 音量 ===== */
+#nowPlaying[data-npmode="disc"] .np__row,
+#nowPlaying[data-npmode="poster"] .np__row,
+#nowPlaying[data-npmode="lyric"] .np__row {
+  display: grid;
+  grid-template-columns: minmax(36px, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 8px;
+  width: 100%;
+}
+#nowPlaying[data-npmode="disc"] .np__row > #npLike,
+#nowPlaying[data-npmode="poster"] .np__row > #npLike,
+#nowPlaying[data-npmode="lyric"] .np__row > #npLike { justify-self: start; width: 36px; height: 36px; }
+#nowPlaying[data-npmode="disc"] .np__row > .np__controls,
+#nowPlaying[data-npmode="poster"] .np__row > .np__controls,
+#nowPlaying[data-npmode="lyric"] .np__row > .np__controls { justify-self: center; }
+#nowPlaying[data-npmode="disc"] .np__row > .np__foot,
+#nowPlaying[data-npmode="poster"] .np__row > .np__foot,
+#nowPlaying[data-npmode="lyric"] .np__row > .np__foot { justify-self: end; width: auto; }
+
+/* ===== 浮层一律压在右侧面板之上，并且接近不透明 ===== */
+.np__text {
+  z-index: 46;
+  background: rgb(16 16 20 / .97);
+  border: 1px solid rgb(255 255 255 / .1);
+  box-shadow: 0 26px 70px -26px rgb(0 0 0 / .9);
+}
+.np__specpop { z-index: 46; }
+
+/* 沉浸/光斑也要能用顶栏的样式键，别再把它按到左下角藏起来 */
+#nowPlaying[data-npmode="immersive"] .np__tools,
+#nowPlaying[data-npmode="blob"] .np__tools {
+  position: static;
+  left: auto;
+  bottom: auto;
+  z-index: auto;
+  display: flex;
+  flex-direction: row;
+  gap: 4px;
+}
+
+/* 右侧面板打开时（分栏），底部一行整体收小一档，别越界压到面板上 */
+#nowPlaying.has-drawer[data-stage="split"][data-npmode="disc"] .np__main,
+#nowPlaying.has-drawer[data-stage="split"][data-npmode="poster"] .np__main {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  grid-template-columns: minmax(130px, 30%) minmax(0, 1fr);
+}
+#nowPlaying.has-drawer[data-stage="split"] .np__row { column-gap: 4px; }
+#nowPlaying.has-drawer[data-stage="split"] .np__controls { gap: 2px; }
+#nowPlaying.has-drawer[data-stage="split"] .np__controls .iconbtn { width: 30px; height: 30px; }
+#nowPlaying.has-drawer[data-stage="split"] .np__controls .playbtn { width: 44px; height: 44px; }
+#nowPlaying.has-drawer[data-stage="split"] .np__foot .volume__bar { width: 70px; }
+#nowPlaying.has-drawer[data-stage="split"] .np__foot .volume__num { font-size: 10px; min-width: 24px; }
+#nowPlaying.has-drawer[data-stage="split"] #npLike { width: 32px; height: 32px; }
+
+/* 面板打开时空间紧，底部行改 flex 两端对齐，宁可挤一点也不重叠 */
+#nowPlaying.has-drawer .np__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+#nowPlaying.has-drawer .np__row > #npLike { flex: 0 0 auto; }
+#nowPlaying.has-drawer .np__row > .np__controls { flex: 0 1 auto; }
+#nowPlaying.has-drawer .np__row > .np__foot { flex: 0 0 auto; }
+
+/* 无面板时也给右侧留一点余量，避免底部行两端贴边重叠 */
+#nowPlaying[data-stage="split"] .np__row .volume__bar { width: 86px; }
+#nowPlaying[data-stage="split"] .np__row .volume__num { min-width: 28px; font-size: 11px; }
+#nowPlaying[data-stage="split"] .np__foot { column-gap: 6px; }
+
+/* 沉浸/光斑没有底部信息行，收藏键不要孤零零飘到左上角 */
+#nowPlaying[data-npmode="immersive"] #npLike,
+#nowPlaying[data-npmode="blob"] #npLike { display: none; }
+
+/* 形态托盘：不透明卡片，别透出下面的列表 */
+.np__modes--tray.is-open,
+#nowPlaying .np__modes--tray.is-open {
+  background: #14141a !important;
+  backdrop-filter: none !important;
+  border: 1px solid rgb(255 255 255 / .10);
+  border-radius: 14px;
+  box-shadow: 0 22px 46px -18px rgb(0 0 0 / .9), 0 2px 10px rgb(0 0 0 / .45);
+  padding: 6px;
+}
+.np__modes--tray.is-open button {
+  width: 100%;
+  justify-content: flex-start;
+  border-radius: 9px;
+  padding: 7px 10px;
+  font-size: 13px;
+  color: rgb(255 255 255 / .82);
+}
+.np__modes--tray.is-open button:hover { background: rgb(255 255 255 / .08); color: #fff; }
+.np__modes--tray.is-open button.is-active { background: rgb(255 255 255 / .12); color: #fff; }
+
+/* ===== 右侧面板：真正的悬浮层，不挤占主内容 ===== */
+
+#nowPlaying.has-drawer .np__main,
+#nowPlaying.has-drawer[data-stage="split"][data-npmode="disc"] .np__main,
+#nowPlaying.has-drawer[data-stage="split"][data-npmode="poster"] .np__main {
+  padding-right: clamp(10px, 1.8vw, 26px) !important;
+  grid-template-columns: minmax(170px, 36%) minmax(0, 1fr) !important;
+  overflow: visible !important;
+}
+#nowPlaying.has-drawer .np__row {
+  display: grid !important;
+  grid-template-columns: minmax(36px, 1fr) auto minmax(0, 1fr) !important;
+  column-gap: 8px !important;
+}
+#nowPlaying.has-drawer[data-stage="split"] .np__controls .iconbtn { width: 34px !important; height: 34px !important; }
+#nowPlaying.has-drawer[data-stage="split"] .np__controls .playbtn { width: 52px !important; height: 52px !important; }
+#nowPlaying.has-drawer[data-stage="split"] .np__row .volume__bar { width: 92px !important; }
+#nowPlaying.has-drawer[data-stage="split"] .np__row .volume__num { font-size: 12px !important; min-width: 32px !important; }
+#nowPlaying.has-drawer[data-stage="split"] #npLike { width: 36px !important; height: 36px !important; }
+
+#npDrawer {
+  position: absolute !important;
+  top: 62px;
+  right: 14px;
+  bottom: 96px;
+  left: auto !important;
+  width: 372px !important;
+  height: auto !important;
+  z-index: 30;
+  border-radius: 20px;
+  overflow: hidden;
+  background: rgb(17 17 23 / .84);
+  backdrop-filter: blur(28px) saturate(150%);
+  -webkit-backdrop-filter: blur(28px) saturate(150%);
+  border: 1px solid rgb(255 255 255 / .09);
+  box-shadow: 0 34px 80px -28px rgb(0 0 0 / .9), 0 6px 20px rgb(0 0 0 / .45), inset 0 1px 0 rgb(255 255 255 / .05);
+  animation: npDwIn .18s ease-out both;
+}
+@keyframes npDwIn { from { opacity: 0; transform: translateX(14px) scale(.995); } to { opacity: 1; transform: none; } }
+#npDrawer .np__dtabs { margin: 8px 10px 4px; }
+
+/* 悬浮面板底部让开进度条和控制行，别压住它们 */
+#npDrawer { bottom: 196px !important; }
+
+/* 面板右上角的叉号不要了（点外面 / Esc 就能关） */
+#npDClose { display: none !important; }
+
+/* 播放页顶栏右侧：窗口三键，平时隐身，鼠标靠近顶部才浮出来（和主页标题栏一致） */
+.np__winbtns {
+  margin-left: 8px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transform: translateY(-2px);
+  transition: opacity 240ms var(--ease), transform 240ms var(--ease);
+  transition-delay: 420ms;
+  -webkit-app-region: no-drag;
+}
+.np__bar:hover .np__winbtns,
+.np__winbtns:hover {
+  opacity: 1;
+  transform: none;
+  transition-delay: 0s;
+}
+.np__winbtns .winbtn {
+  width: 38px;
+  height: 34px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  color: rgb(255 255 255 / .62);
+  transition: background 160ms var(--ease), color 160ms var(--ease);
+}
+.np__winbtns .winbtn:hover { background: rgb(255 255 255 / .10); color: #fff; }
+.np__winbtns .winbtn--close:hover { background: #c42b1c; color: #fff; }
+.np__winbtns .winbtn svg { width: 12px; height: 12px; stroke-width: 1.2; }
+
+/* ===== 沉浸模式：只留歌词 + 左上角退出键 ===== */
+#nowPlaying[data-npmode="immersive"] .np__bar { background: transparent; }
+#nowPlaying[data-npmode="immersive"] .np__bar > *:not(#npClose) { display: none !important; }
+#nowPlaying[data-npmode="immersive"] .np__main { padding: 0 !important; }
+#nowPlaying[data-npmode="immersive"] .np__artcol,
+#nowPlaying[data-npmode="immersive"] .np__art,
+#nowPlaying[data-npmode="immersive"] .np__title,
+#nowPlaying[data-npmode="immersive"] .np__artist,
+#nowPlaying[data-npmode="immersive"] .np__spec,
+#nowPlaying[data-npmode="immersive"] .np__seek,
+#nowPlaying[data-npmode="immersive"] .np__row,
+#nowPlaying[data-npmode="immersive"] .np__foot,
+#nowPlaying[data-npmode="immersive"] .np__controls,
+#nowPlaying[data-npmode="immersive"] #npLike { display: none !important; }
+
+#nowPlaying[data-npmode="immersive"] .np__lyric {
+  position: absolute !important;
+  left: 0; right: 0; top: 0; bottom: 0;
+  height: auto !important;
+  width: auto !important;
+  margin: 0 !important;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  z-index: 2;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 24%, #000 76%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0%, #000 24%, #000 76%, transparent 100%);
+}
+#nowPlaying[data-npmode="immersive"] .np__lyric-inner { padding: 0 clamp(24px, 6vw, 120px) !important; }
+#nowPlaying[data-npmode="immersive"] .npl {
+  font-size: clamp(26px, 3vw, 40px);
+  line-height: 1.5;
+  padding: 16px 26px;
+  color: rgb(255 255 255 / .30);
+  transition: color .32s var(--ease), transform .32s var(--ease), font-size .32s var(--ease), filter .32s var(--ease);
+}
+#nowPlaying[data-npmode="immersive"] .npl.is-near { color: rgb(255 255 255 / .58); }
+#nowPlaying[data-npmode="immersive"] .npl.is-cur {
+  font-size: clamp(38px, 4.8vw, 66px);
+  color: #fff;
+  font-weight: 800;
+  letter-spacing: .02em;
+  /* 大光晕改成小半径：太大会被图层边界裁成一块黑底 */
+  text-shadow: 0 3px 14px rgb(0 0 0 / .55), 0 0 26px color-mix(in srgb, var(--theme-accent) 26%, transparent);
+}
+
+/* ===== 顶栏右侧那一排：平时隐身，鼠标靠近顶部才浮现 ===== */
+#npModeBtn, .np__tools, .np__winbtns {
+  opacity: 0;
+  transform: translateY(-3px);
+  transition: opacity 240ms var(--ease), transform 240ms var(--ease);
+  transition-delay: 420ms;
+  pointer-events: auto;
+}
+.np__bar:hover #npModeBtn,
+.np__bar:hover .np__tools,
+.np__bar:hover .np__winbtns,
+#npModeBtn:hover, .np__tools:hover, .np__winbtns:hover,
+#npModeBtn:focus-visible, .np__tools:focus-within, .np__winbtns:focus-within {
+  opacity: 1;
+  transform: none;
+  transition-delay: 0s;
+}
+
+/* 沉浸模式下给歌词上下留出空白，第一行也能停在正中 */
+#nowPlaying[data-npmode="immersive"] #npLyricList {
+  padding-top: 40vh !important;
+  padding-bottom: 40vh !important;
+  height: 100% !important;
+  overflow: visible !important;
+}
+
+/* 隐身时不吃点击，鼠标进入顶栏才可点 */
+#npModeBtn, .np__tools, .np__winbtns { pointer-events: none; }
+.np__bar:hover #npModeBtn, .np__bar:hover .np__tools, .np__bar:hover .np__winbtns,
+#npModeBtn:hover, .np__tools:hover, .np__winbtns:hover,
+#npModeBtn:focus-visible, .np__tools:focus-within, .np__winbtns:focus-within { pointer-events: auto; }
+
+/* 提高优先级，压过 split 下那条 opacity:1 */
+#nowPlaying .np__bar #npModeBtn,
+#nowPlaying .np__bar .np__tools,
+#nowPlaying .np__bar #npWinBtns {
+  opacity: 0;
+  transform: translateY(-3px);
+  transition: opacity 240ms var(--ease), transform 240ms var(--ease);
+  transition-delay: 420ms;
+  pointer-events: none;
+}
+#nowPlaying .np__bar:hover #npModeBtn,
+#nowPlaying .np__bar:hover .np__tools,
+#nowPlaying .np__bar:hover #npWinBtns,
+#nowPlaying .np__bar #npModeBtn:hover,
+#nowPlaying .np__bar .np__tools:hover,
+#nowPlaying .np__bar #npWinBtns:hover,
+#nowPlaying .np__bar #npModeBtn:focus-visible,
+#nowPlaying .np__bar .np__tools:focus-within,
+#nowPlaying .np__bar #npWinBtns:focus-within {
+  opacity: 1;
+  transform: none;
+  transition-delay: 0s;
+  pointer-events: auto;
+}
+
+/* =============================================================
+   播放页打开时，主页整层先让位
+   —— 全透明档下 .np 是空心的，主页不藏起来就会两层叠一起
+      （歌词压着首页卡片、两个播放条同时可见）。
+      只藏内容层，背景层 app-bg / app-scrim 留着，切页面时不会闪黑。
+   ============================================================= */
+body:has(#nowPlaying:not([hidden])) .app-container {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* 歌词页（形态=歌词）：标题/进度条别贴着窗口边，留出和舞台一致的内边距 */
+#nowPlaying[data-npmode="lyric"] .np__side {
+  padding: 0 clamp(22px, 4vw, 56px);
+}
+#nowPlaying[data-npmode="lyric"] .np__title { margin-top: 6px; }

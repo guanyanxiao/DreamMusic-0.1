@@ -1,0 +1,276 @@
+/* ==================================================================
+   梦之音乐 · 歌词页（lyrics.css）
+   ------------------------------------------------------------------
+   全屏覆盖层，左侧封面+曲名，右侧滚动歌词。
+   当前行放大抬亮，上下行按距离递减；译文自动降一号。
+   所有颜色走基础 token，因此六套皮肤 + 明暗主题都会自动跟随。
+   ================================================================== */
+
+.ly {
+  position: fixed;
+  inset: 0;
+  z-index: 58;
+  display: grid;
+  grid-template-columns: minmax(280px, 38%) 1fr;
+  background: var(--bg);
+  color: var(--ink);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 260ms var(--ease), visibility 260ms var(--ease);
+}
+.ly.is-open {
+  opacity: 1;
+  visibility: visible;
+}
+
+/* 氛围光：多层径向渐变自己就够柔，不用 filter:blur（全屏大模糊在软件合成下会拖死主线程） */
+.ly__aura {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(52% 46% at 20% 22%, color-mix(in srgb, var(--glow) 40%, transparent), transparent 72%),
+    radial-gradient(46% 44% at 76% 10%, color-mix(in srgb, var(--glow-deep) 46%, transparent), transparent 70%),
+    radial-gradient(60% 50% at 50% 100%, color-mix(in srgb, var(--glow) 20%, transparent), transparent 74%);
+  opacity: 0.62;
+}
+
+/* ---------------- 左侧 ---------------- */
+.ly__left {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 26px;
+  padding: 0 34px 0 54px;
+}
+.ly__cover {
+  width: min(340px, 82%);
+  aspect-ratio: 1;
+  border-radius: 18px;
+  background: var(--surface-2) center / cover no-repeat;
+  box-shadow: 0 34px 70px -34px rgb(0 0 0 / 0.85), inset 0 0 0 1px var(--hairline);
+  transition: transform 420ms var(--ease);
+}
+.ly.is-playing .ly__cover { transform: scale(1.012); }
+
+/* 没封面就放应用 logo，和列表里那些占位是同一张图 */
+.ly__cover--empty {
+  background-image:
+    url("assets/logo-mark.png"),
+    radial-gradient(120% 120% at 30% 16%, #262d3b, #12151c 74%);
+  background-size: 44% auto, cover;
+  background-position: center, center;
+  background-repeat: no-repeat, no-repeat;
+  background-color: #12151c;
+}
+.ly__meta h2 {
+  margin: 0;
+  font-size: clamp(20px, 2.1vw, 27px);
+  font-weight: 560;
+  letter-spacing: -0.024em;
+  line-height: 1.25;
+}
+.ly__meta p {
+  margin: 8px 0 0;
+  font-size: 13.5px;
+  color: var(--ink-3);
+}
+
+/* ---------------- 右侧歌词 ---------------- */
+.ly__right {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 40px 0 20px;
+}
+.ly__clip {
+  position: relative;
+  width: 100%;
+  max-width: 660px;
+  height: 100%;
+  overflow: hidden;
+}
+/* 上下渐隐用两块底色渐变盖住，替代 mask-image（mask 在软件合成下同样很贵） */
+.ly__clip::before,
+.ly__clip::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 15%;
+  z-index: 2;
+  pointer-events: none;
+}
+.ly__clip::before {
+  top: 0;
+  background: linear-gradient(to bottom, var(--bg) 6%, transparent 100%);
+}
+.ly__clip::after {
+  bottom: 0;
+  background: linear-gradient(to top, var(--bg) 6%, transparent 100%);
+}
+.ly__list {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ly__line {
+  padding: 9px 0 9px 16px;
+  font-size: 16.5px;
+  line-height: 1.45;
+  color: var(--ink-3);
+  cursor: pointer;
+  border-radius: 10px;
+  transition: color 260ms var(--ease), font-size 260ms var(--ease),
+    opacity 260ms var(--ease), background 180ms var(--ease);
+  position: relative;
+}
+.ly__line:hover {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  color: var(--ink-2);
+}
+/* 当前行 */
+.ly__line.is-on {
+  color: var(--lyr-hi, var(--lyr-base));
+  font-size: 22px;
+  font-weight: 620;
+  letter-spacing: -0.02em;
+}
+body.light .ly__line.is-on {
+  color: var(--lyr-hi, var(--lyr-base));
+}
+
+/* 对齐三态：靠左是默认（左边那根强调色竖条也跟着保留）；
+   居中/靠右时文字跑到另一边去，竖条留在最左边反而割裂，索性收起来。 */
+.ly__list[data-align="center"] .ly__line {
+  text-align: center;
+  padding-left: 0;
+}
+.ly__list[data-align="right"] .ly__line {
+  text-align: right;
+  padding-left: 0;
+  padding-right: 18px;
+}
+.ly__list[data-align="center"] .ly__line.is-on::before,
+.ly__list[data-align="right"] .ly__line.is-on::before {
+  display: none;
+}
+.ly__line.is-on::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 60%;
+  border-radius: 3px;
+  background: var(--accent);
+  box-shadow: 0 0 16px -2px var(--accent);
+}
+/* 已播过的一点点灰，未播更淡 —— 形成三档 */
+.ly__line.is-past { color: color-mix(in srgb, var(--ink-2) 74%, transparent); }
+.ly__line.is-future { color: color-mix(in srgb, var(--ink-3) 52%, transparent); }
+
+.ly__tr {
+  display: block;
+  margin-top: 3px;
+  font-size: 0.78em;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--ink-3);
+}
+.ly__line.is-on .ly__tr { color: var(--ink-2); }
+
+/* 空态 */
+.ly__empty {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+  color: var(--ink-3);
+  font-size: 14px;
+}
+.ly__empty b { color: var(--ink-2); font-size: 15px; font-weight: 520; }
+
+/* ---------------- 顶部操作 ---------------- */
+.ly__bar {
+  position: absolute;
+  top: 14px;
+  right: 18px;
+  z-index: 3;
+  display: flex;
+  gap: 8px;
+  opacity: 0.5;
+  transition: opacity 200ms var(--ease);
+}
+.ly:hover .ly__bar { opacity: 1; }
+.ly__btn {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  transition: background 180ms var(--ease), color 180ms var(--ease), transform 180ms var(--ease);
+}
+.ly__btn:hover { background: color-mix(in srgb, var(--ink) 10%, var(--surface-2)); color: var(--ink); }
+.ly__btn:active { transform: scale(0.94); }
+
+/* 带文字的按钮：桌面歌词入口 */
+.ly__btn--wide {
+  width: auto;
+  height: 38px;
+  padding: 0 14px 0 12px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  letter-spacing: 0.01em;
+}
+.ly__btn--wide svg { width: 16px; height: 16px; }
+.ly__btn--wide.is-on {
+  color: var(--accent-ink);
+  background: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent),
+    0 8px 22px -12px var(--accent);
+}
+.ly__btn--wide.is-on:hover { background: var(--accent); color: var(--accent-ink); }
+.ly__btn svg { width: 17px; height: 17px; }
+
+/* 播放条上的「桌面歌词」按钮：开着的时候有底色，一眼看得出桌面上已经贴了 */
+.player__lyricbtn.is-on {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
+/* 窄窗：单栏，封面缩小并置顶 */
+@media (max-width: 940px) {
+  .ly { grid-template-columns: 1fr; }
+  .ly__left {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 18px;
+    padding: 22px 26px 10px;
+    flex: 0 0 auto;
+  }
+  .ly__cover { width: 92px; border-radius: 12px; box-shadow: 0 16px 30px -18px rgb(0 0 0 / 0.8); }
+  .ly__meta h2 { font-size: 18px; }
+  .ly__right { padding: 0 26px 26px; align-items: stretch; }
+}

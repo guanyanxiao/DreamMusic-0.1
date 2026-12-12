@@ -18,7 +18,7 @@ internal sealed class AudioSpectrumAnalyzer
             _window[i] = 0.5 * (1 - Math.Cos(2 * Math.PI * i / (fftSize - 1)));
     }
 
-    public void CalculateBands(ReadOnlySpan<float> samples, Span<float> bands)
+    public void CalculateBands(ReadOnlySpan<float> samples, Span<float> bands, int sampleRate)
     {
         if (samples.Length != _real.Length)
             throw new ArgumentException("FFT 窗口长度不匹配。", nameof(samples));
@@ -31,12 +31,20 @@ internal sealed class AudioSpectrumAnalyzer
         Transform();
 
         int halfSize = samples.Length / 2;
+
+        // 按频率分频段（40Hz ~ 16kHz 对数均分），而不是把 0~奈奎斯特直接均分。
+        // 192k/96k 的高解析文件奈奎斯特到 48k/96k，上面十几个频段根本没有内容，
+        // 按指数切的话右半边永远是平的。
+        double binPerHz = (double)samples.Length / Math.Max(8000, sampleRate);
+        double fMin = 40, fMax = 16000;
+
         for (int band = 0; band < bands.Length; band++)
         {
-            int firstBin = Math.Max(1, (int)Math.Pow(halfSize, band / (double)bands.Length));
-            int lastBin = Math.Max(firstBin + 1,
-                (int)Math.Pow(halfSize, (band + 1) / (double)bands.Length));
-            lastBin = Math.Min(halfSize, lastBin);
+            double lo = fMin * Math.Pow(fMax / fMin, band / (double)bands.Length);
+            double hi = fMin * Math.Pow(fMax / fMin, (band + 1) / (double)bands.Length);
+
+            int firstBin = Math.Max(1, (int)Math.Floor(lo * binPerHz));
+            int lastBin = Math.Min(halfSize, Math.Max(firstBin + 1, (int)Math.Ceiling(hi * binPerHz)));
 
             double peak = 0;
             for (int bin = firstBin; bin < lastBin; bin++)

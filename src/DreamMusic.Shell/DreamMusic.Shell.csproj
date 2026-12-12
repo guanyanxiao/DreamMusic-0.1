@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>梦之音乐</AssemblyName>
+    <RootNamespace>DreamMusic.Shell</RootNamespace>
+    <Product>梦之音乐</Product>
+    <AssemblyTitle>梦之音乐</AssemblyTitle>
+    <ApplicationIcon>..\DreamMusic.Desktop\app_icon.ico</ApplicationIcon>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+    <PackageReference Include="NAudio" Version="2.2.1" />
+  </ItemGroup>
+
+  <!-- 注：曾试过摘掉 WebView2 的 WPF 绑定来给自包含发布减重，
+       实测无效——自包含发布是把整个 Microsoft.WindowsDesktop.App 运行时包整体复制，
+       跟引用无关，所以这里不保留那个 hack。要减重只能改分发方式（见清单文档）。 -->
+
+  <ItemGroup>
+    <ProjectReference Include="..\DreamMusic.Core\DreamMusic.Core.csproj" />
+  </ItemGroup>
+
+  <!-- 直接链接桌面端已实现的 NAudio 播放/频谱/均衡器源码，避免复制一份 -->
+  <ItemGroup>
+    <Compile Include="..\DreamMusic.Desktop\NAudioPlayer.cs" Link="Audio\NAudioPlayer.cs" />
+    <Compile Include="..\DreamMusic.Desktop\DownmixSampleProvider.cs" Link="Audio\DownmixSampleProvider.cs" />
+    <Compile Include="..\DreamMusic.Desktop\SpeedSampleProvider.cs" Link="Audio\SpeedSampleProvider.cs" />
+    <Compile Include="..\DreamMusic.Desktop\TimeStretchSampleProvider.cs" Link="Audio\TimeStretchSampleProvider.cs" />
+    <Compile Include="..\DreamMusic.Desktop\GraphicEqualizerSampleProvider.cs" Link="Audio\GraphicEqualizerSampleProvider.cs" />
+    <Compile Include="..\DreamMusic.Desktop\SpectrumTapSampleProvider.cs" Link="Audio\SpectrumTapSampleProvider.cs" />
+    <Compile Include="..\DreamMusic.Desktop\AudioSpectrumAnalyzer.cs" Link="Audio\AudioSpectrumAnalyzer.cs" />
+    <Compile Include="..\DreamMusic.Desktop\NAudioEnergyAnalyzer.cs" Link="Audio\NAudioEnergyAnalyzer.cs" />
+    <Compile Include="..\DreamMusic.Desktop\NAudioAudioDiagnosticsAnalyzer.cs" Link="Audio\NAudioAudioDiagnosticsAnalyzer.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="wwwroot\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+</Project>

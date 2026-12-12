@@ -1,0 +1,782 @@
+/* =============================================================
+   profiles.css —— 6 套外观 Profile（材质层）
+   与 themes.css（强调色/底色）正交：本文件只负责
+   背景来源、面板透明度、模糊开关、遮罩强度、层级阴影、上浮位移。
+   ============================================================= */
+
+/* ---------------- 背景层 ---------------- */
+.app-bg,
+.app-scrim {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+.app-bg {
+  z-index: 0;
+  background-color: var(--theme-bg, var(--bg));
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  transition: filter 260ms ease, transform 260ms ease, opacity 260ms ease;
+}
+
+.app-scrim {
+  z-index: 1;
+  background: #05060a;
+  opacity: var(--scrim-a, 0);
+  transition: opacity 200ms ease;
+}
+/* 浅色主题下遮罩改提亮，不然整屏会被压成脏灰 */
+body.light .app-scrim { background: #f6f7f9; }
+
+/* 默认 token（任何 profile 没声明的都退回这里） */
+body {
+  --panel-bg: var(--theme-panel, var(--surface-0));
+  --panel-blur: none;
+  --float-blur: none;
+  --player-bg: var(--theme-panel, var(--surface));
+  --scrim-a: 0;
+  --lift-hover: 0px;
+  --card-shadow: none;
+  --card-shadow-hover: none;
+  --blur-amount: 30px;
+  --app-bg-image: none;
+
+  /* 原始字色快照：全透明档拿它当默认字色。
+     不能写成 var(--ink)，那会和 clear 段里的 --ink 互相引用成循环，两个变量一起失效。 */
+  --ink-base: #f3f1ec;
+
+  /* 设置页外观小样的底色：深浅主题各一套，别让小样在浅色下变成黑砖 */
+  --sw-base: #101014;
+  --sw-base-2: #1b1b23;
+  --sw-panel: rgb(255 255 255 / 0.1);
+  --sw-panel-2: rgb(255 255 255 / 0.17);
+  --sw-panel-3: rgb(255 255 255 / 0.26);
+  --sw-line: rgb(255 255 255 / 0.12);
+}
+body.light {
+  --ink-base: #14140f;
+  --sw-base: #eef0f3;
+  --sw-base-2: #ffffff;
+  --sw-panel: rgb(0 0 0 / 0.07);
+  --sw-panel-2: rgb(0 0 0 / 0.12);
+  --sw-panel-3: rgb(0 0 0 / 0.18);
+  --sw-line: rgb(0 0 0 / 0.12);
+}
+
+/* =============================================================
+   1 · 悬浮卡片（管线 B / solid / 无模糊 / 强层级）
+   ============================================================= */
+body[data-profile="card"] {
+  --panel-bg: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 96%, transparent);
+  --panel-blur: none;
+  --float-blur: none;
+  --player-bg: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 97%, transparent);
+  --scrim-a: 0;
+  --lift-hover: -2px;
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, .30), 0 12px 30px -20px rgba(0, 0, 0, .75);
+  --card-shadow-hover: 0 2px 6px rgba(0, 0, 0, .34), 0 22px 44px -22px rgba(0, 0, 0, .85);
+}
+body[data-profile="card"] .rail { background: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 96%, transparent); }
+body[data-profile="card"] .titlebar { background: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 92%, transparent); }
+
+/* 纯色打底的三种模式，共用一层极淡的强调色光晕：
+   不然"半透明"和"磨砂"透出来的还是同一个纯色，看不出区别。 */
+body[data-profile="card"] .app-bg,
+body[data-profile="translucent"] .app-bg,
+body[data-profile="acrylic"] .app-bg {
+  background-image:
+    radial-gradient(72% 58% at 82% 2%, color-mix(in srgb, var(--theme-accent, var(--accent)) 20%, transparent), transparent 68%),
+    radial-gradient(58% 52% at 12% 100%, color-mix(in srgb, var(--theme-accent, var(--accent)) 12%, transparent), transparent 72%);
+}
+
+/* =============================================================
+   2 · 云母 Mica（管线 A / system / 全扁平 / 禁上浮 / 禁自定义背景图）
+   ============================================================= */
+body[data-profile="mica"] {
+  --panel-bg: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 50%, transparent);
+  --panel-blur: none;
+  --float-blur: none;
+  --player-bg: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 56%, transparent);
+  --scrim-a: 0;
+  --lift-hover: 0px;
+  --card-shadow: none;
+  --card-shadow-hover: none;
+}
+/* 系统壁纸采样的模拟：拿主题底色做几团柔和色斑，不是随机噪声 */
+body[data-profile="mica"] .app-bg {
+  background-image:
+    radial-gradient(90% 72% at 10% -12%, color-mix(in srgb, var(--theme-accent, var(--accent)) 42%, transparent), transparent 64%),
+    radial-gradient(76% 66% at 94% 4%, color-mix(in srgb, var(--theme-accent, var(--accent)) 22%, transparent), transparent 68%),
+    radial-gradient(120% 90% at 46% 112%, color-mix(in srgb, #000 42%, transparent), transparent 72%);
+}
+body[data-profile="mica"] .rail { background: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 34%, transparent); }
+body[data-profile="mica"] .player { background: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 44%, transparent); }
+body[data-profile="mica"] .titlebar { background: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 30%, transparent); }
+
+/* =============================================================
+   3 · 半透明（管线 B / rgba / 完全禁用 backdrop-filter / 中等层级）
+   ============================================================= */
+body[data-profile="translucent"] {
+  --panel-bg: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 38%, transparent);
+  --panel-blur: none;
+  --float-blur: none;
+  --player-bg: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 54%, transparent);
+  --scrim-a: 0;
+  --lift-hover: -2px;
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, .22), 0 10px 22px -18px rgba(0, 0, 0, .6);
+  --card-shadow-hover: 0 2px 5px rgba(0, 0, 0, .26), 0 16px 32px -20px rgba(0, 0, 0, .7);
+}
+body[data-profile="translucent"] .rail { background: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 30%, transparent); }
+body[data-profile="translucent"] .titlebar { background: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 26%, transparent); }
+/* 该模式明确禁用一切毛玻璃：性能优先 */
+body[data-profile="translucent"] .player,
+body[data-profile="translucent"] .qpanel,
+body[data-profile="translucent"] .dpanel,
+body[data-profile="translucent"] .search {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* =============================================================
+   4 · 磨砂 Acrylic（管线 B / 普通面板半透明 / 仅浮层 blur(20px)）
+   ============================================================= */
+body[data-profile="acrylic"] {
+  --panel-bg: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 74%, transparent);
+  --panel-blur: none;
+  --float-blur: blur(20px) saturate(140%);
+  --player-bg: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 62%, transparent);
+  --scrim-a: 0;
+  --lift-hover: -1px;
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, .26), 0 10px 26px -20px rgba(0, 0, 0, .7);
+  --card-shadow-hover: 0 2px 6px rgba(0, 0, 0, .3), 0 18px 38px -22px rgba(0, 0, 0, .78);
+}
+body[data-profile="acrylic"] .rail { background: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 66%, transparent); }
+/* 只有浮层吃模糊：播放条、抽屉、详情面板、搜索框、弹出菜单 */
+body[data-profile="acrylic"] .player,
+body[data-profile="acrylic"] .qpanel,
+body[data-profile="acrylic"] .dpanel,
+body[data-profile="acrylic"] .search,
+body[data-profile="acrylic"] .theme-grid {
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+}
+
+/* =============================================================
+   5 · 全透明（管线 A / transparent）
+   —— 页面不铺任何底色，桌面 100% 透出来。
+      可读性不靠底板，靠「描边 ＋ 投影 ＋ 文字影」勾出形状。
+      字色、边色、影色全部由 --clear-ink / 主题色推导，可从设置里改。
+   ============================================================= */
+body[data-profile="clear"] {
+  --panel-bg: transparent;
+  --panel-blur: none;
+  --float-blur: none;
+  --player-bg: transparent;
+  --scrim-a: 0;
+  --lift-hover: 0px;
+
+  /* 字色：默认跟主题；设置里改成白/黑/主题色时，由 JS 往 body 写 --clear-ink */
+  --ink: var(--clear-ink, var(--ink-base, #f3f1ec));
+  --ink-2: color-mix(in srgb, var(--clear-ink, var(--ink-base, #f3f1ec)) 84%, transparent);
+  --ink-3: color-mix(in srgb, var(--clear-ink, var(--ink-base, #f3f1ec)) 64%, transparent);
+  --clear-shadow-tint: rgb(0 0 0 / .62);
+
+  /* 勾形用的边与影 */
+  --clear-edge: color-mix(in srgb, var(--clear-ink, var(--ink-base, #f3f1ec)) 46%, transparent);
+  --clear-edge-soft: color-mix(in srgb, var(--clear-ink, var(--ink-base, #f3f1ec)) 26%, transparent);
+  --clear-fill: color-mix(in srgb, var(--clear-ink, var(--ink-base, #f3f1ec)) 9%, transparent);
+  --clear-drop: 0 18px 42px -16px rgb(0 0 0 / .52), 0 6px 16px -8px rgb(0 0 0 / .34);
+
+  --card-shadow: 0 0 0 1px var(--clear-edge-soft), var(--clear-drop);
+  --card-shadow-hover: 0 0 0 1px var(--clear-edge), 0 18px 46px -16px color-mix(in srgb, var(--clear-ink, var(--ink-base, #f3f1ec)) 52%, transparent);
+
+  /* 文字投影是继承属性：挂在 body 上，整页文字在任意壁纸上都能立住 */
+  text-shadow: 0 1px 2px var(--clear-shadow-tint), 0 0 9px var(--clear-shadow-tint);
+}
+
+/* 设置页这类"要动手点"的界面，卡片给一层极薄的字色填充 + 描边，别指望壁纸配合 */
+body[data-profile="clear"] .profile-card {
+  background: color-mix(in srgb, var(--clear-ink, #fff) 8%, transparent);
+  border-color: var(--clear-edge-soft);
+}
+body[data-profile="clear"] .profile-card:hover {
+  background: color-mix(in srgb, var(--clear-ink, #fff) 14%, transparent);
+}
+body[data-profile="clear"] .profile-card__pipe,
+body[data-profile="clear"] .snote {
+  color: color-mix(in srgb, var(--clear-ink, #fff) 78%, transparent);
+}
+body[data-profile="clear"] .app-bg {
+  background-color: transparent;
+  background-image: var(--clear-wall, none);
+  background-size: cover;
+  background-position: center;
+  filter: none;
+  transform: none;
+}
+body[data-profile="clear"] .app-scrim { background: #05060a; opacity: var(--scrim-a); }
+
+/* 页面本身必须完全空心，否则 WebView2 会拿这层实色盖住窗口 */
+html:has(body[data-profile="clear"]),
+body[data-profile="clear"],
+body[data-profile="clear"] .app-container,
+body[data-profile="clear"] .stage,
+body[data-profile="clear"] .titlebar,
+body[data-profile="clear"] .page { background: transparent !important; }
+
+/* ---- 容器：全靠 1px 描边 + 投影立起来 ---- */
+body[data-profile="clear"] .rail {
+  background: transparent;
+  border-color: var(--clear-edge);
+  box-shadow: inset 0 0 0 1px var(--clear-edge-soft), var(--clear-drop);
+}
+body[data-profile="clear"] .player {
+  background: transparent;
+  border-color: var(--clear-edge);
+  box-shadow: inset 0 0 0 1px var(--clear-edge-soft), var(--clear-drop);
+}
+body[data-profile="clear"] .search {
+  background: transparent;
+  border-color: var(--clear-edge-soft);
+  box-shadow: inset 0 0 0 1px var(--clear-edge-soft), 0 10px 30px -20px color-mix(in srgb, var(--clear-ink, #fff) 40%, transparent);
+}
+body[data-profile="clear"] .search:focus-within {
+  border-color: color-mix(in srgb, var(--theme-accent, var(--accent)) 62%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--theme-accent, var(--accent)) 40%, transparent),
+              0 0 0 4px color-mix(in srgb, var(--theme-accent, var(--accent)) 16%, transparent);
+}
+
+/* ---- 按钮：透明底下也能看见，靠描边 + 极薄填充 ---- */
+body[data-profile="clear"] .tile {
+  background: var(--clear-fill);
+  border: 1px solid var(--clear-edge-soft);
+  color: var(--ink);
+  box-shadow: 0 6px 18px -12px var(--clear-shadow-tint);
+}
+body[data-profile="clear"] .tile:hover {
+  background: color-mix(in srgb, var(--clear-ink, #fff) 16%, transparent);
+  border-color: var(--clear-edge);
+  color: var(--ink);
+}
+body[data-profile="clear"] .tile.is-active {
+  background: color-mix(in srgb, var(--theme-accent, var(--accent)) 30%, transparent);
+  border-color: color-mix(in srgb, var(--theme-accent, var(--accent)) 86%, transparent);
+  color: #fff;
+  box-shadow: 0 0 20px -4px color-mix(in srgb, var(--theme-accent, var(--accent)) 88%, transparent);
+}
+body[data-profile="clear"] .iconbtn,
+body[data-profile="clear"] .player__controls button {
+  border: 1px solid transparent;
+  border-radius: 50%;
+}
+body[data-profile="clear"] .iconbtn:hover,
+body[data-profile="clear"] .player__controls button:hover {
+  background: var(--clear-fill);
+  border-color: var(--clear-edge-soft);
+}
+/* 图标是 SVG，吃不到 text-shadow，只能单独给投影 */
+body[data-profile="clear"] .tile svg,
+body[data-profile="clear"] .player__controls button svg,
+body[data-profile="clear"] .iconbtn svg,
+body[data-profile="clear"] .topbar svg {
+  filter: drop-shadow(0 1px 2px var(--clear-shadow-tint));
+}
+
+/* ---- 卡片 / 列表：全透明，只留描边与投影 ---- */
+body[data-profile="clear"] .qrow,
+body[data-profile="clear"] .lrow,
+body[data-profile="clear"] .acard,
+body[data-profile="clear"] .pcard,
+body[data-profile="clear"] .rcard,
+body[data-profile="clear"] .queue,
+body[data-profile="clear"] .card {
+  background: transparent;
+}
+body[data-profile="clear"] .qrow:hover,
+body[data-profile="clear"] .lrow:hover,
+body[data-profile="clear"] .acard:hover,
+body[data-profile="clear"] .pcard:hover,
+body[data-profile="clear"] .rcard:hover {
+  background: var(--clear-fill);
+  box-shadow: inset 0 0 0 1px var(--clear-edge-soft);
+}
+body[data-profile="clear"] .acard,
+body[data-profile="clear"] .pcard,
+body[data-profile="clear"] .rcard {
+  box-shadow: inset 0 0 0 1px var(--clear-edge-soft), var(--clear-drop);
+}
+
+/* ---- 浮层：全透明，只靠描边和影跟背后的内容分开 ----
+   注意：这里不要用 backdrop-filter。clear 档窗口是 DWM 分层透明窗口，
+   WebView2 在这种窗口上做 backdrop-filter 会出彩色条纹（花屏），实测必现。 */
+body[data-profile="clear"] .qpanel,
+body[data-profile="clear"] .dpanel,
+body[data-profile="clear"] .theme-grid {
+  background: transparent;
+  border-color: var(--clear-edge-soft);
+  box-shadow: inset 0 0 0 1px var(--clear-edge-soft), 0 28px 60px -24px color-mix(in srgb, var(--clear-ink, #fff) 50%, transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* ---- 时间轴：轨道跟字色，进度跟主题色 ---- */
+body[data-profile="clear"] .player__seek-track,
+body[data-profile="clear"] .volume__bar,
+body[data-profile="clear"] .np__seek {
+  background: color-mix(in srgb, var(--clear-ink, #fff) 22%, transparent);
+}
+body[data-profile="clear"] .player__seek-played,
+body[data-profile="clear"] .volume__bar > i,
+body[data-profile="clear"] .np__seek > i {
+  background: var(--theme-accent, var(--accent));
+}
+
+/* ---- 文字在任意壁纸上都要能读 ---- */
+body[data-profile="clear"] .hero-title,
+body[data-profile="clear"] .hero-sub,
+body[data-profile="clear"] .greeting,
+body[data-profile="clear"] .qrow__title,
+body[data-profile="clear"] .lrow__title,
+body[data-profile="clear"] .player__title,
+body[data-profile="clear"] .hlyric {
+  text-shadow: 0 1px 3px var(--clear-shadow-tint), 0 0 18px var(--clear-shadow-tint);
+}
+
+/* =============================================================
+   6 · 自定义背景图（管线 B / image / 面板纯色半透明 / 仅浮层磨砂）
+   ============================================================= */
+body[data-profile="custom"] {
+  --panel-bg: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 64%, transparent);
+  --panel-blur: none;
+  --float-blur: blur(24px) saturate(130%);
+  --player-bg: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 58%, transparent);
+  --scrim-a: .28;
+  --lift-hover: -1px;
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, .28), 0 12px 28px -20px rgba(0, 0, 0, .72);
+  --card-shadow-hover: 0 2px 6px rgba(0, 0, 0, .32), 0 20px 40px -22px rgba(0, 0, 0, .8);
+}
+body[data-profile="custom"] .app-bg {
+  /* 有图用图；没图就用当前主题的色相铺一层自家渐变，深浅主题都不会撞色 */
+  background-image: var(--app-bg-image,
+    linear-gradient(140deg,
+      color-mix(in oklab, var(--theme-accent) 42%, #12141a) 0%,
+      color-mix(in oklab, var(--theme-accent) 14%, #0c0e12) 62%,
+      #0a0b0f 100%));
+  filter: blur(var(--blur-amount));
+  transform: scale(1.08);   /* 模糊后放大一点，避免四周出现半透明暗边 */
+}
+body.light[data-profile="custom"] .app-bg {
+  background-image: var(--app-bg-image,
+    linear-gradient(140deg,
+      color-mix(in oklab, var(--theme-accent) 22%, #ffffff) 0%,
+      color-mix(in oklab, var(--theme-accent) 8%, #f4f5f7) 62%,
+      #eff1f3 100%));
+}
+body[data-profile="custom"] .rail { background: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 54%, transparent); }
+body[data-profile="custom"] .player,
+body[data-profile="custom"] .qpanel,
+body[data-profile="custom"] .dpanel,
+body[data-profile="custom"] .search {
+  backdrop-filter: blur(24px) saturate(130%);
+  -webkit-backdrop-filter: blur(24px) saturate(130%);
+}
+
+/* =============================================================
+   悬浮交互：1–2px 微上浮 + 阴影微加深（只给可交互卡片）
+   ============================================================= */
+.acard,
+.card,
+.album-card,
+.theme-card,
+.profile-card {
+  position: relative;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .acard,
+  .card,
+  .album-card,
+  .theme-card,
+  .profile-card {
+    transition: transform 160ms ease-out, box-shadow 160ms ease-out,
+      background-color 160ms ease-out, border-color 160ms ease-out;
+    box-shadow: var(--card-shadow, none);
+  }
+
+  .acard:hover,
+  .card:hover,
+  .album-card:hover,
+  .theme-card:hover,
+  .profile-card:hover {
+    transform: translateY(var(--lift-hover, 0px));
+    box-shadow: var(--card-shadow-hover, none);
+    z-index: 2;
+  }
+
+  .acard:active,
+  .card:active,
+  .album-card:active {
+    transform: translateY(0) scale(.99);
+    transition-duration: 80ms;
+  }
+}
+
+/* 磨砂元素不能和 transform 同住一个元素：这些卡片的内层负责模糊，外层负责位移 */
+.acard__ava,
+.profile-card__swatch {
+  will-change: auto;
+}
+
+/* 网格没留边距会把上浮的阴影切掉 */
+.acards,
+.grid,
+.theme-grid,
+.profile-grid {
+  padding-top: 4px;
+}
+
+/* 列表行只变底色，禁止上浮 */
+.lrow,
+.qrow,
+.tile,
+.rail__nav button,
+.srow {
+  transform: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .acard,
+  .hero-cover__tiles > *,
+  .card,
+  .album-card,
+  .theme-card,
+  .profile-card,
+  .app-bg {
+    transition: none !important;
+    transform: none !important;
+  }
+}
+
+/* =============================================================
+   设置页 · 外观切换器
+   ============================================================= */
+.profile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 10px;
+  margin: 4px 0 6px;
+}
+
+.profile-card {
+  text-align: left;
+  border-radius: 8px;
+  padding: 12px 13px 13px;
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  border: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: background-color 160ms ease-out, border-color 160ms ease-out;
+}
+.profile-card:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+.profile-card.is-on {
+  border-color: color-mix(in srgb, var(--accent) 62%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.profile-card__top { display: flex; align-items: center; gap: 8px; }
+.profile-card__name { font-size: 13px; font-weight: 600; letter-spacing: -0.01em; }
+.profile-card__pipe {
+  margin-left: auto;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+  text-transform: uppercase;
+}
+
+/* 每张卡片一个小样，直接看出这套外观长什么样 */
+.profile-card__swatch {
+  height: 44px;
+  border-radius: 6px;
+  border: 1px solid var(--hairline);
+  position: relative;
+  overflow: hidden;
+  background: var(--sw-bg, var(--surface));
+}
+.profile-card__swatch::after {
+  content: '';
+  position: absolute;
+  left: 8px; right: 8px; bottom: 7px;
+  height: 14px;
+  border-radius: 4px;
+  background: var(--sw-panel);
+  border: 1px solid var(--sw-line);
+  backdrop-filter: var(--sw-blur, none);
+}
+
+.profile-card[data-p="card"] .profile-card__swatch { --sw-bg: linear-gradient(160deg, var(--sw-base-2), var(--sw-base)); }
+.profile-card[data-p="mica"] .profile-card__swatch {
+  --sw-bg: linear-gradient(160deg, color-mix(in srgb, var(--accent) 32%, var(--sw-base-2)), var(--sw-base) 70%);
+  --sw-panel: var(--sw-panel-2);
+}
+.profile-card[data-p="translucent"] .profile-card__swatch {
+  --sw-bg: linear-gradient(160deg, color-mix(in srgb, var(--accent) 22%, transparent), transparent 75%), var(--sw-base);
+  --sw-panel: var(--sw-panel-2);
+}
+.profile-card[data-p="acrylic"] .profile-card__swatch {
+  --sw-bg: linear-gradient(140deg, color-mix(in srgb, var(--accent) 40%, var(--sw-base-2)), var(--sw-base) 72%);
+  --sw-panel: var(--sw-panel-3);
+  --sw-blur: blur(6px);
+}
+.profile-card[data-p="clear"] .profile-card__swatch {
+  /* 小样就用"桌面透出来"的样子：底下是壁纸感渐变，上面只有一圈描边的面板 */
+  background-color: #33404e;
+  background-image: linear-gradient(200deg, #8aa0b6, #46586b 46%, #232c36 100%);
+  --sw-panel: transparent;
+}
+.profile-card[data-p="clear"] .profile-card__swatch::after {
+  border-color: rgb(255 255 255 / .5);
+  box-shadow: 0 8px 18px -10px rgb(0 0 0 / .75), inset 0 0 0 1px rgb(255 255 255 / .12);
+}
+.profile-card[data-p="custom"] .profile-card__swatch {
+  --sw-bg: linear-gradient(140deg, #4a3b74, #1d2a4a 55%, #0e1420);
+  --sw-panel: var(--sw-panel-2);
+  --sw-blur: blur(4px);
+}
+
+/* 外观参数区（背景图 / 遮罩 / 模糊） */
+.appearance-opts {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.appearance-opts[hidden] { display: none; }
+
+.bg-thumb {
+  width: 100%;
+  height: 96px;
+  border-radius: 8px;
+  border: 1px dashed color-mix(in srgb, var(--ink) 22%, transparent);
+  background-size: cover;
+  background-position: center;
+  display: grid;
+  place-items: center;
+  color: var(--ink-3);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 160ms ease, color 160ms ease;
+}
+.bg-thumb:hover { border-color: var(--accent); color: var(--ink-2); }
+
+.snote--warn {
+  color: color-mix(in srgb, var(--ink-3) 88%, #d9a441);
+  font-size: 12px;
+  margin: 2px 0 0;
+}
+
+/* 字色 / 壁纸的小胶囊按钮 */
+.inkpick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.ink-chip {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.3;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.ink-chip:hover { color: var(--ink); border-color: color-mix(in srgb, var(--ink) 24%, transparent); }
+.ink-chip.is-on {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--accent) 68%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+/* ---- 智能列表编辑器的分组与输入框：透明档下同样只留描边与影 ---- */
+body[data-profile="clear"] .sgroup {
+  background: transparent;
+  border-color: var(--clear-edge-soft);
+  box-shadow: inset 0 0 0 1px var(--clear-edge-soft), var(--clear-drop);
+}
+body[data-profile="clear"] .sinput,
+body[data-profile="clear"] .srule select,
+body[data-profile="clear"] .srule input {
+  background: transparent;
+  border-color: var(--clear-edge-soft);
+  color: var(--ink);
+}
+body[data-profile="clear"] .sinput::placeholder,
+body[data-profile="clear"] .srule input::placeholder { color: var(--ink-3); }
+body[data-profile="clear"] .sinput:focus,
+body[data-profile="clear"] .srule select:focus,
+body[data-profile="clear"] .srule input:focus {
+  border-color: color-mix(in srgb, var(--theme-accent, var(--accent)) 62%, transparent);
+}
+
+/* 透明档下的实心按钮会糊成白块，改成描边 + 字色 */
+body[data-profile="clear"] .btn {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--clear-edge-soft);
+  color: var(--ink);
+}
+body[data-profile="clear"] .btn:hover { background: var(--clear-fill); }
+body[data-profile="clear"] .btn--ghost { box-shadow: none; }
+body[data-profile="clear"] .btn--primary {
+  background: var(--theme-accent, var(--accent));
+  color: var(--accent-ink);
+  box-shadow: 0 10px 26px -14px color-mix(in srgb, var(--theme-accent, var(--accent)) 78%, transparent);
+}
+body[data-profile="clear"] .btn--primary:hover { background: var(--theme-accent, var(--accent)); }
+body[data-profile="clear"] .seg {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--clear-edge-soft);
+}
+body[data-profile="clear"] .seg__btn.is-on { background: var(--clear-fill); }
+
+/* 透明档下的侧边栏按钮编辑行：同样只留描边，别糊成一块实色 */
+body[data-profile="clear"] .railedit__row {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--clear-edge-soft);
+}
+body[data-profile="clear"] .railedit__row:hover {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--theme-accent, var(--accent)) 48%, transparent);
+}
+body[data-profile="clear"] .railedit__row.is-over-t {
+  box-shadow: inset 0 2px 0 0 var(--theme-accent, var(--accent));
+}
+body[data-profile="clear"] .railedit__row.is-over-b {
+  box-shadow: inset 0 -2px 0 0 var(--theme-accent, var(--accent));
+}
+body[data-profile="clear"] .railedit__row--div {
+  background: transparent;
+  box-shadow: none;
+  border: 1px dashed color-mix(in srgb, var(--ink) 30%, transparent);
+}
+body[data-profile="clear"] .railedit__eye:hover { background: var(--clear-fill); }
+
+/* ---- 为你推荐（内嵌区块）：透明档只留描边和影 ---- */
+body[data-profile="clear"] .recs__again {
+  background: transparent;
+  color: var(--clear-ink, #fff);
+  box-shadow: inset 0 0 0 1px var(--clear-edge-soft);
+}
+body[data-profile="clear"] .recs__again:hover {
+  background: var(--clear-fill);
+  box-shadow: inset 0 0 0 1px var(--clear-edge-soft);
+}
+body[data-profile="clear"] .recs__cover {
+  box-shadow: var(--clear-drop), inset 0 0 0 1px var(--clear-edge-soft);
+}
+body[data-profile="clear"] .reccell__art {
+  box-shadow: inset 0 0 0 1px var(--clear-edge-soft);
+}
+body[data-profile="clear"] .recs__play {
+  box-shadow: 0 10px 24px -12px rgb(0 0 0 / 0.7), inset 0 0 0 1px var(--clear-edge-soft);
+}
+/* ---- 详情面板的第三方封面：透明档也要有描边，不然白图糊在透明背景上 ---- */
+body[data-profile="clear"] .dp__mbcover { border-color: var(--clear-edge-soft); }
+
+/* ---- 播放增强面板：控件密（滑块、开关、下拉），纯透明会看不清 ----
+   clear 档给一层很薄的墨底，仍不盖死壁纸，靠描边和投影拉层次；也不做 backdrop-filter。 */
+body[data-profile="clear"] .fx-pop {
+  background: color-mix(in srgb, var(--clear-ink, #fff) 10%, transparent);
+  border-color: var(--clear-edge-soft);
+  box-shadow:
+    inset 0 0 0 1px var(--clear-edge-soft),
+    0 30px 64px -26px color-mix(in srgb, var(--clear-shadow-tint, #000) 92%, transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body[data-profile="clear"] .fx-card,
+body[data-profile="clear"] .fx-abtn,
+body[data-profile="clear"] .fx-chip,
+body[data-profile="clear"] .fx-select {
+  background: color-mix(in srgb, var(--clear-ink, #fff) 8%, transparent);
+  border-color: var(--clear-edge-soft);
+}
+
+/* =============================================================
+   7 · 播放页（舞台）跟随外观档
+   —— .np 原来写死 #08080b，主页已经透出桌面了，一进播放页却是一块黑板。
+      这里让播放页按同一套 Profile 变量走，和其它页面保持一致。
+   ============================================================= */
+
+/* 全透明：整页空心，桌面直接透出来；只保留环境光晕的一点点气息。
+   完全不给底的话，歌词压在亮壁纸上会看不清，所以铺一层很薄的暗纱
+   （14%→34% 的径向渐变），桌面照样透得出来，字能立住。 */
+body[data-profile="clear"] .np,
+body[data-profile="clear"] .np__main,
+body[data-profile="clear"] .np__side,
+body.light[data-profile="clear"] .np {
+  background: transparent !important;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body[data-profile="clear"] .np {
+  background:
+    radial-gradient(130% 96% at 50% 46%, rgb(0 0 0 / .18), rgb(0 0 0 / .07) 58%, rgb(0 0 0 / .02) 100%) !important;
+}
+body[data-profile="clear"] .np__ambient { opacity: .34; }
+body[data-profile="clear"] .np__art-img {
+  box-shadow: 0 30px 70px -30px rgb(0 0 0 / .72), 0 0 0 1px rgb(255 255 255 / .1);
+}
+/* 播放页右侧面板：跟主页浮层同一套描边观感 */
+body[data-profile="clear"] #npDrawer {
+  background: color-mix(in srgb, var(--clear-ink, #fff) 8%, transparent) !important;
+  border: 1px solid var(--clear-edge-soft);
+  box-shadow: inset 0 0 0 1px var(--clear-edge-soft), var(--clear-drop);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body[data-profile="clear"] #npDrawer .np__dtabs,
+body[data-profile="clear"] #npDrawer .np__drail { background: transparent; }
+body[data-profile="clear"] #npDQueue li.is-on,
+body[data-profile="clear"] #npDList li.is-on {
+  background: color-mix(in srgb, var(--theme-accent, var(--accent)) 22%, transparent);
+}
+body[data-profile="clear"] .np__title,
+body[data-profile="clear"] .np__artist,
+body[data-profile="clear"] .np__eyebrow,
+body[data-profile="clear"] .npl {
+  text-shadow: 0 1px 3px rgb(0 0 0 / .7), 0 0 16px rgb(0 0 0 / .55);
+}
+body[data-profile="clear"] .npl:not(.is-cur) { color: rgb(255 255 255 / .78); }
+
+/* 其余带底色的档位：播放页吃同一套面板底色 + 同一档模糊 */
+body[data-profile="mica"] .np,
+body[data-profile="translucent"] .np,
+body[data-profile="acrylic"] .np,
+body[data-profile="custom"] .np {
+  background: color-mix(in oklab, var(--theme-surface) 82%, transparent);
+}
+body[data-profile="acrylic"] .np,
+body[data-profile="custom"] .np {
+  backdrop-filter: blur(var(--glass-px, 12px)) saturate(128%);
+  -webkit-backdrop-filter: blur(var(--glass-px, 12px)) saturate(128%);
+}
+
+/* =============================================================
+   9 · 全透明档：给窗口描一圈 1px 的细线
+   —— 页面完全空心时看不出窗口边界，这条线和主页标题栏的 hairline 同一路数；
+      颜色跟字色走：白字用白线，黑字用黑线，主题色字用主题色。
+      放在 body 上，固定铺满整窗，所有页面（首页 / 播放页 / 设置页）都吃得到。
+   ============================================================= */
+body[data-profile="clear"]::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  pointer-events: none;
+  border: 1px solid color-mix(in srgb, var(--clear-ink, var(--ink, #fff)) 72%, transparent);
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.16);
+}

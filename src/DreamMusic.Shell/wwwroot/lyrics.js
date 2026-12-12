@@ -1,0 +1,630 @@
+/* ==================================================================
+   梦之音乐 · 歌词页（lyrics.js）  零依赖，自包含
+   ------------------------------------------------------------------
+   ✔ 自动在播放条插一个「词」按钮；点了打开全屏歌词层
+   ✔ .lrc 解析：[mm:ss.xx] / [mm:ss.xxx] / 一行多时间戳 / [offset:]
+   ✔ 双语：同一时间戳的第二行自动当译文，降一号显示
+   ✔ 当前行放大抬亮 + 左侧强调条，上下行按已播/未播分两档
+   ✔ 点任意一行跳到那句；Esc 或点关闭退出
+   ✔ 拿不到歌词就安静显示空态，不抛错、不弹窗
+
+   宿主协议（C# → JS）：
+     { type:'lyric', text:'<lrc 原文>', path:'xxx.lrc' }
+   JS → C#：
+     { cmd:'lyric', path:'<音轨绝对路径>' }   // 请求读取同名 .lrc
+     { cmd:'seek', value: <秒> }              // 点歌词跳转
+   ================================================================== */
+(function () {
+  'use strict';
+
+  var LYRICS = [];        // [{ t, text, tr }]
+  var curIdx = -1;
+  var isOpen = false;
+  var els = null;
+  var timer = null;
+  var lastKey = '';
+  var lastTy = '';
+
+  /* ------------------------------------------------------------------
+     LRC 解析
+     ------------------------------------------------------------------ */
+  /* 增强 LRC 的行内逐字时间戳：<00:12.34>字<00:12.56>字
+     有它就用真时间戳刷高亮，没有就还按整行时长估算 */
+  var WORD_TAG_RE = /<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>/g;
+  var WORD_TAG_ONCE = /<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/;
+
+  function tagMs(min, sec, frac) {
+    var ms = 0;
+    if (frac) {
+      if (frac.length === 1) ms = parseInt(frac, 10) * 100;
+      else if (frac.length === 2) ms = parseInt(frac, 10) * 10;
+      else ms = parseInt(frac, 10);
+    }
+    return parseInt(min, 10) * 60000 + parseInt(sec, 10) * 1000 + ms;
+  }
+
+  function splitWords(body, lineT) {
+    if (!body || !WORD_TAG_ONCE.test(body)) return null;
+    WORD_TAG_RE.lastIndex = 0;
+    var parts = [];
+    var m, prevEnd = 0, lastT = -1, prefix = '';
+    var first = WORD_TAG_RE.exec(body);
+    if (first && first.index > 0) {
+      /* 第一个时间戳前面的字（QRC 常把第一个字落在括号外），补成第一段 */
+      prefix = body.slice(0, first.index);
+      prevEnd = first.index;
+      lastT = tagMs(first[1], first[2], first[3]);
+      WORD_TAG_RE.lastIndex = first.index;
+    } else {
+      WORD_TAG_RE.lastIndex = 0;
+    }
+    if (prefix) parts.push({ t: lineT || lastT, s: prefix });
+    while ((m = WORD_TAG_RE.exec(body)) !== null) {
+      if (lastT >= 0) {
+        var seg = body.slice(prevEnd, m.index);
+        if (seg) parts.push({ t: lastT, s: seg });
+      }
+      lastT = tagMs(m[1], m[2], m[3]);
+      prevEnd = m.index + m[0].length;
+    }
+    if (lastT >= 0) {
+      var tail = body.slice(prevEnd);
+      if (tail) parts.push({ t: lastT, s: tail });
+    }
+    if (!parts.length) return null;
+    var plain = '';
+    for (var i = 0; i < parts.length; i++) plain += parts[i].s;
+    return { w: parts, text: plain };
+  }
+
+  /* 一行唱到 ms 时该刷到百分之几：有逐字戳就按字数加权，没有就按整行线性 */
+  function lineProgress(line, nextT, ms) {
+    if (!line) return { p: 0, span: 5000 };
+    var w = line.w;
+    if (w && w.length > 1) {
+      var total = 0, i;
+      for (i = 0; i < w.length; i++) total += w[i].s.length;
+      if (total > 0) {
+        var t0 = w[0].t;
+        var tEnd = w[w.length - 1].t;
+        var span = Math.max(600, (nextT || tEnd + 900) - t0);
+        var p = 1, acc = 0;
+        if (ms <= t0) p = 0;
+        else {
+          for (i = 0; i < w.length; i++) {
+            var cur = w[i], nx = w[i + 1];
+            if (ms < cur.t) { p = acc / total; break; }
+            if (!nx) { p = (acc + cur.s.length) / total; break; }
+            if (ms < nx.t) {
+              var frac = Math.max(0, Math.min(1, (ms - cur.t) / Math.max(1, nx.t - cur.t)));
+              p = (acc + cur.s.length * frac) / total;
+              break;
+            }
+            acc += cur.s.length;
+          }
+        }
+        return { p: Math.max(0, Math.min(1, p)), span: span, exact: true };
+      }
+    }
+    var s0 = line.t;
+    var s1 = nextT || s0 + 5000;
+    var sp = Math.max(600, s1 - s0);
+    var pp = (ms - s0) / sp;
+    if (!isFinite(pp)) pp = 0;
+    return { p: Math.max(0, Math.min(1, pp)), span: sp, exact: false };
+  }
+
+  window.DMLyricProgress = lineProgress;
+
+  function parseLRC(text) {
+    if (!text) return [];
+    var out = [];
+    var offset = 0;
+    var timeRe = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+
+    String(text).split(/\r?\n/).forEach(function (raw) {
+      var line = raw.trim();
+      if (!line) return;
+
+      var meta = /^\[(ti|ar|al|by|offset|re|ve):(.*)\]$/i.exec(line);
+      if (meta) {
+        if (meta[1].toLowerCase() === 'offset') {
+          var o = parseInt(meta[2], 10);
+          if (!isNaN(o)) offset = o;
+        }
+        return;
+      }
+
+      var times = [];
+      var m;
+      timeRe.lastIndex = 0;
+      while ((m = timeRe.exec(line)) !== null) {
+        var min = parseInt(m[1], 10);
+        var sec = parseInt(m[2], 10);
+        var frac = m[3] || '0';
+        var ms = Math.round(parseFloat('0.' + frac) * 1000);
+        if (frac.length === 1) ms = parseInt(frac, 10) * 100;
+        if (frac.length === 3) ms = parseInt(frac, 10);
+        times.push(min * 60000 + sec * 1000 + ms);
+      }
+      if (!times.length) return;
+
+      var body = line.replace(timeRe, '').trim();
+      if (!body) return;
+
+      var wd = splitWords(body, times[0]);
+      if (wd) body = wd.text;
+      if (!body) return;
+
+      times.forEach(function (t) {
+        out.push({ t: t - offset, text: body, tr: null, w: wd ? wd.w : null });
+      });
+    });
+
+    out.sort(function (a, b) { return a.t - b.t; });
+
+    // 同一时间戳的第二行当译文（相差 40ms 内算同一句）
+    var merged = [];
+    out.forEach(function (x) {
+      var last = merged[merged.length - 1];
+      if (last && Math.abs(last.t - x.t) < 40) {
+        if (!last.tr && last.text !== x.text) last.tr = x.text;
+      } else {
+        merged.push({ t: x.t, text: x.text, tr: null, w: x.w || null });
+      }
+    });
+
+    // 去掉开头过快、间隔过密的无意义行（比如纯 [00:00.00] 的空行）
+    return merged.filter(function (x) { return x.text; });
+  }
+
+  /* 内嵌歌词常把制作名单和「歌名 - 歌手」塞在最前面，这些行也带 [00:00.00]，
+     会顶掉首屏和当前行高亮。只从头部连续剥，最多 8 行，遇到第一句真歌词就停 */
+  var CREDIT_RE = /录音|录音室|录音棚|制作人|制作|发行|出版|版权|著作权|授权|许可|未经许可|翻唱|翻录|母带|混音|编曲|作词|作曲|监制|出品|统筹|策划|企划|宣发|宣推|和声|合声|配唱|人声|编辑|吉他|贝斯|键盘|弦乐|鼓|摄影|封面|设计|助理|后期|\bOP\b|\bSP\b|℗|©|^词\s*[:：]|^曲\s*[:：]|Mixing|Mastering|Produced|Composed|Arranged|Lyrics?\s*by|Written by|Engineer/i;
+
+  function norm(s) { return String(s || '').replace(/\s+/g, '').toLowerCase(); }
+
+  /* 「人声编辑：刘俊杰」这类没命中关键词的署名行，靠"短标签＋冒号"兜底 */
+  function looksLikeLabel(raw) {
+    return raw.length <= 40 && /^[^:：]{1,10}\s*[:：]\s*\S/.test(raw);
+  }
+
+  function stripHeadMeta(list) {
+    if (!list || !list.length) return list;
+    var t = track() || {};
+    var title = norm(t.title || t.name);
+    var artist = norm(t.artist || t.author);
+    var i = 0;
+    /* 署名行一律挤在开头（通常 30 秒内），按时间卡比按行数卡更稳：
+       制作名单有的歌能排到 20 行以上 */
+    while (i < list.length && i < 30 && list[i].t < 35000) {
+      var raw = list[i].text || '';
+      var flat = norm(raw);
+      var isCredit = CREDIT_RE.test(raw) || looksLikeLabel(raw);
+      var isTitle = title && flat.indexOf(title) === 0 && flat.length <= title.length + 30;
+      var isArtist = artist && flat === artist;
+      if (isCredit || isTitle || isArtist) i++;
+      else break;
+    }
+    return i === 0 ? list : list.slice(i);
+  }
+
+  /* ------------------------------------------------------------------
+     DOM
+     ------------------------------------------------------------------ */
+  function build() {
+    if (els) return els;
+
+    var root = document.createElement('div');
+    root.className = 'ly';
+    root.id = 'lyricStage';
+    root.innerHTML =
+      '<div class="ly__aura"></div>' +
+      '<div class="ly__bar">' +
+      '  <button class="ly__btn ly__btn--wide" id="lyDesk" title="把歌词贴到桌面上（Ctrl+Alt+L）">' +
+      '    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="4" rx="2"/><path d="M7 12h10M7 16h6"/></svg>' +
+      '    <span>桌面歌词</span>' +
+      '  </button>' +
+      '  <button class="ly__btn" id="lyClose" title="关闭（Esc）">' +
+      '    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 6l12 12M18 6L6 18"/></svg>' +
+      '  </button>' +
+      '</div>' +
+      '<div class="ly__left">' +
+      '  <div class="ly__cover" id="lyCover"></div>' +
+      '  <div class="ly__meta"><h2 id="lyTitle">未在播放</h2><p id="lyArtist"></p></div>' +
+      '</div>' +
+      '<div class="ly__right">' +
+      '  <div class="ly__clip"><ul class="ly__list" id="lyList"></ul></div>' +
+      '</div>';
+    document.body.appendChild(root);
+
+    els = {
+      root: root,
+      cover: root.querySelector('#lyCover'),
+      title: root.querySelector('#lyTitle'),
+      artist: root.querySelector('#lyArtist'),
+      clip: root.querySelector('.ly__clip'),
+      list: root.querySelector('#lyList'),
+      close: root.querySelector('#lyClose'),
+      desk: root.querySelector('#lyDesk'),
+    };
+
+    // 对齐方式跟首页那几行共用设置（设置页里改的那三项）
+    try {
+      if (typeof applyLyricAlign === 'function') applyLyricAlign();
+    } catch (e) {}
+
+    els.close.addEventListener('click', function (e) {
+      e.preventDefault();
+      close();
+    });
+
+    if (els.desk) {
+      els.desk.addEventListener('click', function (e) {
+        e.preventDefault();
+        try {
+          if (window.chrome && chrome.webview) chrome.webview.postMessage({ cmd: 'desktop-lyric' });
+        } catch (err) {}
+        // 给个即时反馈：按钮亮一下，告诉用户已经在桌面上开着
+        els.desk.classList.toggle('is-on');
+      });
+    }
+
+    els.list.addEventListener('click', function (e) {
+      var li = e.target.closest('.ly__line');
+      if (!li) return;
+      var i = parseInt(li.dataset.i, 10);
+      if (isNaN(i) || !LYRICS[i]) return;
+      var sec = LYRICS[i].t / 1000;
+      try {
+        if (window.chrome && chrome.webview) {
+          chrome.webview.postMessage({ cmd: 'seek', value: LYRICS[i].t });
+        }
+      } catch (err) {}
+      sync(LYRICS[i].t, true);
+    });
+
+    return els;
+  }
+
+  // 播放条上的「桌面歌词」按钮：单击开/关桌面歌词，双击才进歌词页
+  function ensureButton() {
+    if (document.getElementById('lyricOpenBtn')) return;
+    var host =
+      document.querySelector('.player__controls') ||
+      document.querySelector('.player__right') ||
+      document.querySelector('.player');
+    if (!host) return;
+
+    var btn = document.createElement('button');
+    btn.className = 'iconbtn player__lyricbtn';
+    btn.id = 'lyricOpenBtn';
+    btn.type = 'button';
+    btn.title = '桌面歌词（双击进歌词页）';
+    btn.innerHTML =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">' +
+      '<rect x="3" y="4.5" width="18" height="6" rx="2.2"/>' +
+      '<path d="M7 14.4h10M7 18h6"/></svg>';
+
+    // 单击延迟一点再发，这样双击不会被当成两次开关
+    var clickTimer = null;
+    btn.addEventListener('click', function (e) {
+      e.preventDefault();
+      if (clickTimer) return;
+      clickTimer = setTimeout(function () {
+        clickTimer = null;
+        try {
+          if (window.chrome && chrome.webview) chrome.webview.postMessage({ cmd: 'desktop-lyric' });
+        } catch (err) {}
+      }, 230);
+    });
+    btn.addEventListener('dblclick', function (e) {
+      e.preventDefault();
+      if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
+      isOpen ? close() : open();
+    });
+
+    host.appendChild(btn);
+    els = els || {};
+    els.btn = btn;
+  }
+
+  /* ------------------------------------------------------------------
+     当前曲目与时间
+     ------------------------------------------------------------------ */
+  function track() {
+    try {
+      if (typeof state === 'object' && state) {
+        if (state.current) return state.current;
+        if (state.track) return state.track;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  // 从播放条的 "0:19" / "1:48" 里读时间（最稳，不依赖内部变量单位）
+  function readTimes() {
+    var scope = document.querySelector('.player');
+    if (!scope) return null;
+    var walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT, null);
+    var cur = null, dur = null, n;
+    while ((n = walker.nextNode())) {
+      var s = (n.nodeValue || '').trim();
+      var m = /^(\d{1,3}):(\d{2})$/.exec(s);
+      if (!m) continue;
+      var v = parseInt(m[1], 10) * 60000 + parseInt(m[2], 10) * 1000;
+      if (cur === null) cur = v;
+      else if (dur === null) dur = v;
+      else break;
+    }
+    if (cur === null) return null;
+    return { cur: cur, dur: dur };
+  }
+
+  function posMs() {
+    // 1) 内部变量（存在且像毫秒就直接用）
+    try {
+      if (typeof state === 'object' && state) {
+        var p = state.positionMs != null ? state.positionMs : (state.posMs != null ? state.posMs : state.pos);
+        if (typeof p === 'number' && p >= 0) {
+          return p;
+        }
+      }
+    } catch (e) {}
+    // 2) 读 UI 文本
+    var t = readTimes();
+    return t ? t.cur : 0;
+  }
+
+  /* ------------------------------------------------------------------
+     渲染
+     ------------------------------------------------------------------ */
+  var lastHeader = '';
+  function setHeader(t) {
+    if (!els) return;
+    var title = (t && (t.title || t.name)) || '未在播放';
+    var artist = (t && (t.artist || t.author)) || '';
+    var cover = (t && (t.cover || t.coverUrl)) || '';
+    if (!cover) {
+      var img = document.querySelector('.player img, .player__cover img');
+      if (img) cover = img.currentSrc || img.src || '';
+    }
+    var sig = title + '\u0001' + artist + '\u0001' + cover;
+    if (sig === lastHeader) return;   // 没变化就不碰 DOM，避免每 250ms 触发样式重算
+    lastHeader = sig;
+    els.title.textContent = title;
+    els.artist.textContent = artist;
+    els.cover.style.backgroundImage = cover ? 'url("' + cover + '")' : '';
+    // 没封面时用应用 logo 占位（样式在 lyrics.css 里）
+    els.cover.classList.toggle('ly__cover--empty', !cover);
+  }
+
+  function paintList() {
+    if (!els) return;
+    curIdx = -1;
+    lastTy = '';
+    if (!LYRICS.length) {
+      els.list.innerHTML =
+        '<li class="ly__empty"><b>还没有歌词</b><span>把同名 .lrc 放到歌曲旁边，再重开这首歌就会自动读。</span></li>';
+      els.list.style.transform = 'translate3d(0,0,0)';
+      return;
+    }
+    var html = LYRICS.map(function (x, i) {
+      return (
+        '<li class="ly__line is-future" data-i="' + i + '">' +
+        '<span class="ly__txt">' + esc(x.text) + '</span>' +
+        (x.tr ? '<span class="ly__tr">' + esc(x.tr) + '</span>' : '') +
+        '</li>'
+      );
+    }).join('');
+    els.list.innerHTML = html;
+  }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+
+  function sync(ms, force) {
+    if (!els || !LYRICS.length) return;
+
+    var idx = -1;
+    for (var i = 0; i < LYRICS.length; i++) {
+      if (LYRICS[i].t <= ms + 60) idx = i;
+      else break;
+    }
+
+    /* 逐词扫描 + 长音：这两件事每次 tick 都要做，所以放在"行没变就 return"之前 */
+    var curLi = els.list.querySelector('.ly__line.is-on');
+    if (curLi && idx >= 0 && LYRICS[idx]) {
+      var nextT = LYRICS[idx + 1] ? LYRICS[idx + 1].t : 0;
+      var pr = lineProgress(LYRICS[idx], nextT, ms);
+      curLi.style.setProperty('--p', pr.p.toFixed(3));
+      if (pr.span >= 4000) curLi.classList.add('is-long');
+      else curLi.classList.remove('is-long');
+    }
+
+    if (idx === curIdx && !force) return;
+    curIdx = idx;
+
+    var items = els.list.children;
+    for (var k = 0; k < items.length; k++) {
+      var li = items[k];
+      if (!li || !li.classList) continue;
+      li.classList.remove('is-on', 'is-past', 'is-future');
+      if (k === idx) li.classList.add('is-on');
+      else if (k < idx) li.classList.add('is-past');
+      else li.classList.add('is-future');
+    }
+
+    var on = items[idx];
+    if (on && els.clip) {
+      var y = on.offsetTop + on.offsetHeight / 2 - els.clip.clientHeight / 2;
+      var ty = 'translate3d(0,' + (-Math.max(0, y)) + 'px,0)';
+      if (ty !== lastTy) { lastTy = ty; els.list.style.transform = ty; }
+    }
+  }
+
+  /* ------------------------------------------------------------------
+     歌词来源
+     ------------------------------------------------------------------ */
+  function trackKey(t) {
+    if (!t) return '';
+    return (t.path || t.file || '') + '|' + (t.title || '');
+  }
+
+  function requestLyric(t) {
+    if (!t) return;
+    var p = t.path || t.file;
+    if (!p) return;
+    try {
+      if (window.chrome && chrome.webview) {
+        chrome.webview.postMessage({ cmd: 'lyric', path: p });
+      }
+    } catch (e) {}
+  }
+
+  function applyLyricText(text, path) {
+    var parsed = parseLRC(text);
+    if (!parsed.length) {
+      // 有可能是纯文本歌词（没有时间轴）：按行均分，至少能看
+      var raw = String(text || '')
+        .split(/\r?\n/)
+        .map(function (s) { return s.trim(); })
+        .filter(Boolean);
+      if (raw.length) {
+        parsed = raw.map(function (line, i) {
+          return { t: i * 4000, text: line, tr: null };
+        });
+      }
+    }
+    LYRICS = stripHeadMeta(parsed);
+    paintList();
+    curIdx = -1;
+    if (isOpen) sync(posMs(), true);
+  }
+
+  /* ------------------------------------------------------------------
+     开关
+     ------------------------------------------------------------------ */
+  function open() {
+    build();
+    ensureButton();
+    isOpen = true;
+    els.root.classList.add('is-open');
+    document.body.style.overflow = 'hidden';
+
+    var t = track();
+    setHeader(t);
+    var key = trackKey(t);
+    if (key && key !== lastKey) {
+      var isFirst = !lastKey;
+      lastKey = key;
+      // 首次打开时如果外部已经灌过歌词（Lyrics.load），别把它清掉
+      if (!isFirst) LYRICS = [];
+      paintList();
+      if (t && typeof t.lyric === 'string') applyLyricText(t.lyric);
+    }
+    // 只要手上还没有歌词，就向宿主要一次（不能只在「切歌」时才要）
+    if (!LYRICS.length) {
+      paintList();
+      requestLyric(t);
+    }
+    sync(posMs(), true);
+
+    if (timer) clearInterval(timer);
+    timer = setInterval(function () {
+      if (!isOpen) return;
+      var tt = track();
+      setHeader(tt);
+      var p = posMs();
+      sync(p);
+      var playing = false;
+      try { playing = !!(typeof state === 'object' && state && (state.playing || state.isPlaying)); } catch (e) {}
+      els.root.classList.toggle('is-playing', playing);
+    }, 250);
+  }
+
+  function close() {
+    if (!els) return;
+    isOpen = false;
+    els.root.classList.remove('is-open');
+    document.body.style.overflow = '';
+    if (timer) { clearInterval(timer); timer = null; }
+  }
+
+  /* ------------------------------------------------------------------
+     宿主消息
+     ------------------------------------------------------------------ */
+  function hookHost() {
+    if (!(window.chrome && chrome.webview && chrome.webview.addEventListener)) return;
+    chrome.webview.addEventListener('message', function (e) {
+      var d = e.data;
+      if (typeof d === 'string') {
+        try { d = JSON.parse(d); } catch (err) { return; }
+      }
+      if (!d || typeof d !== 'object') return;
+      if (d.type === 'lyric' && typeof d.text === 'string') {
+        applyLyricText(d.text, d.path);
+      }
+      // 宿主告诉我们桌面歌词开还是关：按钮跟着亮/灭，不靠本地瞎猜
+      if (d.type === 'desktop-lyric') {
+        var db = document.getElementById('lyricOpenBtn');
+        if (db) db.classList.toggle('is-on', !!d.on);
+      }
+      if (d.type === 'track' || d.type === 'state') {
+        // 切歌后清空，等新的 lyric 消息
+        var t = track();
+        var key = trackKey(t);
+        if (key && key !== lastKey) {
+          lastKey = key;
+          LYRICS = [];
+          curIdx = -1;
+          if (isOpen) {
+            setHeader(t);
+            paintList();
+            requestLyric(t);
+          }
+        }
+      }
+    });
+  }
+
+  /* ------------------------------------------------------------------
+     启动
+     ------------------------------------------------------------------ */
+  function boot() {
+    build();
+    paintList();
+    ensureButton();
+    hookHost();
+
+    // 播放条可能被重绘，MutationObserver 兜底
+    var mo = new MutationObserver(function () {
+      if (!document.getElementById('lyricOpenBtn')) ensureButton();
+    });
+    mo.observe(document.body, { childList: true, subtree: true });
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && isOpen) {
+        e.preventDefault();
+        close();
+      }
+    });
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+
+  window.Lyrics = {
+    open: open,
+    close: close,
+    toggle: function () { isOpen ? close() : open(); },
+    load: function (text) { applyLyricText(text); return LYRICS.length; },
+    parse: parseLRC,
+    lines: function () { return LYRICS.slice(); },
+    count: function () { return LYRICS.length; },
+    index: function () { return curIdx; },
+  };
+})();

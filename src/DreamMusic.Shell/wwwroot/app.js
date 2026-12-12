@@ -1,0 +1,3736 @@
+/* 梦之音乐 · WebView2 宿主页面
+   JS → C#：postMessage({cmd,...})
+   C# → JS：message 事件（state / track / queue / pos / error）
+   浏览器里单独打开时没有宿主，自动降级为演示模式。 */
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+
+const host = window.chrome?.webview ?? null;
+const send = (cmd, payload = {}) => host?.postMessage({ cmd, ...payload });
+
+let currentView = 'home';
+let currentSearch = '';
+
+const state = {
+  library: [],
+  items: [],
+  index: -1,
+  playing: false,
+  positionMs: 0,
+  durationMs: 0,
+  volume: 80,
+  track: null,
+  cover: null,
+  /* 听歌统计：宿主 stats.json 的一份快照，进「听歌统计」和首页那行字都用它 */
+  stats: null,
+};
+
+const el = {
+  body: document.body,
+  heroTitle: $('#heroTitle'),
+  heroSub: $('#heroSub'),
+  heroCover: $('#heroCover'),
+  heroTiles: $('#heroTiles'),
+  kicker: $('#kicker'),
+  meta: $('#metaStats'),
+  metaDate: $('#metaDate'),
+  metaStats: $('#metaStats'),
+  ctaLabel: $('#ctaLabel'),
+  ctaRemain: $('#ctaRemain'),
+  queue: $('#queueList'),
+  queueTitle: $('#queueTitle'),
+  npTitle: $('#npTitle'),
+  npArtist: $('#npArtist'),
+  npCover: $('#npCover'),
+  npBadge: $('#npBadge'),
+  seek: $('#seek'),
+  played: $('#seekPlayed'),
+  wave: $('#wave'),
+  timeNow: $('#timeNow'),
+  timeEnd: $('#timeEnd'),
+  volBar: $('#volBar'),
+  volFill: $('#volFill'),
+  volNum: $('#volNum'),
+  statusChip: $('#statusChip'),
+  statusSpec: $('#statusSpec'),
+  outRate: $('#outRate'),
+  btnAudioInfo: $('#btnAudioInfo'),
+  infoPop: $('#infoPop'),
+  infoPopClose: $('#infoPopClose'),
+};
+
+const fmt = (ms) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+
+/* ---------------- 封面与取色 ---------------- */
+
+/* ---------------- 列表封面按需加载 ----------------
+   191 首一次性下发 base64 会有好几兆，改成滚到眼前才向后端要一张。 */
+const coverCache = new Map();
+const coverPendingAt = new Map();
+let coverObserver = null;
+
+function applyRowCover(index) {
+  const src = coverCache.get(index);
+  if (!src) return;
+  document.querySelectorAll(`.qrow[data-index="${index}"] .qrow__cover`).forEach((n) => {
+    n.style.backgroundImage = `url("${src}")`;
+    n.classList.remove('qrow__cover--empty');
+  });
+  document.querySelectorAll(`.mini[data-index="${index}"]`).forEach((n) => {
+    n.style.backgroundImage = `url("${src}")`;
+    // 之前挂的是 logo 占位样式，真封面到手就得把它摘掉，否则被 64% 的 background-size 缩成小图
+    n.classList.remove('mini--ph');
+  });
+}
+
+function ensureCoverObserver() {
+  if (coverObserver) return coverObserver;
+  coverObserver = new IntersectionObserver((entries) => {
+    entries.forEach((en) => {
+      if (!en.isIntersecting) return;
+      const row = en.target;
+      coverObserver.unobserve(row);
+      const idx = Number(row.dataset.index);
+      if (!Number.isFinite(idx)) return;
+      needCover(idx);
+    });
+  }, { rootMargin: '200px 0px' });
+  return coverObserver;
+}
+
+function setCover(node, dataUri) {
+  node.style.backgroundImage = dataUri
+    ? `linear-gradient(180deg, rgb(0 0 0 / .06), rgb(0 0 0 / .32)), url("${dataUri}")`
+    : '';
+  node.classList.toggle('cover--empty', !dataUri);
+}
+
+let lastCover = null;
+function applyCoverArt(dataUri) {
+  lastCover = dataUri;
+  // 这首歌没封面：别拿上一首的颜色继续顶着，立刻退回主题色
+  if (!dataUri) {
+    coverAccent = null;
+    applyCoverAccent();
+  }
+  setCover(el.heroCover, dataUri);
+  setCover(el.npCover, dataUri);
+
+  // 队列里正在播放那一行的封面（PushQueue 不下发封面，用当前曲封面补上）
+  if (dataUri) {
+    const curRow = document.querySelector('.qrow.is-current .qrow__cover');
+    if (curRow) curRow.style.backgroundImage = `url("${dataUri}")`;
+  }
+
+  // 叠放小封面：当前曲在最左（带描边），后面跟接下来几首。
+  // 有封面的直接用，没有的先占位再向后端要一张。
+  el.heroTiles.innerHTML = '';
+  const total = state.items.length;
+  const anchor = state.index >= 0 ? state.index : 0;
+  const picks = [];
+  for (let k = 0; k < 5 && k < total; k++) {
+    const idx = (anchor + k) % total;
+    picks.push({ item: state.items[idx], idx });
+  }
+  picks.forEach(({ item, idx }, i) => {
+    const b = document.createElement('button');
+    b.className = 'mini cover' + (i === 0 ? ' mini--active' : '');
+    const tileCover = item.cover || (idx === state.index ? dataUri : coverCache.get(idx));
+    if (tileCover) {
+      b.style.backgroundImage = `url("${tileCover}")`;
+    } else {
+      // 没封面 / 还没取到：先用应用 logo 顶着，别拿一坨渐变糊过去
+      b.classList.add('mini--ph');
+      needCover(idx);
+    }
+    b.title = item.title;
+    b.dataset.index = String(idx);
+    el.heroTiles.appendChild(b);
+  });
+
+  if (dataUri) extractAccent(dataUri);
+}
+
+/** 从封面取主色：缩小到 24×24 后按饱和度/亮度加权，取最亮眼的一簇。 */
+function extractAccent(dataUri) {
+  const img = new Image();
+  img.onload = () => {
+    const n = 24;
+    const c = document.createElement('canvas');
+    c.width = n; c.height = n;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0, n, n);
+    let data;
+    try { data = ctx.getImageData(0, 0, n, n).data; } catch { return; }
+
+    let best = null, bestScore = -1;
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      const max = Math.max(r, g, b), min = Math.min(r, g, b);
+      const sat = max === 0 ? 0 : (max - min) / max;
+      const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+      const score = sat * 1.4 + (1 - Math.abs(lum - 0.62)) * 0.6;
+      if (score > bestScore) { bestScore = score; best = [r, g, b]; }
+    }
+    if (!best) return;
+
+    // 统一换算到 HSL 再限幅：保证主色在暗底上"能当按钮底色、也能当文字"，
+    // 否则深色封面会取出接近黑的主色，整套界面直接塌掉。
+    const [r, g, b] = best;
+    let [h, s, l] = rgbToHsl(r, g, b);
+    coverAccent = { h, s };
+    s = Math.min(0.92, Math.max(s, 0.52));
+    l = Math.min(0.68, Math.max(l, 0.55));
+
+    const root = document.documentElement.style;
+    // 主色恒定跟随主题（原版也是主题色而非封面色），
+    // 封面只负责渲染氛围光，避免深色封把整套 UI 拉黑。
+    root.setProperty('--glow', `hsl(${h} ${Math.round(Math.min(s, 0.6) * 100)}% ${Math.round(l * 0.42 * 100)}%)`);
+    root.setProperty('--glow-deep', `hsl(${h} ${Math.round(Math.min(s, 0.6) * 100)}% ${Math.round(l * 0.2 * 100)}%)`);
+    // 用户要是把强调色改成"跟随封面"，这里才算出来的主色就派上用场
+    applyCoverAccent();
+    drawWave();
+  };
+  img.src = dataUri;
+}
+
+function rgbToHsl(r, g, b) {
+  r /= 255; g /= 255; b /= 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h;
+  if (max === r) h = ((g - b) / d + (g < b ? 6 : 0));
+  else if (max === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  return [Math.round(h * 60), s, l];
+}
+
+/* ---------------- 歌词对齐 / 强调色来源 ----------------
+   两块都是"用户自己的口味"，只存本地，不进 prefs.json（那是跟机器绑的系统开关）。 */
+
+const LYRIC_ALIGN_KEY = 'dm.lyricAlign';
+const ACCENT_FROM_KEY = 'dm.accentFrom';
+const ACCENT_CUSTOM_KEY = 'dm.accentCustom';
+
+let lyricAlign = 'left';       // left | center | right
+let accentFrom = 'theme';      // theme | cover | custom
+let coverAccent = null;        // 当前封面取到的原始 {h, s}
+let customAccent = { h: 210, s: 0.68 };   // 用户自己在配色里捏的颜色
+
+try {
+  const v = localStorage.getItem(LYRIC_ALIGN_KEY);
+  if (v === 'center' || v === 'right') lyricAlign = v;
+  const af = localStorage.getItem(ACCENT_FROM_KEY);
+  if (af === 'cover' || af === 'custom') accentFrom = af;
+  const ac = (localStorage.getItem(ACCENT_CUSTOM_KEY) || '').split(',');
+  if (ac.length === 2) {
+    const h = parseInt(ac[0], 10);
+    const s = parseFloat(ac[1]);
+    if (!isNaN(h) && !isNaN(s)) customAccent = { h: Math.max(0, Math.min(360, h)), s: Math.max(0, Math.min(1, s)) };
+  }
+} catch {}
+
+/** 首页那几行和全屏歌词页共用一套对齐设定 */
+function applyLyricAlign() {
+  const home = document.getElementById('hlyricList');
+  if (home) home.dataset.align = lyricAlign;
+  const ly = document.querySelector('.ly__list');
+  if (ly) ly.dataset.align = lyricAlign;
+}
+
+function setLyricAlign(v) {
+  if (v !== 'left' && v !== 'center' && v !== 'right') return;
+  if (v === lyricAlign) return;
+  lyricAlign = v;
+  try { localStorage.setItem(LYRIC_ALIGN_KEY, v); } catch {}
+  applyLyricAlign();
+  /* 对齐一改，每行可用宽度就变了，让首页歌词重新量一遍字号 / 折行 */
+  try { document.dispatchEvent(new Event('dm:lyric-align')); } catch {}
+}
+
+/**
+ * 强调色到底听谁的：
+ *   theme  → 交给 themes.css 那套 --theme-accent（把内联覆盖撤掉就回去了）
+ *   cover  → 从封面上取的主色，按明暗把亮度限在一段能当按钮底/能当文字的范围里
+ *   custom → 用户自己在配色里拖出来的色相/饱和度，亮度仍按明暗自动定
+ */
+function applyCoverAccent() {
+  const light = document.body.classList.contains('light');
+  const root = document.documentElement.style;
+  const st = document.body.style;
+  /* 配色预设（visuals.js）接管强调色时，这里一个字都别改：
+     先 remove 再 set 会把预设刷掉，换封面时更会把整套配色顶回去 */
+  const paletteOn = !!(window.DMVisual && DMVisual.state && DMVisual.state.pal);
+
+  if (!paletteOn) {
+    st.removeProperty('--theme-accent');
+    st.removeProperty('--theme-accent-strong');
+    st.removeProperty('--theme-accent-ink');
+  }
+
+  /* 不管全局强调色选的是哪档，都把封面色挂到根上：
+     全透明档的「字色 = 跟随封面」要用它，跟这个开关是两回事。 */
+  if (coverAccent) {
+    const ch = coverAccent.h;
+    const csp = Math.round(Math.min(0.9, Math.max(coverAccent.s, 0.52)) * 100);
+    root.setProperty('--cover-accent', `hsl(${ch} ${csp}% ${light ? 46 : 64}%)`);
+  } else {
+    root.removeProperty('--cover-accent');
+  }
+
+  const src = accentFrom === 'cover' ? coverAccent
+    : accentFrom === 'custom' ? customAccent
+      : null;
+  if (paletteOn) return;   /* 预设已定调色，封面/自定义色这一层让位 */
+  if (!src) return;
+
+  const h = src.h;
+  /* 封面上取的色经常灰得发闷，饱和度抬一档才像"主色"；
+     用户自己捏的颜色按他自己的意思来，只兜个底，别把他选的灰给染回彩色 */
+  const minS = accentFrom === 'cover' ? 0.52 : 0.12;
+  const sp = Math.round(Math.min(0.92, Math.max(src.s, minS)) * 100);
+  /* 暗色主题提亮到 62% 才压得住黑底；浅色主题压到 44% 才不会在白底上发飘 */
+  st.setProperty('--theme-accent', `hsl(${h} ${sp}% ${light ? 44 : 62}%)`);
+  st.setProperty('--theme-accent-strong', `hsl(${h} ${sp}% ${light ? 33 : 49}%)`);
+  st.setProperty('--theme-accent-ink', light ? '#ffffff' : '#08120f');
+}
+
+function setAccentFrom(v) {
+  if (v !== 'theme' && v !== 'cover' && v !== 'custom') return;
+  if (v === accentFrom) return;
+  accentFrom = v;
+  try { localStorage.setItem(ACCENT_FROM_KEY, v); } catch {}
+  /* 刚切过来时封面主色可能还没算过，现算一次 */
+  if (v === 'cover' && !coverAccent && lastCover) extractAccent(lastCover);
+  applyCoverAccent();
+  try { drawWave(); } catch {}
+}
+
+/** 用户捏的强调色：h 0~360，s 0~1 */
+function setCustomAccent(h, s) {
+  customAccent = {
+    h: Math.max(0, Math.min(360, Math.round(h))),
+    s: Math.max(0, Math.min(1, s))
+  };
+  try { localStorage.setItem(ACCENT_CUSTOM_KEY, `${customAccent.h},${customAccent.s.toFixed(2)}`); } catch {}
+  if (accentFrom !== 'custom') { accentFrom = 'custom'; try { localStorage.setItem(ACCENT_FROM_KEY, 'custom'); } catch {} }
+  applyCoverAccent();
+  /* 让面板上的预览点和滑杆跟着走 */
+  const dot = document.getElementById('acDot');
+  if (dot) dot.style.background = `hsl(${customAccent.h} ${Math.round(customAccent.s * 100)}% 58%)`;
+  const hue = document.getElementById('acHue');
+  if (hue && Number(hue.value) !== customAccent.h) hue.value = customAccent.h;
+  const sat = document.getElementById('acSat');
+  if (sat && Number(sat.value) !== Math.round(customAccent.s * 100)) sat.value = Math.round(customAccent.s * 100);
+}
+
+/* ---------------- 渲染 ---------------- */
+
+/**
+ * 播放条上的歌名/歌手：先缩字号（缩到下限），缩到底还放不下就转行。
+ * 中文歌名常常十几个字，"…" 一截就分不清是哪首了，转两行比截断实用。
+ */
+function fitBarText() {
+  const jobs = [[el.npTitle, 16, 13], [el.npArtist, 13, 11]];
+  for (const [node, base, min] of jobs) {
+    if (!node) continue;
+    node.style.fontSize = '';
+    node.classList.remove('is-wrap');
+    const box = node.clientWidth;
+    if (!box) continue;
+    let need = node.scrollWidth;
+    if (need <= box) continue;
+    let size = Math.max(min, base * (box / need) * 0.985);
+    node.style.fontSize = size.toFixed(2) + 'px';
+    /* 字体渲染不是严格线性的，量一次不够就再补一次 */
+    need = node.scrollWidth;
+    if (need > box) size = Math.max(min, size * (box / need) * 0.985);
+    node.style.fontSize = size.toFixed(2) + 'px';
+    /* 到下限还是超宽：不截断，转两行（字号按下限略放大一点，别一折就比下一行还小） */
+    if (node.scrollWidth > box) {
+      node.style.fontSize = Math.max(min, base * 0.86).toFixed(2) + 'px';
+      node.classList.add('is-wrap');
+    }
+  }
+}
+
+function renderTrack() {
+  const t = state.track;
+  if (!t) {
+    el.heroTitle.textContent = '还没有播放的音乐';
+    el.heroSub.textContent = state.items.length ? '从下面的列表里挑一首' : '点左边的按钮选择一个音乐文件夹';
+    el.kicker.textContent = state.items.length ? '曲库已就绪' : '从上次停下的地方继续';
+    el.npTitle.textContent = '未在播放';
+    el.npArtist.textContent = '—';
+    /* 上一首可能被缩过字号，换回占位文案要清掉，否则"未在播放"也跟着变小 */
+    el.npTitle.style.fontSize = '';
+    el.npArtist.style.fontSize = '';
+    el.npBadge.textContent = '';
+    el.statusChip.textContent = '—';
+    el.statusSpec.textContent = '未加载音频';
+    el.ctaLabel.textContent = '打开文件夹';
+    el.ctaRemain.textContent = '';
+    return;
+  }
+
+  el.heroTitle.textContent = t.title;
+  el.heroSub.textContent = [t.artist, t.album].filter(Boolean).join(' · ');
+  el.kicker.textContent = '从上次停下的地方继续';
+  el.npTitle.textContent = t.title;
+  el.npArtist.textContent = t.artist;
+  fitBarText();
+  el.npBadge.textContent = t.bits >= 24 ? 'HI-RES 24-BIT' : 'LOSSLESS';
+  el.ctaLabel.textContent = state.playing ? '暂停' : '继续';
+
+  const codec = (t.format || '').toUpperCase();
+  el.statusChip.textContent = !codec
+    ? '—'
+    : (t.bits >= 24 ? `Hi-Res ${t.bits}-bit` : `${codec}${t.bits ? ' ' + t.bits + '-bit' : ''}`);
+  const specParts = [
+    codec,
+    t.bits ? `${t.bits} 位` : '',
+    t.sampleRate ? `${(t.sampleRate / 1000).toFixed(1)} kHz` : '',
+  ].filter(Boolean);
+  el.statusSpec.textContent = specParts.length ? specParts.join(' · ') : '未加载音频';
+  el.outRate.textContent = t.sampleRate ? '48 kHz' : '—';
+}
+
+function renderQueue() {
+  el.queue.innerHTML = '';
+  const q = state.items;
+  el.queueTitle.textContent = q.length ? `接下来 · 共 ${q.length} 首` : '接下来';
+
+  q.forEach((item, i) => {
+    const li = document.createElement('li');
+    li.className = 'qrow' + (i === state.index ? ' is-current' : '');
+    li.dataset.index = String(i);
+    li.innerHTML = `
+      <span class="qrow__cover cover qrow__cover--empty"></span>
+      <span class="qrow__text">
+        <span class="qrow__title"></span>
+        <span class="qrow__artist"></span>
+      </span>
+      <span class="qrow__time tnum">${fmt(item.durationMs)}</span>`;
+    li.querySelector('.qrow__title').textContent = item.title;
+    li.querySelector('.qrow__artist').textContent = [item.artist, item.album].filter(Boolean).join(' · ');
+    const rowCover = item.cover || (i === state.index ? lastCover : coverCache.get(i));
+    const coverNode = li.querySelector('.qrow__cover');
+    if (rowCover) {
+      coverNode.style.backgroundImage = `url("${rowCover}")`;
+      coverNode.classList.remove('qrow__cover--empty');
+    } else {
+      ensureCoverObserver().observe(li);
+    }
+    el.queue.appendChild(li);
+  });
+
+  // 队列重绘后补一次当前曲封面（applyCoverArt 可能先于本函数跑）
+  const cur = el.queue.querySelector('.qrow.is-current .qrow__cover');
+  if (cur && lastCover) cur.style.backgroundImage = `url("${lastCover}")`;
+
+  /* 首页两行统计：日期一行，曲目数 + 今日/累计听歌时长另起一行 */
+  const todayText = `${new Date().getMonth() + 1}月${new Date().getDate()}日`;
+  if (el.metaDate) el.metaDate.textContent = q.length ? todayText : '';
+  refreshMetaStats();
+}
+
+/* ---------------- 听歌时长 ----------------
+   数据在宿主那边（%APPDATA%\DreamMusic\stats.json），页面只负责显示。
+   只统计真在出声的时间：暂停、切歌、挂着窗口不说话都不算。 */
+function fmtDur(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  if (s <= 0) return '0 分钟';
+  if (s < 60) return '不到 1 分钟';
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} 分钟`;
+  const h = Math.floor(m / 60);
+  const mm = m % 60;
+  return mm ? `${h} 小时 ${mm} 分` : `${h} 小时`;
+}
+
+function refreshMetaStats() {
+  if (!el.metaStats) return;
+  const q = state.items.length ? state.items : lib();
+  if (!q.length) {
+    el.metaStats.innerHTML = '还没有歌曲<span class="dot">·</span>添加一个文件夹就开始';
+    return;
+  }
+  const st = state.stats;
+  /* 宿主还没回统计时先用本次会话的时长兜底，免得一直显示"—" */
+  const today = st ? fmtDur(st.todaySeconds) : fmtDur(sessionSeconds());
+  const total = st ? fmtDur(st.totalSeconds) : '—';
+  el.metaStats.innerHTML = `${q.length} 首<span class="dot">·</span>今日 ${today}`
+    + `<span class="dot">·</span>累计 ${total}`;
+}
+
+function paintStats() {
+  if (currentView === 'stats') renderView('stats');
+}
+
+function viewStats() {
+  const st = state.stats;
+  if (!st) {
+    return `<header class="vhead"><div><h1>听歌统计</h1><p class="vhead__meta">正在从本机读账本…</p></div></header>`;
+  }
+  const max = Math.max(60, ...st.days.map((d) => d.seconds));
+  return `
+    <header class="vhead">
+      <div><h1>听歌统计</h1><p class="vhead__meta">只算真在出声的时间，拖着窗口不说话不算</p></div>
+    </header>
+
+    <div class="statgrid">
+      <div class="statcard"><span class="statcard__num tnum">${fmtDur(st.todaySeconds)}</span><span class="statcard__lab">今天</span></div>
+      <div class="statcard"><span class="statcard__num tnum">${fmtDur(st.weekSeconds)}</span><span class="statcard__lab">最近 7 天</span></div>
+      <div class="statcard"><span class="statcard__num tnum">${fmtDur(st.totalSeconds)}</span><span class="statcard__lab">累计</span></div>
+      <div class="statcard"><span class="statcard__num tnum">${st.trackCount}</span><span class="statcard__lab">听过的曲目</span></div>
+    </div>
+
+    <section class="sgroup">
+      <h2>最近 7 天</h2>
+      <div class="statbars">
+        ${st.days.map((d) => `
+          <div class="statbar${d.seconds ? '' : ' is-empty'}" title="${d.date} · ${fmtDur(d.seconds)}">
+            <span class="statbar__v tnum">${d.seconds >= 60 ? Math.round(d.seconds / 60) : ''}</span>
+            <i style="height:${d.seconds ? Math.max(6, Math.round(d.seconds / max * 100)) + '%' : '2px'}"></i>
+            <span class="statbar__d">${d.weekday}</span>
+          </div>`).join('')}
+      </div>
+      <p class="snote">${st.days.filter((d) => d.seconds >= 60).length <= 1
+        ? '才刚开始记，听几天这里就有曲线了。'
+        : '柱子上的数字是分钟；空着的那天就是没听。今天这一根会随着播放往上长。'}</p>
+    </section>
+
+    <section class="sgroup">
+      <h2>听得最多的艺人</h2>
+      ${st.artists.length
+        ? `<ol class="statlist">${st.artists.map((x, i) => `
+            <li><span class="statlist__i tnum">${i + 1}</span>
+            <span class="statlist__t">${safe(x.artist)}</span>
+            <span class="statlist__v tnum">${fmtDur(x.seconds)}</span></li>`).join('')}</ol>`
+        : '<p class="empty">还没攒够记录，听几首再看。</p>'}
+    </section>
+
+    <section class="sgroup">
+      <h2>听得最多的歌</h2>
+      ${st.tracks.length
+        ? `<ol class="statlist">${st.tracks.map((x, i) => `
+            <li><span class="statlist__i tnum">${i + 1}</span>
+            <span class="statlist__t">${safe(x.title)}<em>${safe(x.artist || '')}</em></span>
+            <span class="statlist__v tnum">${fmtDur(x.seconds)}</span></li>`).join('')}</ol>`
+        : '<p class="empty">还没攒够记录，听几首再看。</p>'}
+    </section>`;
+}
+
+/* 导入预设：清掉旧 dm.* 再整包写回，最后刷新页面让所有模块按新设置重来一遍。
+   背景图不在预设里，所以 dm.clear.wall 不删也不写，用户原来挑的那张还在。 */
+function applyPreset(m) {
+  const ls = m.ls || {};
+  try {
+    const old = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('dm.') && k !== 'dm.clear.wall') old.push(k);
+    }
+    old.forEach((k) => localStorage.removeItem(k));
+    Object.keys(ls).forEach((k) => localStorage.setItem(k, ls[k]));
+  } catch (e) {
+    modeToast('预设写入失败：' + e.message);
+    return;
+  }
+  if (m.prefs) { prefs = m.prefs; window.__prefs = prefs; }
+  modeToast(`已导入 ${Object.keys(ls).length} 项设置，正在重载界面…`);
+  setTimeout(() => { try { location.reload(); } catch {} }, 700);
+}
+
+/* 队列排序：只重排 _items，不打断正在放的这一首（顺序落盘，下次还按这个排） */
+let queueSort = { key: '', dir: 1 };
+try {
+  const q = JSON.parse(localStorage.getItem('dm.qsort') || 'null');
+  if (q && typeof q.key === 'string') queueSort = { key: q.key, dir: q.dir < 0 ? -1 : 1 };
+} catch {}
+
+$('#queueSortBtn')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  openSortMenu(e.currentTarget, queueSort, (key, dir) => {
+    queueSort = { key, dir };
+    try { localStorage.setItem('dm.qsort', JSON.stringify(queueSort)); } catch {}
+    send('queue-sort', { field: key || 'none', dir });
+    const f = SORT_MENU_FIELDS.find((x) => x.key === key);
+    modeToast(key ? `队列按${f.name}${dir > 0 ? '升序' : '降序'}重排` : '队列恢复原始顺序');
+  }, { allowDefault: true, title: '播放队列排序' });
+});
+
+function renderProgress() {
+  const ratio = state.durationMs > 0 ? Math.min(1, state.positionMs / state.durationMs) : 0;
+  el.played.style.width = `${ratio * 100}%`;
+  el.timeNow.textContent = fmt(state.positionMs);
+  el.timeEnd.textContent = fmt(state.durationMs);
+  el.ctaRemain.textContent = state.track && state.durationMs
+    ? `剩余 ${fmt(state.durationMs - state.positionMs)}`
+    : '';
+  drawWave();
+}
+
+function setPlaying(on) {
+  state.playing = on;
+  el.body.classList.toggle('is-playing', on);
+  if (state.track) el.ctaLabel.textContent = on ? '暂停' : '继续';
+}
+
+/* ---------------- 进度波浪 ---------------- */
+
+function drawWave() {
+  const c = el.wave;
+  const rect = c.getBoundingClientRect();
+  if (!rect.width) return;
+  const dpr = window.devicePixelRatio || 1;
+  c.width = Math.round(rect.width * dpr);
+  c.height = Math.round(rect.height * dpr);
+  const ctx = c.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, rect.width, rect.height);
+
+  const h = rect.height, mid = h / 2;
+  const css = getComputedStyle(document.documentElement);
+  const accent = css.getPropertyValue('--accent').trim() || 'oklch(0.696 0.17 162.48)';
+  const idle = css.getPropertyValue('--ink-3').trim() || '#8e8b83';
+  const ratio = state.durationMs > 0 ? Math.min(1, state.positionMs / state.durationMs) : 0;
+  const playedW = rect.width * ratio;
+
+  ctx.strokeStyle = idle;
+  ctx.globalAlpha = 0.35;
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(playedW, mid);
+  ctx.lineTo(rect.width, mid);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  const amp = state.playing ? 4.2 : 2.2;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, playedW, h);
+  ctx.clip();
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  for (let x = 0; x <= playedW; x += 2) {
+    const y = mid + Math.sin((x / 26) * Math.PI) * amp;
+    x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+/* ---------------- 宿主消息 ---------------- */
+
+const sessionStart = Date.now();
+const sessionSeconds = () => (Date.now() - sessionStart) / 1000;
+
+if (host) {
+  host.addEventListener('message', (e) => {
+    const m = e.data;
+    if (!m || !m.type) return;
+    switch (m.type) {
+      case 'toast':
+        if (m.text) modeToast(m.text);
+        break;
+      case 'fx':
+        fx.rate = typeof m.rate === 'number' ? m.rate : 1;
+        fx.keepPitch = !!m.keepPitch;
+        fx.semitones = m.semitones ?? 0;
+        fx.eqEnabled = !!m.eqEnabled;
+        fx.eqPreset = m.eqPreset || 'Flat';
+        fx.abA = typeof m.abA === 'number' ? m.abA : -1;
+        fx.abB = typeof m.abB === 'number' ? m.abB : -1;
+        fx.sleepTrackEnd = !!m.sleepTrackEnd;
+        fx.sleepLeftMs = typeof m.sleepLeftMs === 'number' ? m.sleepLeftMs : -1;
+        /* 宿主启动时给的是出厂值，本地存着上次调好的：第一次收到就拿存档盖回去，
+           只盖一次，之后用户改什么听宿主的。 */
+        if (!fxRestored) {
+          fxRestored = true;
+          if (fxSaved) {
+            fx.rate = fxSaved.rate ?? 1;
+            fx.keepPitch = fxSaved.keepPitch !== false;
+            fx.semitones = fxSaved.semitones ?? 0;
+            fx.eqEnabled = !!fxSaved.eqEnabled;
+            fx.eqPreset = fxSaved.eqPreset || 'Flat';
+            pushSavedFx();
+            renderSpeedBadge();
+            if (!fxPop.hidden) renderFx();
+            break;
+          }
+        }
+        startSleepCountdown(fx.sleepLeftMs);
+        /* 以宿主回推的为准再存一次：不管用户是从面板改的还是别处触发的，存档都不会落后 */
+        if (fxRestored) saveFx();
+        renderSpeedBadge();
+        if (!fxPop.hidden) renderFx();
+        break;
+      case 'sleep':
+        fx.sleepLeftMs = -1;
+        fx.sleepTrackEnd = false;
+        startSleepCountdown(0);
+        if (m.text) modeToast(m.text);
+        break;
+      case 'prefs':
+        /* 宿主说了算：托盘/防睡眠存 prefs.json，自启动直接读注册表 */
+        prefs = {
+          minimizeToTray: !!m.minimizeToTray,
+          preventSleep: !!m.preventSleep,
+          autoStart: !!m.autoStart,
+          scanOnStart: m.scanOnStart === undefined ? true : !!m.scanOnStart,
+          resumeOnStart: m.resumeOnStart === undefined ? true : !!m.resumeOnStart
+        };
+        window.__prefs = prefs;
+        if (currentView === 'settings') {
+          const page = $('#pageOther');
+          const keep = page ? page.scrollTop : 0;
+          renderView('settings');
+          if (page) page.scrollTop = keep;
+        }
+        break;
+      case 'stats':
+        state.stats = m;
+        paintStats();
+        if (currentView === 'stats') renderView('stats');
+        refreshMetaStats();
+        break;
+      case 'resumed':
+        /* 宿主把上次那首摆回来了（暂停、停在原秒数）：说一声，别让人以为自动放歌了 */
+        modeToast(`接着上次：${m.title || '上一首'}` + (m.positionMs ? ` · ${fmt(m.positionMs)}` : ''));
+        break;
+      case 'preset-loaded':
+        applyPreset(m);
+        break;
+      case 'dupes':
+        renderDupes(m.groups || []);
+        break;
+      case 'rescan-done':
+        modeToast(m.added ? `扫描完成，新增 ${m.added} 首` : '扫描完成，没有新文件');
+        break;
+      case 'library':
+        state.library = m.items || [];
+        if (currentView && currentView !== 'home') renderView(currentView);
+        /* 曲库到位/变化后重算推荐：首页那张卡依赖它 */
+        buildRecs(true);
+        renderRecs();
+        break;
+      case 'queue':
+        state.items = m.items || [];
+        state.index = m.index ?? -1;
+        renderQueue();
+        renderTrack();
+        break;
+      case 'cover':
+        // 后端按需回的列表封面，缓存住，重绘列表时直接用
+        if (typeof m.index === 'number' && m.cover) coverCache.set(m.index, m.cover);
+        if (typeof m.index === 'number') coverPendingAt.delete(m.index);
+        applyRowCover(m.index);
+        applyRecCover(m.index);
+        break;
+      case 'track':
+        state.index = m.index;
+        state.track = { title: m.title, artist: m.artist, album: m.album };
+        applyCoverArt(m.cover);
+        renderTrack();
+        renderProgress();
+        notePlayed(state.track);
+        break;
+      case 'state':
+        state.playing = !!m.playing;
+        state.positionMs = m.positionMs || 0;
+        state.durationMs = m.durationMs || 0;
+        state.volume = m.volume ?? state.volume;
+        state.index = m.index ?? state.index;
+        if (m.track) state.track = m.track;
+        setPlaying(state.playing);
+        el.volFill.style.width = `${state.volume}%`;
+        el.volNum.textContent = `${state.volume}%`;
+        renderTrack();
+        renderProgress();
+        break;
+      case 'pos':
+        state.positionMs = m.positionMs;
+        state.durationMs = m.durationMs;
+        renderProgress();
+        break;
+      case 'error':
+        el.npTitle.textContent = '播放失败';
+        el.npArtist.textContent = m.message || '';
+        break;
+      case 'mb': {
+        /* 第三方资料库的查询结果：缓存起来，详情面板如果还停在这首歌就重画一次 */
+        if (m.path) {
+          mbCache.set(m.path, m.ok
+            ? { state: 'ok', data: m.data || {} }
+            : { state: 'fail', error: m.error || '' });
+        }
+        const cur = lib()[dpIndex];
+        if (!dPanel.hidden && cur && cur.path === m.path) {
+          renderDPanel();
+          /* 结果在面板下半截，滚到底让用户直接看到，别以为没反应 */
+          const box = dBody.querySelector('.dp__mb');
+          if (box) box.scrollIntoView({ block: 'nearest' });
+          dBody.scrollTop = dBody.scrollHeight;
+        }
+        break;
+      }
+    }
+  });
+}
+
+/* ---------------- 交互 ---------------- */
+
+$('#btnPlay').addEventListener('click', () => {
+  if (!state.items.length) return send('open-folder');
+  send('toggle');
+});
+$('#btnPrev').addEventListener('click', () => send('prev'));
+$('#btnNext').addEventListener('click', () => send('next'));
+
+$('#btnContinue').addEventListener('click', () => {
+  if (!state.items.length) return send('open-folder');
+  send('toggle');
+});
+const btnAlbumEl = $('#btnAlbum');
+if (btnAlbumEl) btnAlbumEl.addEventListener('click', () => send('open-files'));
+
+el.queue.addEventListener('click', (e) => {
+  const row = e.target.closest('.qrow');
+  if (row) send('select', { value: Number(row.dataset.index) });
+});
+
+/* 首页那行「191 首曲目 · 今日 … · 累计 … · 听歌统计」：点字进统计页 */
+el.metaStats?.addEventListener('click', (e) => {
+  if (e.target.closest('[data-act="go-stats"]')) goView('stats');
+});
+
+el.heroTiles.addEventListener('click', (e) => {
+  const b = e.target.closest('.mini');
+  if (b) send('select', { value: Number(b.dataset.index) });
+});
+
+let dragging = false;
+const seekTo = (clientX) => {
+  const r = el.seek.getBoundingClientRect();
+  const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
+  state.positionMs = ratio * state.durationMs;
+  renderProgress();
+  send('seek', { value: Math.round(state.positionMs) });
+};
+el.seek.addEventListener('pointerdown', (e) => {
+  if (!state.durationMs) return;
+  dragging = true;
+  el.seek.setPointerCapture(e.pointerId);
+  seekTo(e.clientX);
+});
+el.seek.addEventListener('pointermove', (e) => { if (dragging) seekTo(e.clientX); });
+el.seek.addEventListener('pointerup', () => { dragging = false; });
+
+el.volBar.addEventListener('pointerdown', (e) => {
+  const r = el.volBar.getBoundingClientRect();
+  setVolume(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * 100);
+});
+$('#npVolBar').addEventListener('pointerdown', (e) => {
+  const r = $('#npVolBar').getBoundingClientRect();
+  setVolume(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * 100);
+});
+
+
+
+$$('[data-action]').forEach((b) =>
+  b.addEventListener('click', () => send(b.dataset.action)));
+
+$$('[data-win]').forEach((b) =>
+  b.addEventListener('click', () => send('window', { action: b.dataset.win })));
+
+/* 标题栏拖动：交给 C# 做原生拖动，双击最大化 */
+const titlebar = $('#titlebar');
+titlebar.addEventListener('mousedown', (e) => {
+  if (e.target.closest('.winbtn')) return;
+  if (e.button !== 0) return;
+  send('drag');
+  /* C# 原生拖动不产生 pointerup，靠鼠标松开兜底清掉强制可见状态 */
+  document.body.classList.add('is-dragging-win');
+  const clearDrag = () => {
+    document.body.classList.remove('is-dragging-win');
+    window.removeEventListener('mouseup', clearDrag);
+    window.removeEventListener('blur', clearDrag);
+  };
+  window.addEventListener('mouseup', clearDrag);
+  window.addEventListener('blur', clearDrag);
+});
+titlebar.addEventListener('dblclick', (e) => {
+  if (e.target.closest('.winbtn')) return;
+  send('window', { action: 'max' });
+});
+
+/* 导航切换：见文件末尾统一导航（含历史/折叠） */
+
+/* 搜索：全库搜索 */
+$('#searchInput').addEventListener('input', (e) => {
+  const q = e.target.value.trim();
+  currentSearch = q;
+  if (!q) {
+    if (String(currentView).startsWith('search')) paintView('home');
+    return;
+  }
+  goView(`search:${q}`, false);
+});
+$('#searchInput').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  const q = e.currentTarget.value.trim();
+  if (q) goView(`search:${q}`);
+});
+
+/* 空格播放/暂停 */
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' && document.activeElement.tagName !== 'INPUT') {
+    e.preventDefault();
+    if (state.items.length) send('toggle');
+  }
+});
+
+window.addEventListener('resize', () => { drawWave(); fitGreeting(); });
+
+/* 问候语：时段词 + 可自定义的称呼 + 实时时钟
+   称呼存 dm.hello，最多 30 个字；字多了自动缩字号，保证不换行、不溢出 */
+const HELLO_KEY = 'dm.hello';
+const HELLO_DEFAULT = '亲爱的';
+const HELLO_MAX = 30;
+
+function clipHello(v) {
+  const s = String(v ?? '').replace(/[\r\n\t]+/g, ' ').trim();
+  return Array.from(s).slice(0, HELLO_MAX).join('');
+}
+
+function loadHello() {
+  try {
+    const v = localStorage.getItem(HELLO_KEY);
+    if (typeof v === 'string' && v.trim()) return clipHello(v);
+  } catch {}
+  return HELLO_DEFAULT;
+}
+
+let helloName = loadHello();
+
+/* 称呼按「视觉宽度」定字号：中文算 1、英文数字算 0.55
+   5 个字以内跟「晚上好」同字号，再长就等比缩，最小 14px，实在长就折行 */
+function visualLen(s) {
+  return Array.from(String(s || '')).reduce((n, ch) => n + (/[\u0000-\u00ff]/.test(ch) ? 0.55 : 1), 0);
+}
+
+function fitGreeting() {
+  const g = document.querySelector('.greeting');
+  const name = $('#greetingName');
+  if (!g || !name) return;
+  /* 称呼固定比「晚上好」小一档：0.84 倍，看着像个后缀而不是并列的名字 */
+  const base = Math.round((parseFloat(getComputedStyle(g).fontSize) || 42) * 0.84) || 25;
+  const w = visualLen(helloName);
+  const size = w > 5 ? Math.max(13, Math.round((base * 5) / w)) : Math.max(13, base);
+  name.style.fontSize = size + 'px';
+}
+
+function applyHelloName() {
+  const name = $('#greetingName');
+  if (name) name.textContent = helloName;
+  fitGreeting();
+}
+
+function setHelloName(v) {
+  const clipped = clipHello(v);
+  helloName = clipped || HELLO_DEFAULT;
+  try { localStorage.setItem(HELLO_KEY, helloName); } catch {}
+  applyHelloName();
+}
+
+/* 时钟只到分钟，十几秒校一次就够，省得每秒重排 */
+function tickClock() {
+  const holder = $('#greetingClock');
+  if (!holder) return;
+  const d = new Date();
+  const t = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  if (holder.textContent !== t) holder.textContent = t;
+  holder.title = `${d.getMonth() + 1}月${d.getDate()}日 ${t}`;
+}
+
+function greetingWordFor(h) {
+  return h < 5 ? '凌晨好' : h < 11 ? '早上好' : h < 13 ? '中午好' : h < 18 ? '下午好' : h < 23 ? '晚上好' : '夜深了';
+}
+
+/* 首页大字和设置页那两句引用，用的是同一个问候词，跨点一起换 */
+function syncGreetingWord() {
+  const w = greetingWordFor(new Date().getHours());
+  const gw = $('#greetingWord');
+  if (gw && gw.textContent !== w) gw.textContent = w;
+  const gn = $('#greetWordNote');
+  if (gn && gn.textContent !== w) gn.textContent = w;
+  const pv = $('#nickPreview');
+  if (pv) {
+    const t = `${w} ${helloName}`;
+    if (pv.textContent !== t) pv.textContent = t;
+  }
+  return w;
+}
+
+(function greeting() {
+  syncGreetingWord();
+  applyHelloName();
+  tickClock();
+  setInterval(tickClock, 15000);
+  // 跨点后问候词也要跟着变（设置页开着也一起换）
+  setInterval(syncGreetingWord, 60000);
+})();
+
+/* 启动 */
+if (host) {
+  send('ready');
+  send('stats');
+} else {
+  // 浏览器演示模式：塞几条假数据，方便单独看页面
+  state.items = [
+    { title: '夜航西飞', artist: '示例 · 本地曲目', album: '演示专辑', durationMs: 233000 },
+    { title: '青玉案', artist: '示例 · 本地曲目', album: '演示专辑', durationMs: 198000 },
+    { title: '雾中风景', artist: '示例 · 本地曲目', album: '演示专辑', durationMs: 264000 },
+  ];
+  state.index = 0;
+  state.track = { title: state.items[0].title, artist: state.items[0].artist, album: state.items[0].album };
+  state.durationMs = state.items[0].durationMs;
+  state.positionMs = 42000;
+  renderQueue();
+  applyCoverArt('assets/covers/hero.png');
+  renderTrack();
+  renderProgress();
+}
+
+if (!state.track) { setCover(el.heroCover, null); setCover(el.npCover, null); }
+renderProgress();
+
+// 首页永远从顶部开始（渲染后内容变高会把滚动位置顶走）
+const homeScroller = document.querySelector('.page');
+const resetScroll = () => { if (homeScroller) homeScroller.scrollTop = 0; };
+resetScroll();
+window.addEventListener('load', resetScroll);
+
+
+
+
+
+
+
+
+
+/* ==================================================================
+   交互补全：侧栏折叠 / 明暗主题 / 导航历史 / 主播放界面 / 队列抽屉
+   ================================================================== */
+
+/* ---------- 侧栏折叠 ---------- */
+const railToggle = $('#btnRailToggle');
+const setRail = (collapsed) => {
+  document.body.classList.toggle('rail-collapsed', collapsed);
+  railToggle.classList.toggle('is-on', collapsed);
+  railToggle.title = collapsed ? '展开侧栏' : '收起侧栏';
+  try { localStorage.setItem('dm.rail', collapsed ? '1' : '0'); } catch {}
+};
+railToggle.addEventListener('click', () => setRail(!document.body.classList.contains('rail-collapsed')));
+try { if (localStorage.getItem('dm.rail') === '1') setRail(true); } catch {}
+
+/* ---------- 明暗主题 ---------- */
+const btnTheme = $('#btnTheme');
+const setLight = (on) => {
+  document.body.classList.toggle('light', on);
+  try { localStorage.setItem('dm.light', on ? '1' : '0'); } catch {}
+  // 明暗不是独立开关：它要带着主题一起去配对的那一档，
+  // 否则会出现"深色主题 + 浅色骨架"这种半截状态。
+  if (window.DMTheme) window.DMTheme.followMode(on);
+  drawWave(); drawNpWave();
+};
+btnTheme.addEventListener('click', () => setLight(!document.body.classList.contains('light')));
+try { if (localStorage.getItem('dm.light') === '1') document.body.classList.add('light'); } catch {}
+
+/* ---------- 侧边栏按钮：顺序、显隐、主次分界全可自定义 ----------
+   侧栏本身不让拖（贴着播放区，手一滑就乱），只在「设置 → 侧边栏按钮」里改。
+   dm.railLayout = { order:[id…, '__div__', id…], hidden:[id…] } */
+const RAIL_ITEMS = [
+  { id: 'home', label: '首页', view: 'home', icon: '<path d="M4 11.2 12 4l8 7.2"/><path d="M6.2 9.6V20h11.6V9.6"/>' },
+  { id: 'liked', label: '已喜欢', view: 'liked', icon: '<path d="M12 20s-7-4.4-7-9a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 4.6-7 9-7 9z"/>' },
+  { id: 'playlists', label: '播放列表', view: 'playlists', icon: '<path d="M4 7h11M4 12h11M4 17h7"/><path d="M18 9v8"/>' },
+  { id: 'radio', label: '电台', view: 'radio', icon: '<circle cx="12" cy="12" r="2.2"/><path d="M8.2 8.2a5.4 5.4 0 0 0 0 7.6M15.8 15.8a5.4 5.4 0 0 0 0-7.6"/><path d="M5.6 5.6a9 9 0 0 0 0 12.8M18.4 18.4a9 9 0 0 0 0-12.8"/>' },
+  { id: 'stats', label: '听歌统计', view: 'stats', icon: '<path d="M4 20h16"/><path d="M7.6 20v-5.4M12 20V8.6M16.4 20v-8.6"/>' },
+  { id: 'settings', label: '设置', view: 'settings', icon: '<path d="M10.4 3h3.2l.5 2.3 1.9 1.1 2.2-.9 1.6 2.8-1.7 1.6v2.2l1.7 1.6-1.6 2.8-2.2-.9-1.9 1.1-.5 2.3h-3.2l-.5-2.3-1.9-1.1-2.2.9-1.6-2.8 1.7-1.6V9.9L4.2 8.3l1.6-2.8 2.2.9 1.9-1.1z"/>' },
+  { id: 'library', label: '音乐库', view: 'library', icon: '<path d="M9 18V6l9-2v12"/><circle cx="7" cy="18" r="2.2"/><circle cx="16" cy="16" r="2.2"/>' },
+  { id: 'openfiles', label: '打开音频文件', act: 'open-files', icon: '<path d="M3.6 7.6a2 2 0 0 1 2-2h3.1l1.8 2h8a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2H5.6a2 2 0 0 1-2-2z"/><path d="M12 12.4v4M10 14.4h4"/>' },
+  { id: 'artists', label: '歌手', view: 'artists', icon: '<circle cx="12" cy="9" r="3.4"/><path d="M5.5 19.5a6.5 6.5 0 0 1 13 0"/>' },
+  { id: 'podcast', label: '播客', view: 'podcast', icon: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 4v2M12 18v2"/>' },
+];
+const RAIL_MAP = {};
+RAIL_ITEMS.forEach((i) => { RAIL_MAP[i.id] = i; });
+const RAIL_DIV = '__div__';
+const RAIL_DEFAULT = ['home', 'liked', 'playlists', 'radio', 'stats', 'settings', RAIL_DIV,
+  'library', 'openfiles', 'artists', 'podcast'];
+const RAIL_KEY = 'dm.railLayout';
+
+function loadRailCfg() {
+  let raw = null;
+  try { raw = JSON.parse(localStorage.getItem(RAIL_KEY) || 'null'); } catch { raw = null; }
+  let order = Array.isArray(raw && raw.order) ? raw.order.filter((id) => id === RAIL_DIV || RAIL_MAP[id]) : [];
+  order = order.filter((id, i) => order.indexOf(id) === i);
+  /* 版本升级后新增的按钮自动补进来，否则用户永远看不见它。
+     插在默认顺序里上一个已存在按钮后面，别一股脑甩到最尾（那样会被分组线压成次要样式） */
+  RAIL_DEFAULT.forEach((id, i) => {
+    if (order.includes(id)) return;
+    let at = order.length;
+    for (let k = i - 1; k >= 0; k--) {
+      const idx = order.indexOf(RAIL_DEFAULT[k]);
+      if (idx >= 0) { at = idx + 1; break; }
+    }
+    order.splice(at, 0, id);
+  });
+  if (!order.includes(RAIL_DIV)) order.splice(Math.min(5, order.length), 0, RAIL_DIV);
+  const hidden = Array.isArray(raw && raw.hidden)
+    ? raw.hidden.filter((id) => RAIL_MAP[id] && id !== 'settings') : [];
+  return { order, hidden };
+}
+
+function saveRailCfg(cfg) {
+  try { localStorage.setItem(RAIL_KEY, JSON.stringify(cfg)); } catch {}
+}
+
+function renderRail() {
+  const cfg = loadRailCfg();
+  const nav = $('#railNav');
+  const sub = $('#railNavSub');
+  const div = $('#railDivider');
+  if (!nav || !sub) return;
+  nav.innerHTML = '';
+  sub.innerHTML = '';
+  let bucket = nav;
+  cfg.order.forEach((id) => {
+    if (id === RAIL_DIV) { bucket = sub; return; }
+    if (cfg.hidden.includes(id)) return;
+    const it = RAIL_MAP[id];
+    if (!it) return;
+    const b = document.createElement('button');
+    b.className = 'tile' + (bucket === sub ? ' tile--ghost' : '');
+    b.title = it.label;
+    if (it.view) b.dataset.view = it.view;
+    else if (it.act) b.dataset.act = it.act;
+    b.innerHTML = '<svg viewBox="0 0 24 24">' + it.icon + '</svg>';
+    bucket.appendChild(b);
+  });
+  if (div) div.hidden = sub.children.length === 0 || nav.children.length === 0;
+  paintTiles();
+}
+
+/* 设置里的那份列表：整行可拖，眼睛控制显隐，横线本身也能拖 */
+function railRowsHtml() {
+  const cfg = loadRailCfg();
+  const eyeOn = '<svg viewBox="0 0 24 24"><path d="M2.6 12S6 5.8 12 5.8 21.4 12 21.4 12 18 18.2 12 18.2 2.6 12 2.6 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const eyeOff = '<svg viewBox="0 0 24 24"><path d="M4 4l16 16"/><path d="M7.4 7.6C4.3 9.5 2.6 12 2.6 12S6 18.2 12 18.2c1.6 0 3-.5 4.2-1.2"/><path d="M10.2 5.9A9.6 9.6 0 0 1 12 5.8c6 0 9.4 6.2 9.4 6.2s-.9 1.7-2.6 3.3"/></svg>';
+  return cfg.order.map((id) => {
+    if (id === RAIL_DIV) {
+      return `<div class="railedit__row railedit__row--div" data-rid="${RAIL_DIV}" draggable="true">
+        <span class="railedit__grip" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="railedit__name">分组线 —— 线以下的按钮显示为次要样式</span>
+      </div>`;
+    }
+    const it = RAIL_MAP[id];
+    const off = cfg.hidden.includes(id);
+    const lock = id === 'settings';
+    return `<div class="railedit__row${off ? ' is-off' : ''}" data-rid="${id}" draggable="true">
+      <span class="railedit__grip" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span class="railedit__ico"><svg viewBox="0 0 24 24">${it.icon}</svg></span>
+      <span class="railedit__name">${it.label}</span>
+      ${lock
+        ? '<span class="railedit__tag">常驻</span>'
+        : `<button class="railedit__eye" data-act="rail-eye:${id}" title="${off ? '在侧栏显示' : '从侧栏隐藏'}">${off ? eyeOff : eyeOn}</button>`}
+    </div>`;
+  }).join('');
+}
+
+function persistRailFromDom() {
+  const box = $('#railEdit');
+  if (!box) return;
+  const rows = [...box.querySelectorAll('[data-rid]')];
+  saveRailCfg({
+    order: rows.map((r) => r.dataset.rid),
+    hidden: rows.filter((r) => r.classList.contains('is-off')).map((r) => r.dataset.rid),
+  });
+  renderRail();
+}
+
+function bindRailEditor() {
+  const box = $('#railEdit');
+  if (!box || box.dataset.bound === '1') return;
+  box.dataset.bound = '1';
+  let dragId = null;
+  const clearMarks = () => {
+    box.querySelectorAll('[data-rid]').forEach((r) => r.classList.remove('is-over-t', 'is-over-b'));
+  };
+
+  box.addEventListener('dragstart', (e) => {
+    const row = e.target.closest('[data-rid]');
+    if (!row) return;
+    dragId = row.dataset.rid;
+    row.classList.add('is-drag');
+    e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData('text/plain', dragId); } catch {}
+  });
+
+  box.addEventListener('dragover', (e) => {
+    if (!dragId) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const over = e.target.closest('[data-rid]');
+    clearMarks();
+    if (!over || over.dataset.rid === dragId) return;
+    const r = over.getBoundingClientRect();
+    over.classList.add(e.clientY > r.top + r.height / 2 ? 'is-over-b' : 'is-over-t');
+  });
+
+  box.addEventListener('drop', (e) => {
+    if (!dragId) return;
+    e.preventDefault();
+    const dragging = box.querySelector(`[data-rid="${dragId}"]`);
+    const over = e.target.closest('[data-rid]');
+    clearMarks();
+    if (!dragging || !over || over === dragging) return;
+    const r = over.getBoundingClientRect();
+    const after = e.clientY > r.top + r.height / 2;
+    over.parentNode.insertBefore(dragging, after ? over.nextSibling : over);
+    persistRailFromDom();
+  });
+
+  box.addEventListener('dragend', () => {
+    dragId = null;
+    clearMarks();
+    box.querySelectorAll('[data-rid]').forEach((r) => r.classList.remove('is-drag'));
+  });
+}
+
+/* ---------- 导航与历史 ---------- */
+const VIEW_TITLE = {
+  home: '首页', radio: '电台', podcast: '播客', settings: '设置',
+  library: '音乐库', artists: '歌手', playlists: '播放列表',
+  liked: '已喜欢的曲目', recent: '最近播放',
+};
+let viewStack = ['home'];
+let viewPos = 0;
+
+function paintTiles() {
+  const base = String(currentView || 'home').split(':')[0];
+  $$('.tile[data-view]').forEach((t) => t.classList.toggle('is-active', t.dataset.view === base));
+}
+
+function paintView(view) {
+  currentView = view;
+  paintTiles();
+  const home = $('#pageHome');
+  const other = $('#pageOther');
+  $$('.page').forEach((p) => { p.scrollTop = 0; });
+  if (view === 'home') {
+    home.hidden = false;
+    other.hidden = true;
+    home.scrollTop = 0;
+    requestAnimationFrame(() => { home.scrollTop = 0; fitGreeting(); });
+  } else {
+    home.hidden = true;
+    other.hidden = false;
+    renderView(view);
+    other.scrollTop = 0;
+    requestAnimationFrame(() => {
+      if (currentView === view) other.scrollTop = 0;
+    });
+  }
+  $('#btnBack').classList.toggle('is-on', viewPos > 0);
+  $('#btnFwd').classList.toggle('is-on', viewPos < viewStack.length - 1);
+}
+
+/* 外观参数改完要让设置页重画（卡片选中态、滑杆位置、入口显隐都变了）
+   重画会丢滚动位置，所以先记下来再放回去，不然每点一次都跳回顶部 */
+window.DMRepaintSettings = function () {
+  if (currentView !== 'settings') return;
+  const page = $('#pageOther');
+  const keep = page ? page.scrollTop : 0;
+  renderView('settings');
+  if (page) page.scrollTop = keep;
+};
+
+function goView(view, push = true) {
+  if (push) {
+    viewStack = viewStack.slice(0, viewPos + 1);
+    if (viewStack[viewStack.length - 1] !== view) viewStack.push(view);
+    viewPos = viewStack.length - 1;
+  }
+  paintView(view);
+}
+
+document.addEventListener('click', (e) => {
+  const tile = e.target.closest('.tile[data-view], .tile[data-act]');
+  if (!tile) return;
+  if (tile.dataset.act) {
+    if (tile.dataset.act === 'open-files') send('open-files');
+    return;
+  }
+  goView(tile.dataset.view);
+});
+
+$('#btnBack').addEventListener('click', () => {
+  if (viewPos > 0) { viewPos--; paintView(viewStack[viewPos]); }
+});
+$('#btnFwd').addEventListener('click', () => {
+  if (viewPos < viewStack.length - 1) { viewPos++; paintView(viewStack[viewPos]); }
+});
+
+/* ---------- 播放模式 ----------
+   五种：0 顺序循环 · 1 单曲循环 · 2 随机 · 3 倒序 · 4 播完即停
+   规则沿用 DreamMusic 旧版（GitHub guanyanxiao/DreamMusic）：
+     · 随机只管「下一首去哪儿」，不动队列本身，也不会连着重复当前这首
+     · 倒序 = 列表从后往前放，走到第一首就停；此时「下一首」往编号小的方向
+     · 单曲循环 = 一首播完原地重来，手动切歌照常
+     · 播完即停 = 播完这首就停下，回到开头等人
+   随机按钮是 2 号的开关，循环按钮在 0/1/3/4 之间转。 */
+const MODE_NAME = ['顺序循环', '单曲循环', '随机播放', '倒序播放', '播完即停'];
+const MODE_TIP = [
+  '播完接下一首，到末尾回到第一首',
+  '这首播完从头再来',
+  '每次从当前列表里随机挑一首，不会连着重复',
+  '从后往前放，到第一首就停',
+  '这首播完就停，不自动切歌',
+];
+const MODE_CYCLE = [0, 1, 3, 4]; // 循环按钮经过的顺序态（随机走单独的开关）
+
+const REPEAT_ICON = {
+  0: '<path d="M7 7h9l3 3-3 3"/><path d="M17 17H8l-3-3 3-3"/>',
+  1: '<path d="M7 7h9l3 3-3 3"/><path d="M17 17H8l-3-3 3-3"/><text x="12" y="15.2" text-anchor="middle" font-size="7" font-weight="700" fill="currentColor" stroke="none">1</text>',
+  3: '<path d="M12 4.5v9M8.6 10l3.4 3.4L15.4 10"/><path d="M5.5 18.5h13"/>',
+  4: '<path d="M6.5 5v14"/><path d="M10.5 8.2v7.6l6.5-3.8z"/>',
+};
+
+let playMode = 0;
+try {
+  const saved = Number(localStorage.getItem('dm.playmode'));
+  if (saved === 0 || saved === 1 || saved === 2 || saved === 3 || saved === 4) playMode = saved;
+} catch {}
+let lastSeqMode = playMode === 2 ? 0 : playMode; // 随机关掉之后回到哪个顺序态
+try {
+  const l = Number(localStorage.getItem('dm.playmode.last'));
+  if (l === 1 || l === 3 || l === 4) lastSeqMode = l;
+} catch {}
+
+const paintModes = () => {
+  const random = playMode === 2;
+  $$('#btnShuffle, #npShuffle').forEach((b) => {
+    b.classList.toggle('is-on', random);
+    b.setAttribute('aria-pressed', random ? 'true' : 'false');
+    b.title = random ? `随机播放：开 · 再点回到${MODE_NAME[lastSeqMode]}` : '随机播放：关';
+  });
+  const shown = random ? lastSeqMode : playMode;
+  $$('#btnRepeat, #npRepeat').forEach((b) => {
+    const svg = b.querySelector('svg');
+    if (svg) svg.innerHTML = REPEAT_ICON[shown] || REPEAT_ICON[0];
+    b.classList.toggle('is-on', !random && shown !== 0);
+    b.dataset.mode = String(shown);
+    b.title = random
+      ? `循环：${MODE_NAME[lastSeqMode]}（当前随机）· 点一下回到顺序循环`
+      : `${MODE_NAME[shown]}：${MODE_TIP[shown]}`;
+  });
+};
+
+let modeToastTimer = 0;
+let resetArmTimer = 0;   // 「恢复默认设置」的二次确认倒计时
+function modeToast(text) {
+  let node = document.getElementById('modeToast');
+  if (!node) {
+    node = document.createElement('div');
+    node.id = 'modeToast';
+    node.className = 'mode-toast';
+    document.body.appendChild(node);
+  }
+  node.textContent = text;
+  node.classList.add('is-on');
+  clearTimeout(modeToastTimer);
+  modeToastTimer = setTimeout(() => node.classList.remove('is-on'), 1400);
+}
+
+/* 检测重复文件的结果：一组一块，每份都能直接定位到文件夹 */
+function fmtBytes(n) {
+  if (!n || n < 1024) return (n || 0) + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' KB';
+  return (n / 1024 / 1024).toFixed(1) + ' MB';
+}
+
+function renderDupes(groups) {
+  const box = document.getElementById('dupesBox');
+  if (!groups.length) {
+    modeToast('没有找到内容相同的文件');
+    if (box) { box.hidden = false; box.innerHTML = '<p class="dupes__empty">没有找到内容相同的文件。</p>'; }
+    return;
+  }
+  modeToast(`发现 ${groups.length} 组重复文件`);
+  if (!box) return;
+  box.hidden = false;
+  box.innerHTML = groups.map((g, i) => `
+    <div class="dupes__grp">
+      <div class="dupes__head">第 ${i + 1} 组 · ${g.length} 份 · 每份 ${fmtBytes(g[0].size)}</div>
+      ${g.map((x) => `<div class="dupes__row" title="${safe(x.path)}">
+        <span class="dupes__name">${safe(x.title || '(无标题)')}</span>
+        <span class="dupes__artist">${safe(x.artist || '')}</span>
+        <button class="btn btn--ghost dupes__btn" data-act="reveal-at" data-path="${safe(x.path)}">定位</button>
+      </div>`).join('')}
+    </div>`).join('');
+}
+
+function applyMode(next, opts = {}) {
+  if (next === 2) {
+    if (playMode !== 2) lastSeqMode = playMode;
+  } else {
+    lastSeqMode = next;
+  }
+  playMode = next;
+  try {
+    localStorage.setItem('dm.playmode', String(playMode));
+    localStorage.setItem('dm.playmode.last', String(lastSeqMode));
+  } catch {}
+  paintModes();
+  if (!opts.silent) send('play-mode', { mode: playMode });
+  if (!opts.quiet) modeToast(playMode === 2 ? '随机播放' : MODE_NAME[playMode]);
+  if (currentView === 'settings') {
+    if (window.DMRepaintSettings) window.DMRepaintSettings();
+    else paintView('settings');
+  }
+}
+
+const toggleShuffle = () => applyMode(playMode === 2 ? lastSeqMode : 2);
+const cycleRepeat = () => {
+  if (playMode === 2) return applyMode(0);
+  const at = MODE_CYCLE.indexOf(playMode);
+  applyMode(MODE_CYCLE[(at + 1) % MODE_CYCLE.length]);
+};
+$$('#btnShuffle, #npShuffle').forEach((b) => b.addEventListener('click', toggleShuffle));
+$$('#btnRepeat, #npRepeat').forEach((b) => b.addEventListener('click', cycleRepeat));
+paintModes();
+send('play-mode', { mode: playMode }); // 把上次的模式交回宿主，切歌行为从第一首起就对
+
+/* ---------- 喜欢 ---------- */
+const likeKey = (t) => (t ? `${t.title}||${t.artist || ''}` : '');
+const liked = new Set();
+try { JSON.parse(localStorage.getItem('dm.liked') || '[]').forEach((k) => liked.add(k)); } catch {}
+
+const paintLike = () => {
+  const on = liked.has(likeKey(state.track));
+  $$('#btnLike, #npLike').forEach((b) => b.classList.toggle('is-on', on));
+};
+const toggleLike = () => {
+  const k = likeKey(state.track);
+  if (!k) return;
+  liked.has(k) ? liked.delete(k) : liked.add(k);
+  try { localStorage.setItem('dm.liked', JSON.stringify([...liked])); } catch {}
+  paintLike();
+};
+$$('#btnLike, #npLike').forEach((b) => b.addEventListener('click', toggleLike));
+
+/* ---------- 静音 ---------- */
+let lastVolume = 80;
+const paintVolume = () => {
+  $$('#volFill, #npVolFill').forEach((n) => (n.style.width = `${state.volume}%`));
+  $$('#volNum, #npVolNum').forEach((n) => (n.textContent = `${state.volume}%`));
+  const muted = state.volume === 0;
+  $$('#btnMute, #npMute').forEach((b) => b.classList.toggle('is-on', muted));
+};
+const setVolume = (v) => {
+  state.volume = Math.max(0, Math.min(100, Math.round(v)));
+  if (state.volume > 0) lastVolume = state.volume;
+  paintVolume();
+  send('volume', { value: state.volume });
+};
+$$('#btnMute, #npMute').forEach((b) =>
+  b.addEventListener('click', () => setVolume(state.volume === 0 ? lastVolume || 80 : 0)));
+
+/* 滚轮调音量：鼠标停在哪块音量控件上（含数字、图标），滚一格 ±5%，按住 Shift 变 ±1% 微调 */
+let volWheelTimer = 0;
+$$('.volume').forEach((v) => {
+  v.title = '滚轮调音量（按住 Shift 微调）';
+  v.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const dir = e.deltaY < 0 ? 1 : -1;
+    const step = e.shiftKey ? 1 : 5;
+    setVolume(state.volume + dir * step);
+    /* 滚的时候给个短促的高亮，不然滚半天看不出到底动没动 */
+    v.classList.add('is-live');
+    clearTimeout(volWheelTimer);
+    volWheelTimer = setTimeout(() => v.classList.remove('is-live'), 450);
+  }, { passive: false });
+});
+
+/* ---------- 主播放界面 ---------- */
+const npView = $('#nowPlaying');
+const npArt = $('#npArt');
+
+function drawNpWave() { /* 预留：频谱画布 */ }
+
+function syncNowPlaying() {
+  const t = state.track;
+  $('#npBigTitle').textContent = t ? t.title : '还没有播放的音乐';
+  $('#npBigArtist').textContent = t ? (t.artist || '未知艺人') : '选一首开始';
+  $('#npAlbum').textContent = t ? [t.album, t.artist].filter(Boolean).join(' · ') : '正在播放';
+  $('#npBigSpec').textContent = (el.statusSpec.textContent || '').replace('未加载音频', '');
+  if (lastCover) {
+    npArt.style.backgroundImage = `url("${lastCover}")`;
+  } else {
+    npArt.style.backgroundImage = '';
+  }
+  const ratio = state.durationMs > 0 ? Math.min(1, state.positionMs / state.durationMs) : 0;
+  $('#npSeekFill').style.width = `${ratio * 100}%`;
+  $('#npSeekKnob').style.left = `${ratio * 100}%`;
+  $('#npTimeNow').textContent = fmt(state.positionMs);
+  $('#npTimeEnd').textContent = fmt(state.durationMs);
+  paintLike();
+  paintVolume();
+  paintModes();
+}
+
+function openNp() {
+  if (!state.track) return;
+  npView.hidden = false;
+  syncNowPlaying();
+}
+function closeNp() { npView.hidden = true; }
+
+/* 点播放栏左侧那块（封面 + 歌名）：行为交给设置里的「点击封面时」三选一 */
+$('#btnNowPlaying').addEventListener('click', (e) => {
+  const mode = (window.DMExp && DMExp.coverAction) ? DMExp.coverAction() : 'immersive';
+  if (mode === 'none') return;
+  if (mode === 'info') {
+    /* 别让这次点击继续冒泡到 document 的"点外面就关"，否则刚开就被关掉 */
+    e.stopPropagation();
+    setInfoPop(el.infoPop ? el.infoPop.hidden : true);
+    return;
+  }
+  openNp();
+});
+
+/* 音频信息弹层 —— 原来横贯底部的状态栏整条收进 ⓘ 按钮 */
+function setInfoPop(open) {
+  if (!el.infoPop) return;
+  el.infoPop.hidden = !open;
+  el.btnAudioInfo?.setAttribute('aria-expanded', open ? 'true' : 'false');
+  // 两个弹层都贴在播放条上，同时开会互相盖住
+  if (open) setFxOpen(false);
+}
+el.btnAudioInfo?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  setInfoPop(el.infoPop.hidden);
+});
+el.infoPopClose?.addEventListener('click', () => setInfoPop(false));
+/* 弹层里的「查看曲目详情」：弹层挂在播放条上，不在 #viewRoot 子树里，
+   走不到那边的 data-act 委托，这里单独绑。
+   state.index 是队列下标，详情面板吃的是曲库下标，得先换算。 */
+function detailIndexOfCurrent() {
+  const cur = state.items[state.index];
+  if (!cur) return -1;
+  const L = lib();
+  let i = L.indexOf(cur);
+  if (i >= 0) return i;
+  if (cur.path) { i = L.findIndex((x) => x.path === cur.path); if (i >= 0) return i; }
+  /* 队列项是后端推的轻量副本，不带 path，也不和曲库共享对象引用，
+     只能按 曲名 + 艺人 + 专辑 回查；再拿不准则退化到 曲名 + 艺人 */
+  const same = (a, b) => (a || '') === (b || '');
+  i = L.findIndex((x) => x.title === cur.title && same(x.artist, cur.artist) && same(x.album, cur.album)
+    && (!cur.durationMs || !x.durationMs || Math.abs(x.durationMs - cur.durationMs) < 1500));
+  if (i >= 0) return i;
+  return L.findIndex((x) => x.title === cur.title && same(x.artist, cur.artist));
+}
+el.infoPop?.addEventListener('click', (e) => {
+  if (!e.target.closest('[data-act="dp-current"]')) return;
+  e.stopPropagation();
+  setInfoPop(false);
+  const i = detailIndexOfCurrent();
+  if (i >= 0) openDetail(i);
+});
+document.addEventListener('click', (e) => {
+  if (!el.infoPop || el.infoPop.hidden) return;
+  if (el.infoPop.contains(e.target) || el.btnAudioInfo.contains(e.target)) return;
+  setInfoPop(false);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && el.infoPop && !el.infoPop.hidden) { setInfoPop(false); }
+});
+
+/* ---------- 播放增强面板：速度 / 均衡 / A-B / 睡眠 ----------
+   挂在播放条上方，鼠标移开就收（用户要的"离开自动关闭"），
+   点面板外面、按 Esc 同样关闭；拖滑块或拉下拉时先不抢关。 */
+const fx = {
+  rate: 1,
+  keepPitch: true,
+  semitones: 0,
+  eqEnabled: false,
+  eqPreset: 'Flat',
+  abA: -1,
+  abB: -1,
+  sleepLeftMs: -1,
+  sleepTrackEnd: false,
+};
+const fxPop = $('#fxPop');
+const btnFx = $('#btnFx');
+let fxLeaveTimer = 0;
+let fxSleepDeadline = 0;
+let fxSleepTick = 0;
+
+/* 系统开关：页面只存影子，真实状态一律以宿主回推为准 */
+let prefs = { minimizeToTray: true, preventSleep: true, autoStart: false, scanOnStart: true, resumeOnStart: true };
+window.__prefs = prefs;
+
+/* 速度/保音/移调/均衡这几项是长期偏好，下次开应用还要在；
+   A-B 和睡眠是一次性动作，不存。 */
+const FX_KEY = 'dm.fx';
+const fxSaved = (() => {
+  try {
+    const raw = localStorage.getItem(FX_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+})();
+let fxRestored = false;
+
+function saveFx() {
+  try {
+    localStorage.setItem(FX_KEY, JSON.stringify({
+      rate: fx.rate,
+      keepPitch: fx.keepPitch,
+      semitones: fx.semitones,
+      eqEnabled: fx.eqEnabled,
+      eqPreset: fx.eqPreset,
+    }));
+  } catch { /* 隐私模式写不进去就算了，不影响播放 */ }
+}
+
+function pushSavedFx() {
+  if (!fxSaved) return;
+  send('speed', { value: fxSaved.rate ?? 1 });
+  send('keep-pitch', { value: fxSaved.keepPitch === false ? 0 : 1 });
+  send('pitch-shift', { value: fxSaved.semitones ?? 0 });
+  send('eq', { enabled: fxSaved.eqEnabled ? 1 : 0, preset: fxSaved.eqPreset || 'Flat' });
+}
+
+const EQ_PRESETS = [
+  ['Flat', '平直'],
+  ['Bass', '低音增强'],
+  ['Vocal', '人声清晰'],
+  ['Pop', '流行'],
+  ['Rock', '摇滚'],
+  ['Classical', '古典'],
+  ['Jazz', '爵士'],
+  ['Custom', '自定义'],
+];
+
+const fxTrim = (v) => String(Math.round(v * 100) / 100);
+const fxTimeText = (ms) => {
+  if (!(ms > 0)) return '0:00';
+  const s = Math.round(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+
+$('#fxEqPreset').innerHTML = EQ_PRESETS.map(([id, name]) => `<option value="${id}">${name}</option>`).join('');
+
+function paintFxRate() {
+  $('#fxRateLabel').textContent = `${fxTrim(fx.rate)}×`;
+  $('#fxRate').value = String(fx.rate);
+  document.querySelectorAll('#fxRateChips [data-rate]').forEach((b) => {
+    b.classList.toggle('is-on', Math.abs(Number(b.dataset.rate) - fx.rate) < 0.001);
+  });
+  renderSpeedBadge();
+}
+
+/* 播放条上的倍速徽标：非默认状态才出现，省得用户以为音频或软件出毛病 */
+function renderSpeedBadge() {
+  const badge = $('#speedBadge');
+  if (!badge) return;
+
+  const rateOff = Math.abs(fx.rate - 1) > 0.005;
+  const semiOff = fx.semitones !== 0;
+  const on = rateOff || semiOff;
+
+  badge.hidden = !on;
+  btnFx?.classList.toggle('is-active', on);
+  if (!on) {
+    badge.textContent = '';
+    badge.title = '';
+    return;
+  }
+
+  const parts = [];
+  if (rateOff) parts.push(`<span class="sb-rate">${fxTrim(fx.rate)}×</span>`);
+  if (semiOff) parts.push(`<span class="sb-semi">${fx.semitones > 0 ? `+${fx.semitones}` : fx.semitones}</span>`);
+  badge.innerHTML = parts.join(' ');
+
+  const tips = [];
+  if (rateOff) tips.push(`${fxTrim(fx.rate)} 倍速播放${fx.keepPitch ? '（保持音高）' : '（音高跟着变）'}`);
+  if (semiOff) tips.push(`移调 ${fx.semitones > 0 ? '+' : ''}${fx.semitones} 半音`);
+  badge.title = `${tips.join('，')} · 点这里调整`;
+}
+
+function renderSleepLabel() {
+  const left = fxSleepDeadline ? fxSleepDeadline - Date.now() : -1;
+  const label = $('#fxSleepLabel');
+  if (left > 0) label.textContent = `剩 ${fxTimeText(left)}`;
+  else if (fx.sleepTrackEnd) label.textContent = '本曲结束';
+  else label.textContent = '';
+  $('#fxSleepCancel').hidden = !(left > 0 || fx.sleepTrackEnd);
+  $('#fxSleepTrack').classList.toggle('is-on', fx.sleepTrackEnd);
+  renderSleepBadge(left);
+}
+
+/* 播放条上的睡眠定时徽标：和倍速徽标同一行，有定时才出现 */
+const SLEEP_ICON =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13.2" r="7.2"/>' +
+  '<path d="M12 9.3v4l2.6 1.6"/><path d="M9.4 2.7h5.2"/></svg>';
+
+function renderSleepBadge(leftArg) {
+  const badge = $('#sleepBadge');
+  if (!badge) return;
+  const left = typeof leftArg === 'number' ? leftArg : fxSleepDeadline ? fxSleepDeadline - Date.now() : -1;
+  if (!badge.dataset.ready) {
+    badge.dataset.ready = '1';
+    badge.innerHTML = `${SLEEP_ICON}<span class="sleep-badge__t"></span>`;
+  }
+  const txt = badge.querySelector('.sleep-badge__t');
+
+  if (left > 0) {
+    badge.hidden = false;
+    txt.textContent = fxTimeText(left);
+    badge.classList.toggle('is-urgent', left <= 60000);
+    badge.title = `睡眠定时还有 ${fxTimeText(left)} · 点这里调整或取消`;
+    return;
+  }
+  if (fx.sleepTrackEnd) {
+    badge.hidden = false;
+    txt.textContent = '本曲结束';
+    badge.classList.remove('is-urgent');
+    badge.title = '本曲播完就暂停 · 点这里调整或取消';
+    return;
+  }
+  badge.hidden = true;
+  badge.classList.remove('is-urgent');
+  if (txt) txt.textContent = '';
+  badge.title = '';
+}
+
+function renderFx() {
+  paintFxRate();
+
+  $('#fxKeepPitch').classList.toggle('is-on', fx.keepPitch);
+  $('#fxKeepPitch').setAttribute('aria-checked', fx.keepPitch ? 'true' : 'false');
+
+  $('#fxSemiVal').textContent = fx.semitones > 0 ? `+${fx.semitones}` : String(fx.semitones);
+
+  $('#fxEqOn').classList.toggle('is-on', fx.eqEnabled);
+  $('#fxEqOn').setAttribute('aria-checked', fx.eqEnabled ? 'true' : 'false');
+  if ($('#fxEqPreset').value !== fx.eqPreset) $('#fxEqPreset').value = fx.eqPreset;
+
+  const abState = $('#fxAbState');
+  if (fx.abA >= 0 && fx.abB > fx.abA) abState.textContent = `${fxTimeText(fx.abA)} – ${fxTimeText(fx.abB)}`;
+  else if (fx.abA >= 0) abState.textContent = `A ${fxTimeText(fx.abA)}`;
+  else abState.textContent = '未设置';
+  $('#fxAbToggle').classList.toggle('is-on', fx.abA >= 0 && fx.abB > fx.abA);
+
+  renderSleepLabel();
+}
+
+function setFxOpen(open) {
+  fxPop.hidden = !open;
+  btnFx?.setAttribute('aria-expanded', open ? 'true' : 'false');
+  clearTimeout(fxLeaveTimer);
+  if (!open) return;
+  setInfoPop(false);
+  renderFx();
+}
+
+btnFx?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  setFxOpen(fxPop.hidden);
+});
+
+$('#speedBadge')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  setFxOpen(true);
+});
+$('#sleepBadge')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  setFxOpen(true);
+});
+
+/* 离开即关：留一点缓冲，免得从按钮挪到面板的路上被误判 */
+fxPop.addEventListener('mouseleave', () => {
+  clearTimeout(fxLeaveTimer);
+  fxLeaveTimer = setTimeout(() => {
+    const active = document.activeElement;
+    if (active && fxPop.contains(active) && active.tagName === 'SELECT') return;
+    setFxOpen(false);
+  }, 420);
+});
+fxPop.addEventListener('mouseenter', () => clearTimeout(fxLeaveTimer));
+
+document.addEventListener('click', (e) => {
+  if (fxPop.hidden) return;
+  if (fxPop.contains(e.target) || btnFx?.contains(e.target)) return;
+  setFxOpen(false);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !fxPop.hidden) setFxOpen(false);
+});
+
+/* 速度：拖动只改显示，松手才真正下命令——后端每次调速都要重搭一次输出链 */
+$('#fxRate').addEventListener('input', (e) => {
+  fx.rate = Number(e.target.value);
+  paintFxRate();
+});
+$('#fxRate').addEventListener('change', (e) => {
+  send('speed', { value: Number(e.target.value) });
+  saveFx();
+});
+$('#fxRateChips').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-rate]');
+  if (!btn) return;
+  fx.rate = Number(btn.dataset.rate);
+  paintFxRate();
+  send('speed', { value: fx.rate });
+  saveFx();
+});
+
+$('#fxKeepPitch').addEventListener('click', () => {
+  fx.keepPitch = !fx.keepPitch;
+  renderFx();
+  send('keep-pitch', { value: fx.keepPitch ? 1 : 0 });
+  saveFx();
+});
+
+const nudgeSemitones = (delta) => {
+  const next = Math.min(12, Math.max(-12, fx.semitones + delta));
+  if (next === fx.semitones) return;
+  fx.semitones = next;
+  renderFx();
+  send('pitch-shift', { value: next });
+  saveFx();
+};
+$('#fxSemiDown').addEventListener('click', () => nudgeSemitones(-1));
+$('#fxSemiUp').addEventListener('click', () => nudgeSemitones(1));
+
+$('#fxEqOn').addEventListener('click', () => {
+  fx.eqEnabled = !fx.eqEnabled;
+  renderFx();
+  send('eq', { enabled: fx.eqEnabled ? 1 : 0, preset: fx.eqPreset });
+  saveFx();
+});
+$('#fxEqPreset').addEventListener('change', (e) => {
+  fx.eqPreset = e.target.value;
+  send('eq', { enabled: fx.eqEnabled ? 1 : 0, preset: fx.eqPreset });
+  saveFx();
+});
+
+$('#fxAbToggle').addEventListener('click', () => {
+  const row = $('#fxAbRow');
+  row.hidden = !row.hidden;
+  $('#fxAbToggle').setAttribute('aria-expanded', row.hidden ? 'false' : 'true');
+});
+$('#fxAbA').addEventListener('click', () => send('ab-loop', { action: 'a' }));
+$('#fxAbB').addEventListener('click', () => send('ab-loop', { action: 'b' }));
+$('#fxAbClear').addEventListener('click', () => send('ab-loop', { action: 'clear' }));
+
+$('#fxSleepChips').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-min]');
+  if (!btn) return;
+  send('sleep', { minutes: Number(btn.dataset.min) });
+});
+$('#fxSleepTrack').addEventListener('click', () => send('sleep', { mode: 'track-end' }));
+$('#fxSleepCancel').addEventListener('click', () => send('sleep', { mode: 'cancel' }));
+
+/* 自定义分钟数：1~720 分钟，回车也能开始 */
+function startCustomSleep() {
+  const input = $('#fxSleepCustom');
+  let n = Math.round(Number(input.value));
+  if (!Number.isFinite(n) || n <= 0) {
+    input.focus();
+    input.select();
+    return;
+  }
+  n = Math.min(720, Math.max(1, n));
+  input.value = String(n);
+  send('sleep', { minutes: n });
+  startSleepCountdown(n * 60000);
+}
+$('#fxSleepCustomGo').addEventListener('click', startCustomSleep);
+$('#fxSleepCustom').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    startCustomSleep();
+  }
+});
+
+/* 倒计时在前端走秒，后端只在到点时喊一声 */
+function startSleepCountdown(leftMs) {
+  clearInterval(fxSleepTick);
+  fxSleepDeadline = leftMs > 0 ? Date.now() + leftMs : 0;
+  renderSleepLabel();
+  if (!fxSleepDeadline) return;
+  fxSleepTick = setInterval(() => {
+    if (!fxSleepDeadline) { clearInterval(fxSleepTick); return; }
+    if (Date.now() > fxSleepDeadline) {
+      fxSleepDeadline = 0;
+      clearInterval(fxSleepTick);
+    }
+    renderSleepLabel();
+  }, 1000);
+}
+
+$('#btnExpand').addEventListener('click', openNp);
+/* 迷你播放器：窗口缩成紧凑一块，顺便收掉侧栏和首页那几行歌词 */
+const btnMiniEl = document.getElementById('btnMini');
+btnMiniEl?.addEventListener('click', () => {
+  const on = !document.body.classList.contains('is-mini');
+  document.body.classList.toggle('is-mini', on);
+  setRail(on);
+  send('window', { action: 'mini' });
+});
+$('#npClose').addEventListener('click', closeNp);
+$('#npPlay').addEventListener('click', () => {
+  if (!state.items.length) return send('open-folder');
+  send('toggle');
+});
+$('#npPrev').addEventListener('click', () => send('prev'));
+$('#npNext').addEventListener('click', () => send('next'));
+
+/* NowPlaying 进度条拖动 */
+const npSeek = $('#npSeek');
+let npDragging = false;
+const npSeekTo = (clientX) => {
+  if (!state.durationMs) return;
+  const r = npSeek.getBoundingClientRect();
+  const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
+  state.positionMs = ratio * state.durationMs;
+  syncNowPlaying();
+  send('seek', { value: Math.round(state.positionMs) });
+};
+npSeek.addEventListener('pointerdown', (e) => {
+  npDragging = true;
+  npSeek.setPointerCapture(e.pointerId);
+  npSeekTo(e.clientX);
+});
+npSeek.addEventListener('pointermove', (e) => { if (npDragging) npSeekTo(e.clientX); });
+npSeek.addEventListener('pointerup', () => { npDragging = false; });
+
+/* ---------- 队列抽屉 ---------- */
+/* ---------- 曲目详情面板 ---------- */
+const dPanel = $('#detailPanel');
+const dBody = $('#dpBody');
+let dpIndex = -1;
+let dpOpenedAt = 0;
+
+/* ---------- 第三方资料库 · 网络资料 ----------
+   补的是"这首歌在公开数据库里叫什么、哪年出的、哪家厂的"，只写自己的缓存，
+   绝不回写音频标签。path → {state:'ok'|'fail'|'loading', data} */
+const mbCache = new Map();
+
+function mbBlockHtml(t) {
+  if (!t.path) return '<p class="dp__mbnote">没有文件路径，查不了。</p>';
+  const rec = mbCache.get(t.path);
+
+  if (!rec) {
+    return `<button class="btn btn--ghost dp__mbbtn" data-act="mb-lookup">从第三方资料库查资料</button>
+      <p class="dp__mbnote">只补信息，不动你的音频标签。</p>`;
+  }
+  if (rec.state === 'loading') {
+    return '<p class="dp__mbnote">正在查第三方资料库…（它有访问频率限制，慢一点是正常的）</p>';
+  }
+  if (rec.state === 'fail') {
+    return `<p class="dp__mbnote">没查到，或第三方资料库暂时没响应（它对请求频率很敏感，隔一会儿再试通常就好）。</p>
+      <button class="btn btn--ghost dp__mbbtn" data-act="mb-lookup">再试一次</button>`;
+  }
+
+  const d = rec.data || {};
+  const rows = [
+    ['匹配曲名', d.matchedTitle],
+    ['匹配艺人', d.matchedArtist],
+    ['发行', [d.releaseTitle, d.releaseType].filter(Boolean).join(' · ')],
+    ['年份', d.year],
+    ['厂牌', d.label],
+    ['地区', d.country],
+  ].filter(([, v]) => v);
+
+  const cover = d.coverUrl
+    ? `<img class="dp__mbcover" src="${safe(d.coverUrl)}" alt="" loading="lazy" onerror="this.style.display='none'" />`
+    : '';
+
+  return `${cover}
+    <div class="dp__rows dp__rows--mb">
+      ${rows.map(([k, v]) => `<div class="dp__row"><span>${k}</span><b>${safe(v)}</b></div>`).join('')}
+    </div>
+    ${d.recordingId ? `<button class="btn btn--ghost dp__mbbtn" data-act="mb-open" data-url="https://musicbrainz.org/recording/${safe(d.recordingId)}">在网页打开</button>` : ''}`;
+}
+
+function renderDPanel() {
+  const t = lib()[dpIndex];
+  if (!t) { dBody.innerHTML = '<p class="empty">没有选中曲目。</p>'; return; }
+  const bits = [t.format, t.sampleRate ? (t.sampleRate / 1000).toFixed(1) + ' kHz' : '',
+    t.bits ? t.bits + ' bit' : '', t.bitrateKbps ? t.bitrateKbps + ' kbps' : ''].filter(Boolean);
+  const cov = (dpIndex === state.index && state.cover) ? state.cover
+    : (t.cover || coverCache.get(dpIndex) || '');
+  /* 没封面就放应用 logo，不再退回首字母 */
+  const coverHtml = cov
+    ? `<div class="dp__cover"><img src="${cov}" alt="" /></div>`
+    : `<div class="dp__cover dp__cover--ph"></div>`;
+  dBody.innerHTML = `
+    ${coverHtml}
+    <h2 class="dp__title">${safe(t.title)}</h2>
+    <p class="dp__sub">${safe(t.artist || '未知艺人')}${t.album ? ' · ' + safe(t.album) : ''}</p>
+    <div class="dp__spec">${bits.map((s) => `<span class="dp__badge">${safe(s)}</span>`).join('')}</div>
+    <div class="dp__rows">
+      <div class="dp__row"><span>时长</span><b class="tnum">${fmt(t.durationMs || 0)}</b></div>
+      <div class="dp__row"><span>格式</span><b>${safe((t.format || '—').toUpperCase())}</b></div>
+      <div class="dp__row"><span>采样率</span><b class="tnum">${t.sampleRate ? (t.sampleRate / 1000).toFixed(1) + ' kHz' : '—'}</b></div>
+      <div class="dp__row"><span>位深</span><b class="tnum">${t.bits ? t.bits + ' bit' : '—'}</b></div>
+      <div class="dp__row"><span>码率</span><b class="tnum">${t.bitrateKbps ? t.bitrateKbps + ' kbps' : '—'}</b></div>
+    </div>
+    <div class="dp__label">网络资料<span>第三方</span></div>
+    <div class="dp__mb">${mbBlockHtml(t)}</div>
+    <div class="dp__label">文件位置<span>点一下复制</span></div>
+    <div class="dp__path" title="点击复制路径">${safe(t.path || '—')}</div>
+    <div class="dp__acts">
+      <button class="btn btn--primary" data-act="dp-play">播放这首</button>
+      <button class="btn" data-act="dp-reveal">在文件夹中显示</button>
+      <button class="btn" data-act="dp-lyric">桌面歌词</button>
+    </div>`;
+}
+
+function openDetail(i) {
+  if (!Number.isFinite(i) || i < 0) return;
+  dpIndex = i;
+  dpOpenedAt = Date.now();
+  dPanel.hidden = false;
+  renderDPanel();
+  requestAnimationFrame(() => dPanel.classList.add('is-open'));
+}
+
+function closeDetail() {
+  if (dPanel.hidden) return;
+  dPanel.classList.remove('is-open');
+  setTimeout(() => { dPanel.hidden = true; }, 200);
+}
+
+if (dPanel) {
+  $('#dpClose').addEventListener('click', closeDetail);
+  /* 点到面板以外的地方就收起来（刚打开那一下不算，否则触发的按钮会反手把它关掉） */
+  document.addEventListener('click', (e) => {
+    if (dPanel.hidden) return;
+    if (dPanel.contains(e.target)) return;
+    if (Date.now() - dpOpenedAt < 300) return;
+    closeDetail();
+  });
+  dBody.addEventListener('click', (e) => {
+    /* 详情面板挂在 body 底下，不在 #viewRoot 子树里，
+       viewRoot 那套 data-act 委托收不到，这里自己处理一遍 */
+    const act = e.target.closest('[data-act]');
+    if (act) {
+      const a = act.dataset.act;
+      if (a === 'mb-lookup') {
+        const t = lib()[dpIndex];
+        if (!t || !t.path) return;
+        /* 这里要立刻重绘（变成"查询中"），旧按钮会从 DOM 上摘掉；
+           不拦住冒泡的话，document 那层"点外面就关面板"会把刚点掉的节点当成外面 */
+        e.stopPropagation();
+        mbCache.set(t.path, { state: 'loading' });
+        renderDPanel();
+        send('mb-lookup', {
+          path: t.path, title: t.title || '', artist: t.artist || '', album: t.album || '',
+        });
+        return;
+      }
+      if (a === 'mb-open') {
+        const u = act.dataset.url;
+        if (u) send('open-url', { url: u });
+        return;
+      }
+      if (a === 'open-ext') {
+        const u = act.dataset.url;
+        if (u) send('open-url', { url: u });
+        return;
+      }
+      if (a === 'dp-play') { playIndices([dpIndex]); return closeDetail(); }
+      if (a === 'dp-reveal') {
+        const t = lib()[dpIndex];
+        if (t && t.path) send('reveal-path', { path: t.path });
+        return;
+      }
+      if (a === 'dp-lyric') { send('desktop-lyric'); return; }
+    }
+    if (!e.target.closest('.dp__path')) return;
+    const p = lib()[dpIndex]?.path;
+    if (!p) return;
+    try { navigator.clipboard.writeText(p); e.target.closest('.dp__path').classList.add('is-copied'); } catch {}
+  });
+}
+
+const qPanel = $('#queuePanel');
+const qpList = $('#qpList');
+
+function renderQPanel() {
+  qpList.innerHTML = '';
+  $('#qpCount').textContent = state.items.length ? `${state.items.length} 首` : '';
+  state.items.forEach((item, i) => {
+    const li = document.createElement('li');
+    li.className = 'qrow' + (i === state.index ? ' is-current' : '');
+    li.dataset.index = String(i);
+    li.innerHTML = `
+      <span class="qrow__cover cover qrow__cover--empty"></span>
+      <span class="qrow__text">
+        <span class="qrow__title"></span>
+        <span class="qrow__artist"></span>
+      </span>
+      <span class="qrow__time tnum">${fmt(item.durationMs)}</span>`;
+    li.querySelector('.qrow__title').textContent = item.title;
+    li.querySelector('.qrow__artist').textContent = [item.artist, item.album].filter(Boolean).join(' · ');
+    const cover = item.cover || (i === state.index ? lastCover : coverCache.get(i));
+    const cn = li.querySelector('.qrow__cover');
+    if (cover) {
+      cn.style.backgroundImage = `url("${cover}")`;
+      cn.classList.remove('qrow__cover--empty');
+    } else {
+      ensureCoverObserver().observe(li);
+    }
+    qpList.appendChild(li);
+  });
+}
+
+let qpOpenedAt = 0;
+const setQPanel = (open) => {
+  qPanel.hidden = !open;
+  if (open) { renderQPanel(); qpOpenedAt = Date.now(); }
+};
+$('#btnQueuePanel').addEventListener('click', () => setQPanel(qPanel.hidden));
+{ const npq = $('#npQueueBtn'); if (npq) npq.addEventListener('click', () => setQPanel(qPanel.hidden)); }
+$('#qpClose').addEventListener('click', () => setQPanel(false));
+qpList.addEventListener('click', (e) => {
+  const row = e.target.closest('.qrow');
+  if (row) { send('select', { value: Number(row.dataset.index) }); }
+});
+/* 点队列卡以外的任何地方都自动收起（刚打开那一下不算，否则触发它的按钮反手就关掉） */
+document.addEventListener('click', (e) => {
+  if (qPanel.hidden) return;
+  if (qPanel.contains(e.target)) return;
+  if (e.target.closest('#btnQueuePanel, #npQueueBtn')) return;
+  if (Date.now() - qpOpenedAt < 200) return;
+  setQPanel(false);
+});
+
+/* ---------- 状态同步挂钩 ---------- */
+const _renderTrack = renderTrack;
+renderTrack = function () {
+  _renderTrack();
+  syncNowPlaying();
+  if (!qPanel.hidden) renderQPanel();
+};
+const _renderProgress = renderProgress;
+renderProgress = function () {
+  _renderProgress();
+  if (!npView.hidden) {
+    const ratio = state.durationMs > 0 ? Math.min(1, state.positionMs / state.durationMs) : 0;
+    $('#npSeekFill').style.width = `${ratio * 100}%`;
+    $('#npSeekKnob').style.left = `${ratio * 100}%`;
+    $('#npTimeNow').textContent = fmt(state.positionMs);
+    $('#npTimeEnd').textContent = fmt(state.durationMs);
+  }
+};
+
+/* ---------- 键盘 ---------- */
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.key === 'Escape') {
+    if (!qPanel.hidden) return setQPanel(false);
+    if (dPanel && !dPanel.hidden) return closeDetail();
+    if (!npView.hidden) return closeNp();
+  }
+  if (e.key === 'ArrowRight' && !npView.hidden) { e.preventDefault(); send('next'); }
+  if (e.key === 'ArrowLeft' && !npView.hidden) { e.preventDefault(); send('prev'); }
+});
+
+paintView('home');
+syncNowPlaying();
+
+
+/* ==================================================================
+   二级页面：音乐库 / 歌手 / 播放列表 / 电台 / 播客 / 设置 / 搜索
+   ================================================================== */
+
+state.library = state.library || [];
+
+const safe = (s) => String(s ?? '')
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+const lib = () => (state.library.length ? state.library : state.items);
+const artistOf = (t) => (t.artist || '未知艺人').split(/[\/、,&]/)[0].trim() || '未知艺人';
+const initial = (name) => (name || '?').trim().charAt(0).toUpperCase();
+
+/* ---- 排序（音乐库表头 / 智能列表共用） ---- */
+const SORT_KEYERS = {
+  title: (t) => t.title || '',
+  artist: (t) => artistOf(t),
+  album: (t) => t.album || '',
+  duration: (t) => t.durationMs || 0,
+  format: (t) => t.format || '',
+};
+const SORT_NAME = { title: '歌名', artist: '艺人', album: '专辑', duration: '时长', format: '格式' };
+/* 不改原数组，library 顺序（相当于「最近添加」）本身也是一种排序 */
+function sortedBy(arr, key, dir = 1) {
+  const pick = SORT_KEYERS[key];
+  if (!pick) return arr.slice();
+  const mul = dir < 0 ? -1 : 1;
+  /* 「排序时忽略冠词」：开了就把 The / A / An 摘掉再比，B 里的 Beatles 不会掉到 T 里 */
+  const norm = (v) => {
+    const s = String(v);
+    return window.DMExp && typeof v === 'string' ? DMExp.sortKey(s) : s;
+  };
+  return arr.slice().sort((a, b) => {
+    const x = pick(a);
+    const y = pick(b);
+    if (typeof x === 'number' && typeof y === 'number') return (x - y) * mul;
+    return norm(x).localeCompare(norm(y), 'zh-CN') * mul;
+  });
+}
+
+let libSort = { key: '', dir: 1 };
+try {
+  const s = JSON.parse(localStorage.getItem('dm.libsort') || 'null');
+  if (s && typeof s.key === 'string') libSort = { key: s.key, dir: s.dir < 0 ? -1 : 1 };
+} catch {}
+const libSorted = () => sortedBy(lib(), libSort.key, libSort.dir);
+const saveLibSort = () => { try { localStorage.setItem('dm.libsort', JSON.stringify(libSort)); } catch {} };
+
+function playIndices(indices) {
+  if (!indices || !indices.length) return;
+  send('queue', { indices });
+}
+
+/* ---- 曲目行 ---- */
+function trackRow(t, i, opts = {}) {
+  const abs = lib().indexOf(t);
+  const on = liked.has(likeKey(t));
+  return `<li class="lrow" data-i="${i}" data-abs="${abs}">
+    <span class="lrow__idx tnum">${opts.num ?? i + 1}</span>
+    <span class="lrow__main">
+      <span class="lrow__title">${safe(t.title)}</span>
+      <span class="lrow__sub">${safe(t.artist || '未知艺人')}${t.album ? ' · ' + safe(t.album) : ''}</span>
+    </span>
+    <span class="lrow__album">${safe(t.album || '')}</span>
+    <span class="lrow__time tnum">${fmt(t.durationMs || 0)}</span>
+    <button class="lrow__act" data-addpl="${abs}" title="加入播放列表" aria-label="加入播放列表">
+      <svg viewBox="0 0 24 24"><path d="M12 6v12M6 12h12"/></svg>
+    </button>
+    <button class="lrow__act" data-toqueue="${abs}" title="推荐到播放队列" aria-label="推荐到播放队列">
+      <svg viewBox="0 0 24 24"><path d="M4 7h8M4 12h8M4 17h5"/><path d="M17 6v9M13.8 12.2 17 15.4l3.2-3.2"/></svg>
+    </button>
+    <button class="lrow__act lrow__like${on ? ' is-on' : ''}" data-like="${abs}" title="喜欢" aria-label="喜欢">
+      <svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-9a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 4.6-7 9-7 9z"/></svg>
+    </button>
+    <button class="lrow__more" data-detail="${abs}" title="曲目详情">···</button>
+  </li>`;
+}
+
+function trackList(items, opts = {}) {
+  const rows = items.map((t, i) => trackRow(t, i, { num: opts.num ? i + 1 : i + 1 })).join('');
+  return `<ul class="llist" data-list="${opts.key || ''}">${rows}</ul>`;
+}
+
+/* ---- 行内两颗按钮：加入播放列表 / 收藏 ---- */
+function toggleRowLike(abs, btn) {
+  const t = lib()[abs];
+  if (!t) return;
+  const k = likeKey(t);
+  if (!k) return;
+  if (liked.has(k)) liked.delete(k); else liked.add(k);
+  try { localStorage.setItem('dm.liked', JSON.stringify([...liked])); } catch {}
+  const on = liked.has(k);
+  if (btn) btn.classList.toggle('is-on', on);
+  if (state.track && likeKey(state.track) === k) paintLike();
+  modeToast(on ? '已加入我喜欢的音乐' : '已取消喜欢');
+}
+
+const plMenuNode = () => {
+  let el = document.getElementById('plMenu');
+  if (el) return el;
+  el = document.createElement('div');
+  el.id = 'plMenu';
+  el.className = 'plmenu';
+  el.hidden = true;
+  document.body.appendChild(el);
+  el.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-pl-target]');
+    if (!b) return;
+    e.stopPropagation();
+    const t = lib()[Number(el.dataset.abs)];
+    const target = b.dataset.plTarget;
+    closePlMenu();
+    if (!t) return;
+    const key = `${t.title}||${t.artist || ''}`;
+    const pls = loadPl();
+    if (target === 'new') {
+      const name = window.prompt('新播放列表名字', `新列表 ${pls.length + 1}`);
+      if (!name) return;
+      pls.push({ name, keys: [key] });
+      savePl(pls);
+      modeToast(`已新建「${name}」并加入`);
+      return;
+    }
+    const pl = pls[Number(target)];
+    if (!pl) return;
+    if (pl.keys.includes(key)) { modeToast(`「${pl.name}」里已经有了`); return; }
+    pl.keys.push(key);
+    savePl(pls);
+    modeToast(`已加入「${pl.name}」`);
+  });
+  return el;
+};
+
+function openPlMenu(abs, anchor) {
+  const t = lib()[abs];
+  if (!t) return;
+  const el = plMenuNode();
+  if (!el.hidden && el.dataset.abs === String(abs)) { closePlMenu(); return; }
+  el.dataset.abs = String(abs);
+  const pls = loadPl();
+  el.innerHTML = '<b>加入播放列表</b>'
+    + (pls.length
+      ? pls.map((p, i) => `<button data-pl-target="${i}"><span>${safe(p.name)}</span><small>${p.keys.length} 首</small></button>`).join('')
+      : '<p class="plmenu__empty">还没有播放列表</p>')
+    + '<button data-pl-target="new" class="plmenu__new"><span>＋ 新建播放列表</span></button>';
+  el.hidden = false;
+  positionMenu(el, anchor);
+}
+
+function closePlMenu() {
+  const el = document.getElementById('plMenu');
+  if (el) el.hidden = true;
+}
+
+/* ---- 排序菜单：音乐库和播放队列共用一套 ---- */
+const SORT_MENU_FIELDS = [
+  { key: 'title', name: '标题' },
+  { key: 'artist', name: '艺人' },
+  { key: 'album', name: '专辑' },
+  { key: 'duration', name: '时长' },
+  { key: 'format', name: '格式' },
+];
+
+function positionMenu(el, anchor) {
+  const r = anchor.getBoundingClientRect();
+  const w = el.offsetWidth;
+  const h = el.offsetHeight;
+  let left = Math.min(r.right - w, window.innerWidth - w - 12);
+  let top = r.bottom + 6;
+  if (top + h > window.innerHeight - 12) top = r.top - h - 6;
+  el.style.left = `${Math.max(12, left)}px`;
+  el.style.top = `${Math.max(12, Math.min(top, window.innerHeight - h - 12))}px`;
+}
+
+const sortMenuNode = () => {
+  let el = document.getElementById('sortMenu');
+  if (el) return el;
+  el = document.createElement('div');
+  el.id = 'sortMenu';
+  el.className = 'plmenu sortmenu';
+  el.hidden = true;
+  document.body.appendChild(el);
+  el.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-sort-key]');
+    if (!b) return;
+    e.stopPropagation();
+    if (typeof el._pick === 'function') el._pick(b.dataset.sortKey);
+  });
+  return el;
+};
+
+function closeSortMenu() {
+  const el = document.getElementById('sortMenu');
+  if (el) el.hidden = true;
+}
+
+function openSortMenu(anchor, current, onPick, opts = {}) {
+  const el = sortMenuNode();
+  const cur = current || { key: '', dir: 1 };
+  el.dataset.anchor = anchor.id || 'x';
+  el.innerHTML = `<b>${opts.title || '自定义排序'}</b>`
+    + (opts.allowDefault
+      ? `<button data-sort-key=""><span>默认顺序</span>${cur.key ? '' : '<small>当前</small>'}</button>`
+      : '')
+    + SORT_MENU_FIELDS.map((f) => {
+      const on = cur.key === f.key;
+      return `<button data-sort-key="${f.key}"><span>${f.name}</span>${on ? `<small>${cur.dir > 0 ? '↑ 升序' : '↓ 降序'}</small>` : ''}</button>`;
+    }).join('')
+    + '<p class="plmenu__empty">点当前项可切升降序</p>';
+  el._pick = (key) => {
+    const dir = !key ? 1 : (cur.key === key && cur.dir > 0 ? -1 : 1);
+    closeSortMenu();
+    onPick(key, dir);
+  };
+  el.hidden = false;
+  positionMenu(el, anchor);
+}
+
+document.addEventListener('click', (e) => {
+  const el = document.getElementById('plMenu');
+  if (el && !el.hidden && !el.contains(e.target) && !e.target.closest('[data-addpl]')) closePlMenu();
+  const sm = document.getElementById('sortMenu');
+  if (sm && !sm.hidden && !sm.contains(e.target)
+    && !e.target.closest('[data-act="lib-sort"]') && !e.target.closest('#queueSortBtn')) closeSortMenu();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { closePlMenu(); closeSortMenu(); }
+});
+
+/* ---- 各视图 ---- */
+function viewLibrary() {
+  const all = lib();
+  const items = libSorted();
+  const albums = new Set(all.map((t) => t.album).filter(Boolean));
+  const mark = (k) => (libSort.key === k ? (libSort.dir > 0 ? ' ↑' : ' ↓') : '');
+  const th = (k) => `class="sortable${libSort.key === k ? ' is-sorted' : ''}" data-sort="${k}" title="按${SORT_NAME[k]}排序"`;
+  return `
+    <header class="vhead">
+      <div>
+        <h1>音乐库</h1>
+        <p class="vhead__meta">${all.length} 首曲目 · ${albums.size} 张专辑${libSort.key ? ` · 按${SORT_NAME[libSort.key]}${libSort.dir > 0 ? '升序' : '降序'}` : ''}</p>
+      </div>
+      <div class="vhead__actions">
+        <button class="btn btn--primary" data-act="play-lib">播放全部</button>
+        <button class="btn" data-act="shuffle-lib">随机播放</button>
+        <button class="btn btn--sort" data-act="lib-sort">
+          <svg viewBox="0 0 24 24"><path d="M6 7v10M6 17l-2.6-2.6M6 17l2.6-2.6"/><path d="M12 8h7M12 12h5M12 16h3"/></svg>
+          <span>${libSort.key ? `按${SORT_NAME[libSort.key]}${libSort.dir > 0 ? '↑' : '↓'}` : '自定义排序'}</span>
+        </button>
+        <button class="btn" data-act="scan">添加文件夹</button>
+      </div>
+    </header>
+    <div class="lhead"><span>#</span><span ${th('title')}>标题${mark('title')}</span><span ${th('album')}>专辑${mark('album')}</span><span ${th('duration')}>时长${mark('duration')}</span></div>
+    ${trackList(items, { key: 'lib' })}`;
+}
+
+function viewArtists() {
+  const map = new Map();
+  lib().forEach((t, i) => {
+    const a = artistOf(t);
+    if (!map.has(a)) map.set(a, []);
+    map.get(a).push(i);
+  });
+  const cards = [...map.entries()]
+    .sort((x, y) => y[1].length - x[1].length)
+    .map(([name, idx]) => `
+      <button class="acard" data-artist="${safe(name)}">
+        <span class="acard__ava">${safe(initial(name))}</span>
+        <span class="acard__meta"><b>${safe(name)}</b><small>${idx.length} 首</small></span>
+      </button>`).join('');
+  return `
+    <header class="vhead">
+      <div><h1>歌手</h1><p class="vhead__meta">${map.size} 位歌手</p></div>
+    </header>
+    <div class="acards">${cards}</div>`;
+}
+
+function viewArtist(name) {
+  const items = lib();
+  const hits = items.map((t, i) => ({ t, i })).filter((x) => artistOf(x.t) === name);
+  return `
+    <header class="vhead">
+      <button class="btn btn--ghost" data-act="nav:artists">← 全部歌手</button>
+      <div class="vhead__grow">
+        <h1>${safe(name)}</h1>
+        <p class="vhead__meta">${hits.length} 首曲目</p>
+      </div>
+      <div class="vhead__actions">
+        <button class="btn btn--primary" data-act="play-artist" data-name="${safe(name)}">播放全部</button>
+      </div>
+    </header>
+    ${trackList(hits.map((x) => x.t), { key: 'artist' })}`;
+}
+
+/* ---- 已喜欢 / 最近播放 ---- */
+const RECENT_KEY = 'dm.recent';
+const RECENT_MAX = 120;
+let recentList = [];
+try {
+  const raw = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
+  if (Array.isArray(raw)) recentList = raw.filter((x) => x && x.key);
+} catch { recentList = []; }
+
+let lastRecentKey = '';
+let lastRecentAt = 0;
+/* 记一条播放历史。同一首 30 秒内反复触发（状态轮询、重开面板）不重复记。 */
+function notePlayed(t) {
+  if (!t || !t.title) return;
+  const key = `${t.title}||${t.artist || ''}`;
+  const now = Date.now();
+  if (key === lastRecentKey && now - lastRecentAt < 30000) return;
+  lastRecentKey = key;
+  lastRecentAt = now;
+  recentList = recentList.filter((x) => x.key !== key);
+  recentList.unshift({ key, title: t.title, artist: t.artist || '', album: t.album || '', at: now });
+  if (recentList.length > RECENT_MAX) recentList.length = RECENT_MAX;
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify(recentList)); } catch {}
+}
+window.DMRecentCount = () => recentList.length;
+window.DMLikedCount = () => liked.size;
+
+const likedTracks = () => lib().filter((t) => liked.has(`${t.title}||${t.artist || ''}`));
+const recentTracks = () => recentList
+  .map((r) => lib().find((t) => `${t.title}||${t.artist || ''}` === r.key))
+  .filter(Boolean);
+
+const relTime = (ts) => {
+  const d = (Date.now() - ts) / 1000;
+  if (d < 60) return '刚刚';
+  if (d < 3600) return `${Math.floor(d / 60)} 分钟前`;
+  if (d < 86400) return `${Math.floor(d / 3600)} 小时前`;
+  if (d < 86400 * 30) return `${Math.floor(d / 86400)} 天前`;
+  return new Date(ts).toLocaleDateString('zh-CN');
+};
+
+function viewLiked() {
+  const items = likedTracks();
+  return `
+    <header class="vhead">
+      <button class="btn btn--ghost" data-act="nav:playlists">← 全部播放列表</button>
+      <div class="vhead__grow"><h1>已喜欢的曲目</h1><p class="vhead__meta">${items.length} 首曲目</p></div>
+      ${items.length ? '<div class="vhead__actions"><button class="btn btn--primary" data-act="play-liked">播放</button></div>' : ''}
+    </header>
+    ${items.length ? trackList(items, { key: 'liked' })
+      : '<p class="empty">还没有喜欢的曲目。播放时点播放条上的心形，添加过的歌都会出现在这里。</p>'}`;
+}
+
+function viewRecent() {
+  const rows = recentList
+    .map((r, i) => ({ r, t: lib().find((x) => `${x.title}||${x.artist || ''}` === r.key) }))
+    .filter((x) => x.t);
+  const list = rows.map(({ r, t }, i) => {
+    const abs = lib().indexOf(t);
+    return `<li class="lrow" data-i="${i}">
+      <span class="lrow__idx tnum">${i + 1}</span>
+      <span class="lrow__main">
+        <span class="lrow__title">${safe(t.title)}</span>
+        <span class="lrow__sub">${safe(t.artist || '未知艺人')}${t.album ? ' · ' + safe(t.album) : ''}</span>
+      </span>
+      <span class="lrow__album">${relTime(r.at)}</span>
+      <span class="lrow__time tnum">${fmt(t.durationMs || 0)}</span>
+      <button class="lrow__more" data-detail="${abs}" title="曲目详情">···</button>
+    </li>`;
+  }).join('');
+  return `
+    <header class="vhead">
+      <button class="btn btn--ghost" data-act="nav:playlists">← 全部播放列表</button>
+      <div class="vhead__grow"><h1>最近播放</h1><p class="vhead__meta">${rows.length} 首曲目</p></div>
+      ${rows.length ? '<div class="vhead__actions"><button class="btn" data-act="recent-clear">清空记录</button></div>' : ''}
+    </header>
+    ${rows.length ? `<ul class="llist" data-list="recent">${list}</ul>`
+      : '<p class="empty">还没有播放记录。随便放一首，这里就会留下痕迹。</p>'}`;
+}
+
+/* ---- 智能播放列表：写几条规则，列表自己长出来 ----
+   rules 里一条 = {field, op, value}；match=all 是「并且」，any 是「或者」。
+   sort/dir 决定最终顺序，跟音乐库表头排序用同一套 key。 */
+const SMART_KEY = 'dm.smartlists';
+const loadSmart = () => {
+  try {
+    const v = JSON.parse(localStorage.getItem(SMART_KEY) || '[]');
+    return Array.isArray(v) ? v.filter((x) => x && x.name) : [];
+  } catch { return []; }
+};
+const saveSmart = (v) => { try { localStorage.setItem(SMART_KEY, JSON.stringify(v)); } catch {} };
+
+const SMART_FIELDS = [
+  ['title', '歌名'],
+  ['artist', '艺人'],
+  ['album', '专辑'],
+  ['format', '格式'],
+  ['duration', '时长'],
+  ['liked', '已喜欢'],
+  ['lossless', '无损'],
+];
+const SMART_OPS = {
+  text: [['contains', '包含'], ['not', '不包含'], ['is', '等于']],
+  num: [['gt', '大于'], ['lt', '小于']],
+  none: [],
+};
+const opListOf = (field) => (field === 'duration' ? SMART_OPS.num
+  : (field === 'liked' || field === 'lossless') ? SMART_OPS.none
+  : SMART_OPS.text);
+
+const isLossless = (t) => /flac|wav|aiff/i.test(t.format || '') || (t.bits || 0) >= 16;
+
+function ruleHit(t, r) {
+  const v = String(r.value ?? '').trim().toLowerCase();
+  const src = (x) => String(x || '').toLowerCase();
+  switch (r.field) {
+    case 'title':
+    case 'artist':
+    case 'album':
+    case 'format': {
+      const s = src(r.field === 'artist' ? (t.artist || '') : t[r.field]);
+      if (!v) return true;
+      if (r.op === 'not') return !s.includes(v);
+      if (r.op === 'is') return s === v;
+      return s.includes(v);
+    }
+    case 'duration': {
+      const m = (t.durationMs || 0) / 60000;
+      const n = Number(v);
+      if (!isFinite(n)) return true;
+      return r.op === 'lt' ? m < n : m > n;
+    }
+    case 'liked':
+      return liked.has(`${t.title}||${t.artist || ''}`);
+    case 'lossless':
+      return isLossless(t);
+    default:
+      return true;
+  }
+}
+
+function smartTracks(def) {
+  const rules = (def.rules || []).filter((r) => r && r.field);
+  const base = lib();
+  if (!rules.length) return sortedBy(base, def.sort, def.dir === 'desc' ? -1 : 1);
+  const hit = (t) => {
+    const rs = rules.map((r) => ruleHit(t, r));
+    return def.match === 'any' ? rs.some(Boolean) : rs.every(Boolean);
+  };
+  return sortedBy(base.filter(hit), def.sort, def.dir === 'desc' ? -1 : 1);
+}
+
+const smartRuleText = (def) => {
+  const rules = (def.rules || []).filter((r) => r && r.field);
+  const nameOf = (f) => (SMART_FIELDS.find((x) => x[0] === f) || [f, f])[1];
+  const ops = [].concat(SMART_OPS.text, SMART_OPS.num);
+  const part = rules.map((r) => {
+    const f = nameOf(r.field);
+    if (r.field === 'liked') return '已喜欢';
+    if (r.field === 'lossless') return '无损';
+    const op = (ops.find((x) => x[0] === r.op) || ['', '包含'])[1];
+    return `${f}${op}“${r.value || ''}”`;
+  });
+  const body = part.length ? part.join(def.match === 'any' ? ' 或 ' : ' 且 ') : '全部曲目';
+  return `${body}${def.sort ? ` · 按${SORT_NAME[def.sort] || def.sort}${def.dir === 'desc' ? '降序' : '升序'}` : ''}`;
+};
+
+let smartDraft = null;
+
+function viewSmart(i) {
+  const def = loadSmart()[i];
+  if (!def) return '<p class="empty">这个智能列表已经不在了。</p>';
+  const items = smartTracks(def);
+  return `
+    <header class="vhead">
+      <button class="btn btn--ghost" data-act="nav:playlists">← 全部播放列表</button>
+      <div class="vhead__grow">
+        <h1>${safe(def.name)}</h1>
+        <p class="vhead__meta">智能列表 · ${items.length} 首 · ${safe(smartRuleText(def))}</p>
+      </div>
+      <div class="vhead__actions">
+        <button class="btn" data-smart-edit="${i}">编辑规则</button>
+        ${items.length ? `<button class="btn btn--primary" data-act="play-smart" data-i="${i}">播放</button>` : ''}
+      </div>
+    </header>
+    ${items.length
+      ? `<ul class="llist" data-list="smart" data-si="${i}">${items.map((t, k) => trackRow(t, k)).join('')}</ul>`
+      : '<p class="empty">没有曲目符合这套规则。改一条规则试试。</p>'}`;
+}
+
+function viewSmartEdit() {
+  const d = smartDraft || { name: '', match: 'all', rules: [{ field: 'artist', op: 'contains', value: '' }], sort: 'title', dir: 'asc' };
+  const rules = d.rules || [];
+  const opSel = (r, ri) => {
+    const ops = opListOf(r.field);
+    if (!ops.length) return '<span class="srule__none">—</span>';
+    return `<select data-f="op" data-ri="${ri}">${ops.map(([v, n]) => `<option value="${v}"${r.op === v ? ' selected' : ''}>${n}</option>`).join('')}</select>`;
+  };
+  const valueBox = (r, ri) => {
+    if (r.field === 'liked' || r.field === 'lossless') return '<span class="srule__none">不用填</span>';
+    const ph = r.field === 'duration' ? '分钟数，比如 4' : '文字';
+    return `<input data-f="value" data-ri="${ri}" value="${safe(r.value || '')}" placeholder="${ph}" />`;
+  };
+  return `
+    <header class="vhead">
+      <button class="btn btn--ghost" data-act="nav:playlists">← 全部播放列表</button>
+      <div class="vhead__grow"><h1>${d.id ? '编辑智能列表' : '新建智能列表'}</h1><p class="vhead__meta">规则改了列表就跟着变，不用手动维护</p></div>
+      <div class="vhead__actions">
+        <button class="btn btn--primary" data-act="smart-save">保存</button>
+        <button class="btn" data-act="nav:playlists">取消</button>
+      </div>
+    </header>
+
+    <section class="sgroup">
+      <h2>名称</h2>
+      <input class="sinput" data-f="name" value="${safe(d.name || '')}" placeholder="比如：深夜手风琴 / 无损老歌" />
+    </section>
+
+    <section class="sgroup">
+      <h2>规则</h2>
+      <div class="srow"><span>匹配方式</span>
+        <div class="seg">
+          <button class="seg__btn ${d.match !== 'any' ? 'is-on' : ''}" data-act="smart-match:all">全部满足</button>
+          <button class="seg__btn ${d.match === 'any' ? 'is-on' : ''}" data-act="smart-match:any">满足任一</button>
+        </div>
+      </div>
+      ${rules.map((r, ri) => `
+        <div class="srule" data-ri="${ri}">
+          <select data-f="field" data-ri="${ri}">
+            ${SMART_FIELDS.map(([v, n]) => `<option value="${v}"${r.field === v ? ' selected' : ''}>${n}</option>`).join('')}
+          </select>
+          ${opSel(r, ri)}
+          ${valueBox(r, ri)}
+          <button class="srule__del" data-smart-delrule="${ri}" title="删掉这条">✕</button>
+        </div>`).join('')}
+      <div class="srow"><span></span><button class="btn" data-act="smart-addrule">＋ 添加一条规则</button></div>
+    </section>
+
+    <section class="sgroup">
+      <h2>排序</h2>
+      <div class="srow"><span>按</span>
+        <div class="seg seg--wrap">
+          ${[['', '不排序'], ['title', '歌名'], ['artist', '艺人'], ['album', '专辑'], ['duration', '时长'], ['format', '格式']]
+            .map(([v, n]) => `<button class="seg__btn ${(d.sort || '') === v ? 'is-on' : ''}" data-act="smart-sort:${v}">${n}</button>`).join('')}
+        </div>
+      </div>
+      <div class="srow"><span>方向</span>
+        <div class="seg">
+          <button class="seg__btn ${d.dir !== 'desc' ? 'is-on' : ''}" data-act="smart-dir:asc">升序</button>
+          <button class="seg__btn ${d.dir === 'desc' ? 'is-on' : ''}" data-act="smart-dir:desc">降序</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="sgroup">
+      <h2>预览</h2>
+      <p class="smart-preview" id="smartPreview"></p>
+    </section>`;
+}
+
+/* 预览只更新文字，不重画整页，敲字时输入框不会掉焦点 */
+function updateSmartPreview() {
+  const box = document.getElementById('smartPreview');
+  if (!box || !smartDraft) return;
+  const items = smartTracks(smartDraft);
+  box.innerHTML = items.length
+    ? `<b>${items.length}</b> 首命中：${items.slice(0, 6).map((t) => safe(t.title)).join(' · ')}${items.length > 6 ? ' …' : ''}`
+    : '一条都没命中，放宽点规则试试。';
+}
+
+/* ---- 播放列表 ---- */
+const PL_KEY = 'dm.playlists';
+const loadPl = () => {
+  try { return JSON.parse(localStorage.getItem(PL_KEY) || '[]'); } catch { return []; }
+};
+const savePl = (v) => {
+  try { localStorage.setItem(PL_KEY, JSON.stringify(v)); } catch {}
+};
+
+function viewPlaylists() {
+  const pls = loadPl();
+  const favCount = likedTracks().length;
+  const recentCount = recentList.filter((r) => lib().some((t) => `${t.title}||${t.artist || ''}` === r.key)).length;
+  const smart = `
+    <div class="pcards pcards--smart">
+      <button class="pcard" data-smart="liked">
+        <span class="pcard__art pcard__art--icon">
+          <svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-9a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 4.6-7 9-7 9z"/></svg>
+        </span>
+        <span class="acard__meta"><b>已喜欢的曲目</b><small>${favCount} 首曲目</small></span>
+      </button>
+      <button class="pcard" data-smart="recent">
+        <span class="pcard__art pcard__art--icon">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.6 1.8"/></svg>
+        </span>
+        <span class="acard__meta"><b>最近播放</b><small>${recentCount} 首曲目</small></span>
+      </button>
+    </div>`;
+  const cards = pls.map((p, i) => `
+    <button class="pcard" data-pl="${i}">
+      <span class="pcard__art pcard__art--mono">${safe((p.name || '·').trim().slice(0, 1))}</span>
+      <span class="acard__meta"><b>${safe(p.name)}</b><small>${p.keys.length} 首</small></span>
+      <span class="pcard__del" data-del="${i}" title="删除">✕</span>
+    </button>`).join('');
+  const smartDefs = loadSmart();
+  const smartCards = smartDefs.map((s, i) => `
+    <button class="pcard" data-smart-card="${i}">
+      <span class="pcard__art pcard__art--icon pcard__art--smart">
+        <svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
+      </span>
+      <span class="acard__meta"><b>${safe(s.name)}</b><small>智能 · ${smartTracks(s).length} 首</small></span>
+      <span class="pcard__del" data-smart-del="${i}" title="删除">✕</span>
+    </button>`).join('');
+  return `
+    <header class="vhead">
+      <div><h1>播放列表</h1><p class="vhead__meta">${pls.length} 个自建列表 · ${smartDefs.length} 个智能列表 · 2 个自动列表</p></div>
+      <div class="vhead__actions">
+        <button class="btn btn--primary" data-act="pl-new">新建播放列表</button>
+        <button class="btn" data-act="smart-new">新建智能列表</button>
+        <button class="btn" data-act="pl-from-queue">把当前队列存为列表</button>
+      </div>
+    </header>
+    ${smart}
+    <h2 class="vsec">智能列表</h2>
+    ${smartDefs.length ? `<div class="pcards">${smartCards}</div>`
+      : '<p class="empty">还没有智能列表。设几条规则（比如「艺人包含 手风琴」+「无损」），它会自己把歌收进来。</p>'}
+    <h2 class="vsec">我的列表</h2>
+    ${pls.length ? `<div class="pcards">${cards}</div>` : '<p class="empty">还没有自建播放列表。点右上角新建，或在音乐库里把喜欢的歌加进来。</p>'}`;
+}
+
+function viewPlaylist(i) {
+  const pls = loadPl();
+  const pl = pls[i];
+  if (!pl) return '<p class="empty">这个播放列表已经不在了。</p>';
+  const items = lib();
+  const picked = pl.keys.map((k) => items.find((t) => `${t.title}||${t.artist || ''}` === k)).filter(Boolean);
+  return `
+    <header class="vhead">
+      <button class="btn btn--ghost" data-act="nav:playlists">← 全部播放列表</button>
+      <div class="vhead__grow"><h1>${safe(pl.name)}</h1><p class="vhead__meta">${picked.length} 首</p></div>
+      <div class="vhead__actions"><button class="btn btn--primary" data-act="play-pl" data-pl="${i}">播放</button></div>
+    </header>
+    ${picked.length ? trackList(picked, { key: 'pl' }) : '<p class="empty">列表是空的。</p>'}`;
+}
+
+/* ---- 电台（本地：按专辑/歌手起播，不是网络电台） ---- */
+function viewRadio() {
+  const items = lib();
+  const albums = [...new Set(items.map((t) => t.album).filter(Boolean))].slice(0, 8);
+  const artists = [...new Set(items.map((t) => artistOf(t)))].slice(0, 8);
+  const mk = (title, sub, attr, kind) => `
+    <button class="rcard" ${attr}>
+      <span class="rcard__art rcard__art--icon">${kind === 'artist'
+        ? '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.4"/><path d="M4.9 19.6c.8-3.4 3.8-5.3 7.1-5.3s6.3 1.9 7.1 5.3"/></svg>'
+        : '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.2"/><circle cx="12" cy="12" r="2"/></svg>'}</span>
+      <b>${safe(title)}</b><small>${safe(sub)}</small>
+    </button>`;
+  return `
+    <header class="vhead">
+      <div><h1>电台</h1><p class="vhead__meta">从你的曲库里生成，不连网</p></div>
+      <div class="vhead__actions"><button class="btn btn--primary" data-act="radio-all">随便听听</button></div>
+    </header>
+    <h2 class="vsec">专辑电台</h2>
+    <div class="rcards">${albums.map((a) => mk(a, `${items.filter((t) => t.album === a).length} 首`, `data-radio-album="${safe(a)}"`, 'album')).join('') || '<p class="empty">曲库里还没有专辑信息。</p>'}</div>
+    <h2 class="vsec">歌手电台</h2>
+    <div class="rcards">${artists.map((a) => mk(a, `${items.filter((t) => artistOf(t) === a).length} 首`, `data-radio-artist="${safe(a)}"`, 'artist')).join('')}</div>`;
+}
+
+/* ---- 播客（本地长音频） ---- */
+function viewPodcast() {
+  const long = lib().filter((t) => (t.durationMs || 0) >= 15 * 60 * 1000);
+  return `
+    <header class="vhead">
+      <div><h1>播客</h1><p class="vhead__meta">曲库里 15 分钟以上的长音频，共 ${long.length} 条</p></div>
+    </header>
+    ${long.length ? trackList(long, { key: 'pod' })
+      : `<div class="emptybox">
+          <p class="empty">曲库里还没有长音频。把一个讲座 / 有声书文件夹加进来，这里会自动收。</p>
+          <button class="btn btn--primary" data-act="open-files">添加文件夹</button>
+        </div>`}`;
+}
+
+/* ---- 设置 ---- */
+function viewSettings() {
+  const isLight = document.body.classList.contains('light');
+  const railOff = document.body.classList.contains('rail-collapsed');
+  return `
+    <header class="vhead"><div><h1>设置</h1><p class="vhead__meta">改动即时生效</p></div></header>
+
+    <section class="sgroup">
+      <h2>外观</h2>
+      <p class="snote">六套材质方案，和下面的配色正交。外观管背景来源、模糊开关、遮罩强度、浮起高度；配色只管色相。</p>
+      ${window.DMProfile ? window.DMProfile.render() : ''}
+      <div class="srow"><span>明暗</span>
+        <div class="seg">
+          <button class="seg__btn ${isLight ? '' : 'is-on'}" data-act="theme:dark">深色</button>
+          <button class="seg__btn ${isLight ? 'is-on' : ''}" data-act="theme:light">浅色</button>
+        </div>
+      </div>
+      <div class="srow"><span>左侧导航栏</span>
+        <div class="seg">
+          <button class="seg__btn ${railOff ? '' : 'is-on'}" data-act="rail:show">展开</button>
+          <button class="seg__btn ${railOff ? 'is-on' : ''}" data-act="rail:hide">收起</button>
+        </div>
+      </div>
+      ${window.DMExp ? `<div class="ssub">对比度 · 视觉特效 · 缩放</div>${DMExp.rows('appearance')}` : ''}
+    </section>
+
+    <section class="sgroup">
+      <h2>歌词</h2>
+      <p class="snote">首页中间那几行歌词怎么对齐。整块的位置不动，只是行内文字靠哪一边；换歌、切主题都不会把这条设置冲掉。</p>
+      <div class="srow"><span>对齐方式</span>
+        <div class="seg">
+          <button class="seg__btn ${lyricAlign === 'left' ? 'is-on' : ''}" data-act="lyric-align:left">靠左</button>
+          <button class="seg__btn ${lyricAlign === 'center' ? 'is-on' : ''}" data-act="lyric-align:center">居中</button>
+          <button class="seg__btn ${lyricAlign === 'right' ? 'is-on' : ''}" data-act="lyric-align:right">靠右</button>
+        </div>
+      </div>
+      ${window.DMExp ? `<div class="ssub">全屏歌词 · 卡拉OK · 演唱行颜色</div>${DMExp.rows('lyric')}` : ''}
+    </section>
+
+    ${window.DMLyricSource ? window.DMLyricSource.render() : ''}
+
+    <section class="sgroup">
+      <h2>侧边栏按钮</h2>
+      <p class="snote">按住一行往下拖就能换位置；右边的眼睛决定它在侧栏露不露面。那条"分组线"也能拖，它会决定线以上用实心按钮、线以下用淡色按钮。侧栏上不能直接拖，故意放在这里，免得平时手一滑就把顺序碰乱。</p>
+      <div class="railedit" id="railEdit">${railRowsHtml()}</div>
+      <div class="srow"><span>改乱了</span>
+        <button class="btn btn--ghost" data-act="rail-reset">恢复默认顺序</button>
+      </div>
+    </section>
+
+    <section class="sgroup">
+      <div class="sgroup__head">
+        <h2>配色</h2>
+        <div class="seg">
+          <button class="seg__btn ${accentFrom === 'theme' ? 'is-on' : ''}" data-act="accent-from:theme">跟随主题</button>
+          <button class="seg__btn ${accentFrom === 'cover' ? 'is-on' : ''}" data-act="accent-from:cover">跟随专辑封面</button>
+          <button class="seg__btn ${accentFrom === 'custom' ? 'is-on' : ''}" data-act="accent-from:custom">自定义</button>
+        </div>
+      </div>
+      <p class="snote">强调色决定按钮、进度条、当前行歌词、选中的字。「跟随专辑封面」从当前曲目封面取主色，换歌就跟着换；「自定义」自己拖一个颜色，跟封面无关。这两档下色卡会锁住，想按色卡挑色先切回「跟随主题」。</p>
+      <div class="accent-custom" id="accentCustom"${accentFrom === 'custom' ? '' : ' hidden'}>
+        <div class="accent-custom__row">
+          <span class="accent-custom__lab">色相</span>
+          <input type="range" id="acHue" class="srange" min="0" max="360" step="1" value="${customAccent.h}" />
+          <span class="accent-custom__lab">饱和</span>
+          <input type="range" id="acSat" class="srange" min="8" max="100" step="1" value="${Math.round(customAccent.s * 100)}" />
+          <i class="accent-custom__dot" id="acDot" style="background:hsl(${customAccent.h} ${Math.round(customAccent.s * 100)}% 58%)"></i>
+        </div>
+        <div class="accent-custom__picks">
+          ${[[8, .72, '朱红'], [28, .80, '橙'], [45, .78, '琥珀'], [95, .55, '草绿'], [155, .60, '青绿'], [190, .68, '湖蓝'], [215, .72, '海蓝'], [248, .62, '靛'], [272, .58, '紫'], [305, .55, '品红'], [332, .62, '玫红'], [0, 0, '纯灰']]
+            .map(([h, s, name]) => `<button class="accent-sw" title="${name}" data-act="accent-pick:${h}:${s}" style="background:hsl(${h} ${Math.round(s * 100)}% 58%)"></button>`).join('')}
+        </div>
+      </div>
+      <div class="theme-grid-wrap${accentFrom === 'theme' ? '' : ' is-locked'}">${window.DMTheme ? window.DMTheme.render() : ''}</div>
+      <p class="snote">14 套主题只管颜色。材质 token（面板、描边、阴影、模糊、遮罩）保持中性灰。封面太黑或太灰时会把饱和度和亮度抬到能用的区间；没封面、或者封面还没读出来时，自动退回主题色。</p>
+    </section>
+
+    ${window.DMVisual ? window.DMVisual.render() : ''}
+
+    <section class="sgroup">
+      <h2>播放</h2>
+      <div class="srow"><span>音量</span><input type="range" min="0" max="100" value="${state.volume}" id="setVol" class="srange" /><span class="srow__num tnum" id="setVolNum">${state.volume}%</span></div>
+      <div class="srow"><span>播放模式</span>
+        <div class="seg seg--wrap">
+          ${MODE_NAME.map((n, i) => `<button class="seg__btn ${playMode === i ? 'is-on' : ''}" data-act="mode:${i}" title="${MODE_TIP[i]}">${n}</button>`).join('')}
+        </div>
+      </div>
+      <div class="srow"><span>随机</span>
+        <div class="seg"><button class="seg__btn ${playMode === 2 ? 'is-on' : ''}" data-act="mode:${playMode === 2 ? 'seq' : 2}">${playMode === 2 ? '已开启' : '已关闭'}</button></div>
+      </div>
+      <p class="snote">当前：<b>${MODE_NAME[playMode]}</b> — ${MODE_TIP[playMode]}。随机是一个开关，开着时循环按钮显示的仍是它下面那个顺序态；上一首在随机里按来路退回，不会又随机一首。</p>
+
+      <div class="srow"><span>启动时接着上次放</span>
+        <div class="seg">
+          <button class="seg__btn ${prefs.resumeOnStart ? 'is-on' : ''}" data-act="pref:resumeOnStart:1">开启</button>
+          <button class="seg__btn ${prefs.resumeOnStart ? '' : 'is-on'}" data-act="pref:resumeOnStart:0">关闭</button>
+        </div>
+      </div>
+      <p class="snote">开着时，下次打开会把你上次听的那首摆回播放条、停在原来那秒，<b>但不出声</b>，按播放才继续；关掉就还是从第一首开始。位置每 3 秒记一次，关窗口那一下也会再记一次。</p>
+      <div class="srow"><span>续播记录</span>
+        <button class="btn btn--ghost" data-act="session-clear">清掉</button>
+      </div>
+      <p class="snote">清掉以后，这次打开还是现在这首，但下次启动不会再接着它。文件、播放列表一概不动。</p>
+    </section>
+
+    <section class="sgroup">
+      <h2>播放栏</h2>
+      ${window.DMExp ? DMExp.rows('player') : ''}
+    </section>
+
+    <section class="sgroup">
+      <h2>系统</h2>
+      <p class="snote">这三个开关只作用于当前这台电脑上的这一份程序，跟皮肤、歌单那些不一样，不会跟着账号走。</p>
+
+      <div class="srow"><span>开机自启动</span>
+        <div class="seg">
+          <button class="seg__btn ${prefs.autoStart ? 'is-on' : ''}" data-act="pref:autoStart:1">开启</button>
+          <button class="seg__btn ${prefs.autoStart ? '' : 'is-on'}" data-act="pref:autoStart:0">关闭</button>
+        </div>
+      </div>
+      <p class="snote">写进当前用户的启动项（注册表 Run 键），不需要管理员权限；关掉就是把它删掉，不留后台服务。</p>
+
+      <div class="srow"><span>最小化到托盘</span>
+        <div class="seg">
+          <button class="seg__btn ${prefs.minimizeToTray ? 'is-on' : ''}" data-act="pref:minimizeToTray:1">开启</button>
+          <button class="seg__btn ${prefs.minimizeToTray ? '' : 'is-on'}" data-act="pref:minimizeToTray:0">关闭</button>
+        </div>
+      </div>
+      <p class="snote">开启时点最小化会收进右下角托盘，音乐不停；关闭后就是普通窗口，缩到任务栏。默认开启。</p>
+
+      <div class="srow"><span>播放时阻止睡眠</span>
+        <div class="seg">
+          <button class="seg__btn ${prefs.preventSleep ? 'is-on' : ''}" data-act="pref:preventSleep:1">开启</button>
+          <button class="seg__btn ${prefs.preventSleep ? '' : 'is-on'}" data-act="pref:preventSleep:0">关闭</button>
+        </div>
+      </div>
+      <p class="snote">只在「正在播放」时按住系统的睡眠计时，暂停或播完就放开；不拦关屏，屏幕该黑还是会黑。默认开启。</p>
+    </section>
+
+    <section class="sgroup">
+      <h2>快捷键</h2>
+      <p class="snote">全局生效，程序收在托盘里也能用。</p>
+      <div class="srow"><span>播放 / 暂停</span><span class="skeys"><kbd class="skey">Ctrl</kbd><kbd class="skey">Alt</kbd><kbd class="skey">Space</kbd></span></div>
+      <div class="srow"><span>上一首 / 下一首</span><span class="skeys"><kbd class="skey">Ctrl</kbd><kbd class="skey">Alt</kbd><kbd class="skey">←</kbd><kbd class="skey">→</kbd></span></div>
+      <div class="srow"><span>桌面歌词</span><span class="skeys"><kbd class="skey">Ctrl</kbd><kbd class="skey">Alt</kbd><kbd class="skey">L</kbd></span></div>
+      <div class="srow"><span>收起 / 唤回</span><span class="sdimb">最小化进托盘，左键托盘图标唤回</span></div>
+    </section>
+
+    <section class="sgroup">
+      <h2>曲库</h2>
+      <div class="srow"><span>已收录</span><b class="tnum">${lib().length} 首</b></div>
+      <div class="srow"><span>添加音乐</span>
+        <div class="seg">
+          <button class="seg__btn" data-act="scan">扫描文件夹</button>
+          <button class="seg__btn" data-act="open-files">打开文件</button>
+        </div>
+      </div>
+      ${window.DMExp ? `<div class="ssub">导入与扫描</div>${DMExp.rows('library')}` : ''}
+    </section>
+
+    <section class="sgroup">
+      <h2>首页问候</h2>
+      <p class="snote">“<span id="greetWordNote">${greetingWordFor(new Date().getHours())}</span>”后面那两个字随便填，最多 30 个字。字越多字号越小，实在长了会折成两行，不会撑破版心；清空就回到「亲爱的」。改完立刻生效，不用重启。</p>
+      <div class="srow"><span>你的称呼</span>
+        <input class="sinput sinput--nick" id="setNick" type="text" maxlength="30" value="${safe(helloName)}" placeholder="亲爱的" spellcheck="false" autocomplete="off" />
+      </div>
+      <div class="srow"><span>现在的样子</span><b id="nickPreview">${safe(greetingWordFor(new Date().getHours()))} ${safe(helloName)}</b></div>
+      <div class="srow"><span>改乱了</span>
+        <button class="btn btn--ghost" data-act="nick-reset">用「亲爱的」</button>
+      </div>
+    </section>
+
+    <section class="sgroup">
+      <h2>数据与备份</h2>
+      <p class="snote">重装以后默认设置当然全回到出厂值。这里可以把现在这一套装进一个预设文件带走，导回来就是原样：主题、外观、字体字号、歌词、播放栏开关、侧栏顺序、歌单、喜欢、最近播放、自定义歌词源、问候称呼——全都在这一个文件里。</p>
+      <div class="srow"><span>预设文件</span>
+        <div class="seg">
+          <button class="seg__btn" data-act="preset-export">导出预设</button>
+          <button class="seg__btn" data-act="preset-import">导入预设</button>
+        </div>
+      </div>
+      <p class="snote"><b>背景图片不在里面。</b>背景是你本机的图片素材，换个机器路径就失效了，所以预设只搬设置、不搬图；重装以后到「外观」里重新挑一次那张图就行。导入会覆盖当前的界面设置，曲库音频文件和你磁盘上的歌一概不动。</p>
+      <div class="srow"><span>恢复出厂</span>
+        <button class="seg__btn seg__btn--danger" data-act="preset-reset">恢复默认设置</button>
+      </div>
+      <p class="snote">主题、外观、字体字号、歌词、播放栏开关、侧栏顺序、歌单、喜欢、最近播放、问候称呼全部清空回出厂，<b>背景图也一起清掉</b>。听歌统计和续播记录属于你的账本，不动。</p>
+    </section>
+
+    <section class="sgroup">
+      <h2>关于</h2>
+      <div class="srow"><span>版本</span><b>梦之音乐 0.3 · 内核 NAudio + WebView2</b></div>
+      <div class="srow"><span>界面参考</span><span class="sdimb">一款第三方播放器（GPL-3.0）— 仅对齐布局与交互，未复制其源码</span></div>
+    </section>
+
+    <section class="sgroup">
+      <h2>运行时与第三方</h2>
+      <p class="snote">全部第三方均为 MIT、微软允许再分发的运行时或 SIL OFL 字体，没有一处 copyleft，程序本体可以直接闭源商用。前两项是运行必需，本机没装的话点右边按钮去官网装，本程序不会自动下载或静默安装。</p>
+      <div class="srow"><span>.NET 8 桌面运行时</span>
+        <span class="sdimb">MIT · 没装就打不开程序</span>
+        <button class="btn" data-act="open-ext" data-url="https://dotnet.microsoft.com/download/dotnet/8.0">官方下载</button>
+      </div>
+      <div class="srow"><span>WebView2 运行时</span>
+        <span class="sdimb">微软许可 · 可再分发 · Win11 自带，Win10 可能没有</span>
+        <button class="btn" data-act="open-ext" data-url="https://developer.microsoft.com/microsoft-edge/webview2/">官方下载</button>
+      </div>
+      <div class="srow"><span>NAudio 2.2.1</span><span class="sdimb">MIT · 音频解码与输出 · 已内置</span></div>
+      <div class="srow"><span>DM Sans / Playfair Display</span><span class="sdimb">SIL OFL 1.1 · 界面字体 · 已内置</span></div>
+      <div class="srow"><span>歌词工具</span><span class="sdimb">自写 · 零第三方 · 不进安装包</span></div>
+      <p class="snote">逐字歌词抓取与写标签的小工具放在仓库 tools 目录，不随安装包分发。</p>
+    </section>`;
+}
+
+/* 设置页里的「你的称呼」输入框：改一个字，首页立刻跟着变 */
+function bindHomeSettings() {
+  const inp = $('#setNick');
+  if (!inp) return;
+  inp.addEventListener('input', () => {
+    const clipped = clipHello(inp.value);
+    helloName = clipped || HELLO_DEFAULT;
+    try { localStorage.setItem(HELLO_KEY, helloName); } catch {}
+    applyHelloName();
+    const pv = $('#nickPreview');
+    if (pv) pv.textContent = `${greetingWordFor(new Date().getHours())} ${helloName}`;
+  });
+}
+
+/* ---- 搜索 ---- */
+function viewSearch(q) {
+  const kw = q.trim().toLowerCase();
+  const hits = lib().filter((t) =>
+    [t.title, t.artist, t.album].filter(Boolean).join(' ').toLowerCase().includes(kw));
+  return `
+    <header class="vhead">
+      <div><h1>搜索「${safe(q)}」</h1><p class="vhead__meta">${hits.length} 个结果</p></div>
+      ${hits.length ? '<div class="vhead__actions"><button class="btn btn--primary" data-act="play-search">播放结果</button></div>' : ''}
+    </header>
+    ${hits.length ? trackList(hits, { key: 'search' }) : '<p class="empty">没有匹配的曲目。</p>'}`;
+}
+
+/* ---- 渲染入口 ---- */
+function renderView(view) {
+  const root = $('#viewRoot');
+  const [base, arg] = view.split(':');
+  let html = '';
+  if (base === 'library') html = viewLibrary();
+  else if (base === 'artists') html = viewArtists();
+  else if (base === 'artist') html = viewArtist(arg);
+  else if (base === 'playlists') html = viewPlaylists();
+  else if (base === 'playlist') html = viewPlaylist(Number(arg));
+  else if (base === 'liked') html = viewLiked();
+  else if (base === 'recent') html = viewRecent();
+  else if (base === 'smart') html = viewSmart(Number(arg));
+  else if (base === 'smartedit') html = viewSmartEdit();
+  else if (base === 'radio') html = viewRadio();
+  else if (base === 'podcast') html = viewPodcast();
+  else if (base === 'settings') html = viewSettings();
+  else if (base === 'stats') html = viewStats();
+  else if (base === 'search') html = viewSearch(arg || '');
+  else html = `<header class="vhead"><div><h1>${VIEW_TITLE[base] || base}</h1></div></header>`;
+  root.innerHTML = html;
+  if (base === 'smartedit') updateSmartPreview();
+  if (base === 'settings') bindRailEditor();
+  if (base === 'settings' && window.DMLyricSource) window.DMLyricSource.bind();
+  if (base === 'settings') bindHomeSettings();
+}
+
+/* ---- 视图内交互 ---- */
+/* 配色里的自定义强调色：色相/饱和两个滑杆实时改，松手也不会重画面板，
+   免得拖动过程中面板被重建、滑杆跳回原位 */
+document.addEventListener('input', (e) => {
+  const t = e.target;
+  if (!t || (t.id !== 'acHue' && t.id !== 'acSat')) return;
+  const hue = document.getElementById('acHue');
+  const sat = document.getElementById('acSat');
+  if (!hue || !sat) return;
+  setCustomAccent(Number(hue.value), Number(sat.value) / 100);
+});
+
+$('#viewRoot').addEventListener('click', (e) => {
+  /* 音乐库表头：点一下排序，再点一下反向 */
+  const th = e.target.closest('[data-sort]');
+  if (th) {
+    const k = th.dataset.sort;
+    /* 升序 → 降序 → 取消，点第三下回到曲库原顺序 */
+    if (libSort.key === k) {
+      if (libSort.dir === 1) libSort.dir = -1;
+      else { libSort.key = ''; libSort.dir = 1; }
+    } else { libSort.key = k; libSort.dir = 1; }
+    saveLibSort();
+    return paintView('library');
+  }
+  /* 智能列表的删除要排在卡片点击之前，不然删完又跳进去 */
+  const sdel = e.target.closest('[data-smart-del]');
+  if (sdel) {
+    e.stopPropagation();
+    const defs = loadSmart();
+    defs.splice(Number(sdel.dataset.smartDel), 1);
+    saveSmart(defs);
+    return paintView(currentView);
+  }
+  const sruleDel = e.target.closest('[data-smart-delrule]');
+  if (sruleDel && smartDraft) {
+    smartDraft.rules.splice(Number(sruleDel.dataset.smartDelrule), 1);
+    if (!smartDraft.rules.length) smartDraft.rules.push({ field: 'artist', op: 'contains', value: '' });
+    return renderView('smartedit');
+  }
+  const sEdit = e.target.closest('[data-smart-edit]');
+  if (sEdit) {
+    const def = loadSmart()[Number(sEdit.dataset.smartEdit)];
+    if (def) {
+      smartDraft = JSON.parse(JSON.stringify(def));
+      goView('smartedit');
+    }
+    return;
+  }
+  const sCard = e.target.closest('[data-smart-card]');
+  if (sCard) return goView(`smart:${sCard.dataset.smartCard}`);
+
+  const del = e.target.closest('[data-del]');
+  if (del) {
+    e.stopPropagation();
+    const pls = loadPl();
+    pls.splice(Number(del.dataset.del), 1);
+    savePl(pls);
+    paintView(currentView);
+    return;
+  }
+  const rowLike = e.target.closest('[data-like]');
+  if (rowLike) {
+    e.stopPropagation();
+    return toggleRowLike(Number(rowLike.dataset.like), rowLike);
+  }
+  const rowAdd = e.target.closest('[data-addpl]');
+  if (rowAdd) {
+    e.stopPropagation();
+    return openPlMenu(Number(rowAdd.dataset.addpl), rowAdd);
+  }
+  const rowQueue = e.target.closest('[data-toqueue]');
+  if (rowQueue) {
+    e.stopPropagation();
+    send('queue-insert', { index: Number(rowQueue.dataset.toqueue) });
+    return;
+  }
+  const row = e.target.closest('.lrow');
+  if (row) {
+    const more = e.target.closest('[data-detail]');
+    if (more) { e.stopPropagation(); return openDetail(Number(more.dataset.detail)); }
+    const list = row.closest('.llist');
+    const key = list?.dataset.list;
+    const i = Number(row.dataset.i);
+    let items = [];
+    if (key === 'lib') items = libSorted();
+    else if (key === 'liked') items = likedTracks();
+    else if (key === 'recent') items = recentTracks();
+    else if (key === 'smart') {
+      const def = loadSmart()[Number(list.dataset.si)];
+      items = def ? smartTracks(def) : [];
+    }
+    else if (key === 'artist') items = lib().filter((t) => artistOf(t) === currentView.split(':')[1]);
+    else if (key === 'search') {
+      const q = currentSearch.toLowerCase();
+      items = lib().filter((t) => [t.title, t.artist, t.album].filter(Boolean).join(' ').toLowerCase().includes(q));
+    } else if (key === 'pod') items = lib().filter((t) => (t.durationMs || 0) >= 15 * 60 * 1000);
+    else if (key === 'pl') {
+      const pl = loadPl()[Number(currentView.split(':')[1])];
+      items = pl ? pl.keys.map((k) => lib().find((t) => `${t.title}||${t.artist || ''}` === k)).filter(Boolean) : [];
+    }
+    const target = items[i];
+    const abs = lib().indexOf(target);
+    if (abs >= 0) playIndices([abs, ...items.slice(i + 1).map((t) => lib().indexOf(t))]);
+    return;
+  }
+
+  const acard = e.target.closest('[data-artist]');
+  if (acard) return goView(`artist:${acard.dataset.artist}`);
+
+  const smart = e.target.closest('[data-smart]');
+  if (smart) return goView(smart.dataset.smart);
+
+  const pcard = e.target.closest('[data-pl]');
+  if (pcard && !e.target.closest('[data-del]')) return goView(`playlist:${pcard.dataset.pl}`);
+
+  const ra = e.target.closest('[data-radio-album]');
+  if (ra) {
+    const a = ra.dataset.radioAlbum;
+    return playIndices(lib().map((t, i) => (t.album === a ? i : -1)).filter((i) => i >= 0));
+  }
+  const rr = e.target.closest('[data-radio-artist]');
+  if (rr) {
+    const a = rr.dataset.radioArtist;
+    return playIndices(lib().map((t, i) => (artistOf(t) === a ? i : -1)).filter((i) => i >= 0));
+  }
+
+  const act = e.target.closest('[data-act]');
+  if (!act) return;
+  const a = act.dataset.act;
+  if (a.startsWith('nav:')) return goView(a.slice(4));
+  if (a === 'play-lib') return playIndices(libSorted().map((t) => lib().indexOf(t)));
+  if (a === 'lib-sort') {
+    openSortMenu(act, libSort, (key, dir) => {
+      libSort = { key, dir };
+      saveLibSort();
+      const page = $('#pageOther');
+      const keep = page ? page.scrollTop : 0;
+      renderView('library');
+      if (page) page.scrollTop = keep;
+    }, { allowDefault: true, title: '音乐库排序' });
+    return;
+  }
+  if (a === 'smart-new') {
+    smartDraft = {
+      id: '', name: '新智能列表', match: 'all',
+      rules: [{ field: 'artist', op: 'contains', value: '' }],
+      sort: 'title', dir: 'asc',
+    };
+    return goView('smartedit');
+  }
+  if (a === 'smart-addrule') {
+    if (!smartDraft) return;
+    smartDraft.rules.push({ field: 'artist', op: 'contains', value: '' });
+    renderView('smartedit');
+    return;
+  }
+  if (a.startsWith('smart-match:')) {
+    if (!smartDraft) return;
+    smartDraft.match = a.split(':')[1] === 'any' ? 'any' : 'all';
+    renderView('smartedit');
+    return;
+  }
+  if (a.startsWith('smart-sort:')) {
+    if (!smartDraft) return;
+    smartDraft.sort = a.slice(11);
+    renderView('smartedit');
+    return;
+  }
+  if (a.startsWith('smart-dir:')) {
+    if (!smartDraft) return;
+    smartDraft.dir = a.slice(10) === 'desc' ? 'desc' : 'asc';
+    renderView('smartedit');
+    return;
+  }
+  if (a === 'smart-save') {
+    if (!smartDraft) return goView('playlists');
+    const rules = (smartDraft.rules || []).filter((r) => r && r.field && (
+      r.field === 'liked' || r.field === 'lossless' || String(r.value || '').trim() !== ''));
+    const def = {
+      id: smartDraft.id || `sl${Date.now().toString(36)}`,
+      name: (smartDraft.name || '').trim() || '未命名智能列表',
+      match: smartDraft.match === 'any' ? 'any' : 'all',
+      rules,
+      sort: smartDraft.sort || '',
+      dir: smartDraft.dir === 'desc' ? 'desc' : 'asc',
+    };
+    const defs = loadSmart();
+    const at = defs.findIndex((x) => x.id === def.id);
+    if (at >= 0) defs[at] = def; else defs.push(def);
+    saveSmart(defs);
+    smartDraft = null;
+    return goView('playlists');
+  }
+  if (a === 'play-smart') {
+    const def = loadSmart()[Number(act.dataset.i)];
+    if (!def) return;
+    return playIndices(smartTracks(def).map((t) => lib().indexOf(t)).filter((x) => x >= 0));
+  }
+  if (a === 'play-liked') {
+    const keys = liked;
+    return playIndices(lib().map((t, i) => (keys.has(`${t.title}||${t.artist || ''}`) ? i : -1)).filter((i) => i >= 0));
+  }
+  if (a === 'recent-clear') {
+    recentList = [];
+    try { localStorage.setItem(RECENT_KEY, '[]'); } catch {}
+    return paintView('recent');
+  }
+  if (a === 'shuffle-lib') {
+    const idx = lib().map((_, i) => i).sort(() => Math.random() - 0.5);
+    return playIndices(idx);
+  }
+  if (a === 'scan') return send('open-folder');
+  if (a === 'open-files') return send('open-files');
+  if (a === 'play-artist') {
+    const name = act.dataset.name;
+    return playIndices(lib().map((t, i) => (artistOf(t) === name ? i : -1)).filter((i) => i >= 0));
+  }
+  if (a === 'radio-all') {
+    const idx = lib().map((_, i) => i).sort(() => Math.random() - 0.5).slice(0, 40);
+    return playIndices(idx);
+  }
+  if (a === 'play-search') {
+    const q = currentSearch.toLowerCase();
+    return playIndices(lib().map((t, i) =>
+      ([t.title, t.artist, t.album].filter(Boolean).join(' ').toLowerCase().includes(q) ? i : -1)).filter((i) => i >= 0));
+  }
+  if (a === 'play-pl') {
+    const pl = loadPl()[Number(act.dataset.pl)];
+    if (!pl) return;
+    return playIndices(pl.keys.map((k) => lib().findIndex((t) => `${t.title}||${t.artist || ''}` === k)).filter((i) => i >= 0));
+  }
+  if (a === 'pl-new') {
+    const name = window.prompt('新播放列表名字', `新列表 ${loadPl().length + 1}`);
+    if (!name) return;
+    const pls = loadPl();
+    pls.push({ name, keys: [] });
+    savePl(pls);
+    return paintView('playlists');
+  }
+  if (a === 'pl-from-queue') {
+    const keys = state.items.map((t) => `${t.title}||${t.artist || ''}`);
+    if (!keys.length) return;
+    const pls = loadPl();
+    pls.push({ name: `队列 ${new Date().getMonth() + 1}/${new Date().getDate()}`, keys });
+    savePl(pls);
+    return paintView('playlists');
+  }
+  if (a === 'theme:light') return setLight(true), paintView('settings');
+  if (a === 'theme:dark') return setLight(false), paintView('settings');
+  if (a.startsWith('theme-set:')) {
+    if (window.DMTheme) window.DMTheme.apply(a.slice(10), true);
+    return paintView('settings');
+  }
+  if (a === 'rail:show') return setRail(false), paintView('settings');
+  if (a === 'rail:hide') return setRail(true), paintView('settings');
+  if (a === 'nick-reset') {
+    setHelloName(HELLO_DEFAULT);
+    const page = $('#pageOther');
+    const keep = page ? page.scrollTop : 0;
+    renderView('settings');
+    if (page) page.scrollTop = keep;
+    return;
+  }
+  if (a.startsWith('lyric-align:')) {
+    setLyricAlign(a.slice(12));
+    const page = $('#pageOther');
+    const keep = page ? page.scrollTop : 0;
+    renderView('settings');
+    if (page) page.scrollTop = keep;
+    return;
+  }
+  if (a.startsWith('accent-from:')) {
+    setAccentFrom(a.slice(12));
+    const page = $('#pageOther');
+    const keep = page ? page.scrollTop : 0;
+    renderView('settings');
+    if (page) page.scrollTop = keep;
+    return;
+  }
+  if (a.startsWith('accent-pick:')) {
+    const parts = a.slice(12).split(':');
+    setCustomAccent(parseFloat(parts[0]), parseFloat(parts[1]));
+    const page = $('#pageOther');
+    const keep = page ? page.scrollTop : 0;
+    renderView('settings');
+    if (page) page.scrollTop = keep;
+    return;
+  }
+  if (a.startsWith('exp:')) {
+    const parts = a.split(':');
+    const key = parts[1];
+    const val = parts.slice(2).join(':');
+    if (window.DMExp) {
+      if (key === 'ctl') DMExp.set('ctl', val);
+      else if (key === 'center' || key === 'karaoke' || key === 'longnote' ||
+               key === 'ignoreArt' || key === 'scanOnStart') DMExp.set(key, null);
+      else DMExp.set(key, val);
+    }
+    const page = $('#pageOther');
+    const keep = page ? page.scrollTop : 0;
+    renderView('settings');
+    if (page) page.scrollTop = keep;
+    /* 「忽略冠词」改完，当前列表页的排序也跟着变 */
+    if (key === 'ignoreArt' && currentView && currentView !== 'settings') renderView(currentView);
+    return;
+  }
+  if (a === 'rescan') { send('rescan'); return modeToast('正在重新扫描音乐库…'); }
+  if (a === 'dupes') { send('dupes'); return modeToast('正在比对重复文件…'); }
+  if (a === 'go-stats') { return goView('stats'); }
+  if (a === 'preset-export') {
+    /* 把所有 dm.* 交给宿主写盘。背景图（dm.clear.wall）不交，
+       它存的是本机素材，搬走也用不了，宿主导出时也会再剔一遍 */
+    const ls = {};
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k || !k.startsWith('dm.') || k === 'dm.clear.wall') continue;
+        ls[k] = localStorage.getItem(k) ?? '';
+      }
+    } catch (e) { return modeToast('读不到本机设置：' + e.message); }
+    send('export-preset', { ls });
+    return;
+  }
+  if (a === 'preset-import') { send('import-preset'); return; }
+  if (a === 'preset-reset') {
+    /* 清设置是不可逆的，两下确认：第一下把按钮变成「确认」，5 秒内不点就自己退回去 */
+    if (act.dataset.armed !== '1') {
+      act.dataset.armed = '1';
+      act.classList.add('is-armed');
+      act.innerHTML = '再点一次，确认清空';
+      clearTimeout(resetArmTimer);
+      resetArmTimer = setTimeout(() => {
+        act.dataset.armed = '';
+        act.classList.remove('is-armed');
+        act.innerHTML = '恢复默认设置';
+      }, 5000);
+      return modeToast('再点一次才会清空设置；背景图也会一起清掉');
+    }
+    clearTimeout(resetArmTimer);
+    try {
+      const keys = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('dm.')) keys.push(k);
+      }
+      keys.forEach((k) => localStorage.removeItem(k));
+    } catch (e) { return modeToast('清不掉：' + e.message); }
+    modeToast('已恢复默认设置');
+    setTimeout(() => location.reload(), 700);
+    return;
+  }
+  if (a === 'session-clear') {
+    send('session-clear');
+    return;
+  }
+  if (a === 'reveal-at') {
+    const p = act.dataset.path;
+    if (p) send('reveal-path', { path: p });
+    return;
+  }
+  if (a.startsWith('pref:')) {
+    const parts = a.split(':');
+    const key = parts[1];
+    const val = parts[2] === '1';
+    if (!(key in prefs) || prefs[key] === val) return;
+    /* 先按点击的值切过去，宿主回推后以回推为准（比如注册表写失败会翻回来） */
+    prefs[key] = val;
+    const page = $('#pageOther');
+    const keep = page ? page.scrollTop : 0;
+    renderView('settings');
+    if (page) page.scrollTop = keep;
+    send('prefs', { patch: { [key]: val } });
+    return;
+  }
+  if (a.startsWith('rail-eye:')) {
+    const id = a.slice(9);
+    const cfg = loadRailCfg();
+    cfg.hidden = cfg.hidden.includes(id) ? cfg.hidden.filter((x) => x !== id) : cfg.hidden.concat([id]);
+    saveRailCfg(cfg);
+    renderRail();
+    const page = $('#pageOther');
+    const keep = page ? page.scrollTop : 0;
+    renderView('settings');
+    if (page) page.scrollTop = keep;
+    return;
+  }
+  if (a === 'rail-reset') {
+    try { localStorage.removeItem(RAIL_KEY); } catch {}
+    renderRail();
+    const page = $('#pageOther');
+    const keep = page ? page.scrollTop : 0;
+    renderView('settings');
+    if (page) page.scrollTop = keep;
+    return;
+  }
+  if (a === 'dp-play') { playIndices([dpIndex]); return closeDetail(); }
+  if (a === 'dp-reveal') {
+    const t = lib()[dpIndex];
+    if (t && t.path) send('reveal-path', { path: t.path });
+    return;
+  }
+  if (a === 'dp-lyric') return send('desktop-lyric');
+  if (a === 'dp-current') {
+    setInfoPop(false);
+    const i = detailIndexOfCurrent();
+    if (i >= 0) openDetail(i);
+    return;
+  }
+  if (a.startsWith('mode:')) {
+    const v = a.slice(5);
+    applyMode(v === 'seq' ? 0 : Number(v));
+    return;
+  }
+});
+
+$('#viewRoot').addEventListener('input', (e) => {
+  if (e.target.id === 'setVol') {
+      const n = document.getElementById('setVolNum');
+      if (n) n.textContent = Math.round(Number(e.target.value)) + '%';
+      return setVolume(Number(e.target.value));
+    }
+  const f = e.target.dataset.f;
+  if (!f || !smartDraft) return;
+  if (f === 'name') smartDraft.name = e.target.value;
+  else if (f === 'value') {
+    const ri = Number(e.target.dataset.ri);
+    if (smartDraft.rules[ri]) smartDraft.rules[ri].value = e.target.value;
+  }
+  updateSmartPreview();
+});
+
+/* 下拉框换值：字段变了操作符列表也得跟着换，所以直接重画表单 */
+$('#viewRoot').addEventListener('change', (e) => {
+  const f = e.target.dataset.f;
+  if (!f || !smartDraft) return;
+  const ri = Number(e.target.dataset.ri);
+  if (f === 'field' && smartDraft.rules[ri]) {
+    smartDraft.rules[ri].field = e.target.value;
+    const ops = opListOf(e.target.value);
+    smartDraft.rules[ri].op = ops.length ? ops[0][0] : '';
+    if (e.target.value === 'liked' || e.target.value === 'lossless') smartDraft.rules[ri].value = '';
+    renderView('smartedit');
+  } else if (f === 'op' && smartDraft.rules[ri]) {
+    smartDraft.rules[ri].op = e.target.value;
+    updateSmartPreview();
+  }
+});
+
+/* ---------------- 首页「为你推荐」 ----------------
+   纯本地：喜欢 + 最近播放推出口味，再从曲库挑同艺人、同专辑、高规格、长尾四类。
+   同一个种子算出来是同一批，点「换一批」换种子重算。不联网、不改文件。 */
+const REC_SEED_KEY = 'dm.rec.seed';
+let recSeed = 0;
+let recList = [];
+
+try { recSeed = Number(localStorage.getItem(REC_SEED_KEY) || 0) || 0; } catch { recSeed = 0; }
+
+/* mulberry32：小而稳的伪随机，同种子同结果 */
+function recRand() {
+  recSeed = (recSeed + 0x6D2B79F5) | 0;
+  let t = Math.imul(recSeed ^ (recSeed >>> 15), 1 | recSeed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+function buildRecs(force) {
+  const L = lib();
+  if (!L.length) { recList = []; return; }
+  if (!force && recList.length) return;
+  if (!recSeed) recSeed = (Date.now() % 2147483647) | 0;
+
+  const picked = [];
+  const used = new Set();
+  const take = (t, why) => {
+    if (!t) return false;
+    const k = t.path || `${t.title}||${t.artist || ''}`;
+    if (used.has(k)) return false;
+    used.add(k);
+    picked.push({ t, i: L.indexOf(t), why });
+    return true;
+  };
+
+  /* 口味权重：喜欢 3 分；最近播放按新旧 0.6~2.4 分 */
+  const w = new Map();
+  const bump = (a, v) => { if (a && a !== '未知艺人') w.set(a, (w.get(a) || 0) + v); };
+  likedTracks().forEach((t) => bump(artistOf(t), 3));
+  recentList.slice(0, 40).forEach((r, k) => {
+    const t = L.find((x) => `${x.title}||${x.artist || ''}` === r.key);
+    if (t) bump(artistOf(t), Math.max(0.6, 2.4 - k * 0.05));
+  });
+  const topArtists = [...w.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map((x) => x[0]);
+
+  /* 1) 口味：同艺人里挑最近没放过的 */
+  const playedKeys = new Set(recentList.map((r) => r.key));
+  for (const a of topArtists) {
+    if (picked.length >= 4) break;
+    const pool = L.filter((t) => artistOf(t) === a && !playedKeys.has(`${t.title}||${t.artist || ''}`));
+    if (pool.length) take(pool[Math.floor(recRand() * pool.length)], `你常听 ${a}`);
+  }
+
+  /* 2) 顺着最近播过的专辑铺开 */
+  for (const r of recentList.slice(0, 6)) {
+    if (picked.length >= 7) break;
+    const t = L.find((x) => `${x.title}||${x.artist || ''}` === r.key);
+    if (!t || !t.album) continue;
+    const same = L.filter((x) => x.album === t.album && x !== t);
+    if (same.length) take(same[Math.floor(recRand() * same.length)], `《${t.album}》里的另一首`);
+  }
+
+  /* 3) 一张高规格（24 bit 及以上）垫底 */
+  if (picked.length < 5) {
+    const hifi = L.filter((t) => (t.bits || 0) >= 24
+      && !used.has(t.path || `${t.title}||${t.artist || ''}`));
+    if (hifi.length) take(hifi[Math.floor(recRand() * hifi.length)], '24 bit 母带规格');
+  }
+
+  /* 4) 长尾兜底，补到 9 首（1 首进左侧大卡，余下 8 首正好铺满 4×2 网格） */
+  let guard = 0;
+  while (picked.length < 9 && guard++ < 300) {
+    take(L[Math.floor(recRand() * L.length)], '换换口味');
+  }
+
+  recList = picked.filter((x) => x.i >= 0).slice(0, 9);
+}
+
+/* ============================================================
+   首页「为你推荐」—— 直接铺在页面上，不再弹浮层
+   ============================================================ */
+function renderRecs() {
+  const box = $('#homeRecs');
+  const body = $('#recBody');
+  if (!box || !body) return;
+  if (!recList.length) { box.hidden = true; return; }
+  box.hidden = false;
+
+  const count = $('#recCount');
+  if (count) count.textContent = `· 共 ${recList.length} 首`;
+
+  const hero = recList[0];
+  const heroCov = coverCache.get(hero.i);
+  const cells = recList.slice(1).map((x, k) => {
+    const cov = coverCache.get(x.i);
+    return `
+      <button class="reccell" data-reci="${k + 1}">
+        <span class="reccell__art${cov ? '' : ' reccell__art--ph'}" data-reccover="${x.i}"${cov ? ` style="background-image:url('${cov}')"` : ''}></span>
+        <b>${safe(x.t.title)}</b>
+        <small>${safe(artistOf(x.t))}</small>
+      </button>`;
+  }).join('');
+
+  body.innerHTML = `
+    <div class="recs__hero">
+      <button class="recs__cover${heroCov ? '' : ' recs__cover--ph'}" data-rect="play" data-reccover="${hero.i}"${heroCov ? ` style="background-image:url('${heroCov}')"` : ''}>
+        <span class="recs__play"><svg viewBox="0 0 24 24"><path d="M8 5.5 18 12 8 18.5z"/></svg></span>
+      </button>
+      <h4 class="recs__title">${safe(hero.t.title)}</h4>
+      <p class="recs__artist">${safe(artistOf(hero.t))}${hero.t.album ? ' · ' + safe(hero.t.album) : ''}</p>
+      <p class="recs__why">${safe(hero.why)}</p>
+    </div>
+    <div class="recs__grid">${cells}</div>`;
+
+  askRecCovers();
+}
+
+/* 没缓存的封面主动要一张（网格和左侧大卡共用一份缓存）
+   之前那套 asked 集合只增不减，某次请求丢了那张封面就永远补不回来 —— 改成带超时的待办表 */
+function needCover(idx) {
+  if (coverCache.has(idx)) return;
+  const t = coverPendingAt.get(idx);
+  if (t && Date.now() - t < 5000) return;
+  coverPendingAt.set(idx, Date.now());
+  send('get-cover', { index: idx });
+}
+
+function askRecCovers() {
+  recList.forEach((x) => needCover(x.i));
+}
+
+/* 后端回封面时就地贴，不整块重绘，免得 hover 状态和滚动位置乱跳 */
+function applyRecCover(index) {
+  const src = coverCache.get(index);
+  if (!src) return;
+  $$(`[data-reccover="${index}"]`).forEach((n) => {
+    n.style.backgroundImage = `url('${src}')`;
+    n.classList.remove('recs__cover--ph', 'reccell__art--ph');
+  });
+}
+
+$('#homeRecs')?.addEventListener('click', (e) => {
+  if (e.target.closest('[data-rect="again"]')) {
+    recSeed = (Date.now() % 2147483647) | 0;
+    try { localStorage.setItem(REC_SEED_KEY, String(recSeed)); } catch {}
+    buildRecs(true);
+    renderRecs();
+    return;
+  }
+  if (e.target.closest('[data-rect="play"]')) return playIndices(recList.map((x) => x.i));
+
+  const cell = e.target.closest('[data-reci]');
+  if (cell) {
+    const k = Number(cell.dataset.reci);
+    const seq = recList.slice(k).map((x) => x.i);
+    return playIndices(seq.length ? seq : recList.map((x) => x.i));
+  }
+});
+
+/* 侧栏按钮按用户自定义的顺序首绘（设置还没打开过也要正确） */
+renderRail();
+
+/* 歌词对齐 / 强调色来源：开机就把用户上次的口味接上 */
+applyLyricAlign();
+applyCoverAccent();
+
+/* 调试：把 JS 错误显示出来 */
+window.addEventListener('error', (e) => {
+  let el = document.getElementById('jsErr');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'jsErr';
+    el.style.cssText = 'position:fixed;left:0;bottom:0;z-index:99999;background:#c22;color:#fff;font:12px/1.5 monospace;padding:6px 10px;max-width:100%;white-space:pre-wrap';
+    document.body.appendChild(el);
+  }
+  el.textContent = (e.message || 'error') + '  @ ' + String(e.filename || '').split('/').pop() + ':' + e.lineno;
+});
+

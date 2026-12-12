@@ -1,0 +1,128 @@
+/* ==================================================================
+   梦之音乐 · 主题选择器（themes.js）
+   ------------------------------------------------------------------
+   14 套主题，浅色 6 / 深色 8，色相与明暗一并定义在 themes.css。
+   这个文件只做三件事：
+     1) 把 id 写到 <body data-theme>，并把明暗类切对；
+     2) 记住用户选择（localStorage）；
+     3) 渲染设置页里那排色卡。
+
+   设计约束：主题必须能跟皮肤自由组合，所以这里绝不碰 data-skin，
+   也不碰任何形状/间距相关的 token。
+   ================================================================== */
+(function () {
+  'use strict';
+
+  var KEY = 'dm.theme';
+
+  // 这里只留语义：id / 名称 / 明暗。所有颜色（含色卡小样的底色）
+  // 都由 themes.css 里 accnet 的推导规则现算，不在 JS 里存任何色值。
+  var THEMES = [
+    // ── 浅色 ──
+    { id: 'default', name: '翡翠', tag: '浅色', mode: 'light' },
+    { id: 'midnight-light', name: '子夜', tag: '浅色', mode: 'light' },
+    { id: 'sunset-light', name: '日落', tag: '浅色', mode: 'light' },
+    { id: 'lavender-light', name: '薰衣草', tag: '浅色', mode: 'light' },
+    { id: 'crimson-light', name: '绯红', tag: '浅色', mode: 'light' },
+    { id: 'ocean-light', name: '海洋', tag: '浅色', mode: 'light' },
+    // ── 深色 ──
+    { id: 'default-dark', name: '翡翠', tag: '深色', mode: 'dark' },
+    { id: 'oled', name: '纯黑', tag: '深色', mode: 'dark' },
+    { id: 'midnight', name: '子夜', tag: '深色', mode: 'dark' },
+    { id: 'sunset', name: '日落', tag: '深色', mode: 'dark' },
+    { id: 'lavender', name: '薰衣草', tag: '深色', mode: 'dark' },
+    { id: 'crimson', name: '绯红', tag: '深色', mode: 'dark' },
+    { id: 'ocean', name: '海洋', tag: '深色', mode: 'dark' },
+    { id: 'neon', name: '霓虹', tag: '深色', mode: 'dark' }
+  ];
+
+  // 明暗成对关系（对齐原版 sun/moon 的对翻逻辑）
+  var PAIR = {
+    'default': 'default-dark', 'default-dark': 'default',
+    'midnight-light': 'midnight', 'midnight': 'midnight-light',
+    'sunset-light': 'sunset', 'sunset': 'sunset-light',
+    'lavender-light': 'lavender', 'lavender': 'lavender-light',
+    'crimson-light': 'crimson', 'crimson': 'crimson-light',
+    'ocean-light': 'ocean', 'ocean': 'ocean-light'
+  };
+
+  var DEFAULT_ID = 'default-dark';
+  var current = DEFAULT_ID;
+
+  function byId(id) {
+    for (var i = 0; i < THEMES.length; i++) if (THEMES[i].id === id) return THEMES[i];
+    return null;
+  }
+
+  function apply(id, persist) {
+    var t = byId(id) || byId(DEFAULT_ID);
+    current = t.id;
+    document.body.dataset.theme = t.id;
+    // 明暗跟着主题走，保证 body.light 与主题色一致
+    document.body.classList.toggle('light', t.mode === 'light');
+    if (persist !== false) {
+      try { localStorage.setItem(KEY, t.id); localStorage.setItem('dm.light', t.mode === 'light' ? '1' : '0'); } catch (e) {}
+    }
+    // 波形用的是 --accent，换主题后要重画一遍才不变色
+    try {
+      if (typeof applyCoverAccent === 'function') applyCoverAccent();
+    } catch (e) {}
+    try {
+      if (typeof drawWave === 'function') drawWave();
+      if (typeof drawNpWave === 'function') drawNpWave();
+    } catch (e) {}
+    syncCards();
+    /* 通知视觉层（配色预设要让位，否则两套色打架）；用 try 兜住旧缓存 */
+    try {
+      document.dispatchEvent(new CustomEvent('dm:theme', { detail: { id: t.id, mode: t.mode } }));
+    } catch (e) {}
+  }
+
+  /** 顶栏太阳/月亮或设置页深浅段位：切到同色系的另一明暗档 */
+  function followMode(onLight) {
+    var t = byId(current);
+    if (!t) return;
+    if ((t.mode === 'light') === !!onLight) return; // 已经对了
+    var next = PAIR[t.id];
+    // oled / neon 没有浅色对应，退回默认档
+    if (!next) next = onLight ? 'default' : 'default-dark';
+    apply(next, true);
+  }
+
+  function syncCards() {
+    var nodes = document.querySelectorAll('.theme-card');
+    for (var i = 0; i < nodes.length; i++) {
+      nodes[i].classList.toggle('is-on', nodes[i].dataset.themeId === current);
+    }
+  }
+
+  /** 设置页里那排色卡 */
+  function render() {
+    var cards = THEMES.map(function (t) {
+      var on = t.id === current ? ' is-on' : '';
+      return '<button class="theme-card' + on + '" data-act="theme-set:' + t.id + '" data-theme-id="' + t.id + '">' +
+        '<span class="theme-card__sw"></span>' +
+        '<span class="theme-card__name">' + t.name + '</span>' +
+        '<span class="theme-card__tag">' + t.tag + '</span>' +
+        '</button>';
+    }).join('');
+    return '<div class="theme-grid">' + cards + '</div>';
+  }
+
+  // 启动：恢复上次选择
+  try {
+    var saved = localStorage.getItem(KEY);
+    if (saved && byId(saved)) apply(saved, false);
+    else apply(document.body.classList.contains('light') ? 'default' : DEFAULT_ID, false);
+  } catch (e) {
+    apply(DEFAULT_ID, false);
+  }
+
+  window.DMTheme = {
+    list: THEMES,
+    apply: apply,
+    followMode: followMode,
+    render: render,
+    get current() { return current; }
+  };
+})();

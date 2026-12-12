@@ -1,0 +1,299 @@
+/* ==================================================================
+   梦之音乐 · 主题层（themes.css）
+   ------------------------------------------------------------------
+   这里不再出现任何"别人调好的底色数值"。
+
+   每套主题只声明三样：强调色相、强调色加深档、染色强度。
+   页面底色与三级面板，全部由强调色混进本项目自定的中性基色现算。
+
+   顺带解决另一个问题：以后想把品牌色从翡翠绿换成别的，
+   只改 --theme-accent 一处，整套底色 / 光晕 / 面板台阶会一起换色系，
+   不用再手调 14 组 hex。
+
+   变量契约：
+     --theme-accent        强调色主档
+     --theme-accent-strong 强调色加深档（浅底上做文字/图标）
+     --theme-accent-ink    压在强调色上的前景色
+     --theme-bg            页面底色        ← 推导
+     --theme-surface       一级面板        ← 推导
+     --theme-surface-2     二级/悬浮面板   ← 推导
+   ================================================================== */
+
+/* ---------------- 一、中性基色（本项目自定） ---------------- */
+body {
+  --base-0: #0e0f13;   /* 页面底：冷调近黑 */
+  --base-1: #16181d;   /* 一级面板：抬一档 */
+  --base-2: #1d2026;   /* 二级面板：再抬一档 */
+  --paper-0: #fafafb;  /* 浅色纸 */
+  --paper-2: #eef0f3;  /* 浅色凹槽 */
+
+  /* 染色强度：每套主题可覆写，浓度越高底色越带色相 */
+  --tint-bg: 9%;
+  --tint-panel: 8%;
+
+  --theme-accent: oklch(0.696 0.17 162.48);
+  --theme-accent-strong: oklch(0.596 0.145 163.225);
+  --theme-accent-ink: #0a0b0f;
+
+  /* 底色三档 = 强调色 × 中性基色 */
+  --theme-bg: color-mix(in oklab, var(--theme-accent) var(--tint-bg), var(--base-0));
+  --theme-surface: color-mix(in oklab, var(--theme-accent) var(--tint-panel), var(--base-1));
+  --theme-surface-2: color-mix(in oklab, var(--theme-accent) var(--tint-panel), var(--base-2));
+
+  /* 浮层染色档：侧栏 / 播放条 / 标题栏用。
+     面板那档只有 8%，深底上换个色相几乎看不出来，整条栏像是没跟着主题走，
+     所以这里单独把浓度放大到约 2.6 倍，色相才立得住。 */
+  --theme-panel: color-mix(in oklab, var(--theme-accent) calc(var(--tint-panel) * 2.6), var(--base-1));
+  /* 最深一档：原来写死的灰，现在也跟着主题走 */
+  --surface-0: color-mix(in oklab, var(--theme-accent) var(--tint-panel), var(--base-0));
+
+  /* 老 token 跟着一起走，避免两套变量打架 */
+  --bg: var(--theme-bg);
+  --surface: var(--theme-surface);
+  --surface-2: var(--theme-surface-2);
+}
+
+/* 浅色：纸色打底，凹槽用放大后的染色强度压深 */
+body.light,
+body[data-theme$="-light"] {
+  --theme-bg: color-mix(in oklab, var(--theme-accent) var(--tint-bg), var(--paper-0));
+  --theme-surface: #fff;
+  --theme-surface-2: color-mix(in oklab, var(--theme-accent) calc(var(--tint-bg) * 1.7), var(--paper-2));
+  --theme-accent-ink: #0a0b0f;
+  /* 浅底上浮层用半透明白，只留一点主题味，不然会脏 */
+  --theme-panel: color-mix(in oklab, var(--theme-accent) calc(var(--tint-bg) * 1.2), #ffffff);
+  --surface-0: #ffffff;
+}
+
+/* ================================================================
+   二、深色 8 套 · 只给色相与浓度
+   ================================================================ */
+
+/* 翡翠 */
+body[data-theme="default-dark"],
+.theme-card[data-theme-id="default-dark"] {
+  --theme-accent: oklch(0.696 0.17 162.48);
+  --theme-accent-strong: oklch(0.596 0.145 163.225);
+  --tint-bg: 9%;
+}
+
+/* 纯黑 —— 面板只抬一个肉眼可辨的台阶，底色是物理极值不参与推导 */
+body[data-theme="oled"],
+.theme-card[data-theme-id="oled"] {
+  --theme-accent: oklch(0.696 0.17 162.48);
+  --theme-accent-strong: oklch(0.596 0.145 163.225);
+}
+body[data-theme="oled"] {
+  --theme-bg: #000;
+  --theme-surface: #000;
+  --theme-surface-2: color-mix(in oklab, var(--theme-accent) 6%, #06070a);
+  /* 纯黑就纯到底，浮层和深档都不参与染色推导 */
+  --theme-panel: #000;
+  --surface-0: #000;
+}
+
+/* 子夜 · 靛蓝 */
+body[data-theme="midnight"],
+.theme-card[data-theme-id="midnight"] {
+  --theme-accent: oklch(0.585 0.233 277.117);
+  --theme-accent-strong: oklch(0.511 0.262 276.966);
+  --tint-bg: 12%;
+}
+
+/* 日落 · 琥珀 */
+body[data-theme="sunset"],
+.theme-card[data-theme-id="sunset"] {
+  --theme-accent: oklch(0.769 0.188 70.08);
+  --theme-accent-strong: oklch(0.666 0.179 58.318);
+  --tint-bg: 13%;
+}
+
+/* 薰衣草 · 紫罗兰 */
+body[data-theme="lavender"],
+.theme-card[data-theme-id="lavender"] {
+  --theme-accent: oklch(0.606 0.25 292.717);
+  --theme-accent-strong: oklch(0.541 0.281 293.009);
+  --tint-bg: 12%;
+}
+
+/* 绯红 · 玫瑰 */
+body[data-theme="crimson"],
+.theme-card[data-theme-id="crimson"] {
+  --theme-accent: oklch(0.645 0.246 16.439);
+  --theme-accent-strong: oklch(0.586 0.253 17.585);
+  --tint-bg: 11%;
+}
+
+/* 海洋 · 天蓝 */
+body[data-theme="ocean"],
+.theme-card[data-theme-id="ocean"] {
+  --theme-accent: oklch(0.685 0.169 237.323);
+  --theme-accent-strong: oklch(0.588 0.158 241.966);
+  --tint-bg: 11%;
+}
+
+/* 霓虹 · 洋红（只在深色下成立） */
+body[data-theme="neon"],
+.theme-card[data-theme-id="neon"] {
+  --theme-accent: oklch(0.667 0.295 322.15);
+  --theme-accent-strong: oklch(0.591 0.293 322.896);
+  --tint-bg: 14%;
+}
+
+/* ================================================================
+   三、浅色 6 套 · 同一批色相，换浓度
+   ================================================================ */
+
+body[data-theme="default"],
+.theme-card[data-theme-id="default"] {
+  --theme-accent: oklch(0.696 0.17 162.48);
+  --theme-accent-strong: oklch(0.508 0.118 165.612);
+  --tint-bg: 4%;
+}
+
+body[data-theme="midnight-light"],
+.theme-card[data-theme-id="midnight-light"] {
+  --theme-accent: oklch(0.585 0.233 277.117);
+  --theme-accent-strong: oklch(0.457 0.24 277.023);
+  --tint-bg: 12%;
+}
+
+body[data-theme="sunset-light"],
+.theme-card[data-theme-id="sunset-light"] {
+  --theme-accent: oklch(0.769 0.188 70.08);
+  --theme-accent-strong: oklch(0.555 0.163 48.998);
+  --tint-bg: 15%;
+}
+
+body[data-theme="lavender-light"],
+.theme-card[data-theme-id="lavender-light"] {
+  --theme-accent: oklch(0.606 0.25 292.717);
+  --theme-accent-strong: oklch(0.491 0.27 292.581);
+  --tint-bg: 12%;
+}
+
+body[data-theme="crimson-light"],
+.theme-card[data-theme-id="crimson-light"] {
+  --theme-accent: oklch(0.645 0.246 16.439);
+  --theme-accent-strong: oklch(0.514 0.222 16.935);
+  --tint-bg: 12%;
+}
+
+body[data-theme="ocean-light"],
+.theme-card[data-theme-id="ocean-light"] {
+  --theme-accent: oklch(0.685 0.169 237.323);
+  --theme-accent-strong: oklch(0.5 0.134 242.749);
+  --tint-bg: 12%;
+}
+
+/* ================================================================
+   四、把主题色相接到全局 --accent
+   主题只出"颜料"，材质层决定揉多少。
+   ================================================================ */
+html body {
+  --accent: color-mix(in srgb, var(--theme-accent) var(--sk-accent-mix, 100%), var(--sk-accent-tint, #000));
+  --accent-strong: var(--theme-accent-strong);
+  --accent-ink: var(--sk-accent-ink, var(--theme-accent-ink));
+}
+
+/* ================================================================
+   五、设置页的主题卡
+   ================================================================ */
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.theme-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 0;
+  border-radius: var(--sk-chip-r, 12px);
+  background: var(--base-1);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  cursor: pointer;
+  text-align: left;
+  transition: box-shadow var(--ease) 160ms, transform var(--ease) 160ms, background 160ms;
+}
+
+.theme-card:hover {
+  background: var(--base-2);
+  transform: translateY(-1px);
+}
+
+.theme-card.is-on {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.theme-card__sw {
+  position: relative;
+  height: 46px;
+  border-radius: calc(var(--sk-chip-r, 12px) - 4px);
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  /* 小样底色同样现算：该主题的色相 × 该主题的浓度 × 深色基色 */
+  background: color-mix(in oklab, var(--theme-accent) calc(var(--tint-bg, 9%) * 1.9), #15161c);
+}
+
+/* 浅色主题的小样换纸底 */
+.theme-card[data-theme-id="default"] .theme-card__sw,
+.theme-card[data-theme-id$="-light"] .theme-card__sw {
+  background: color-mix(in oklab, var(--theme-accent) calc(var(--tint-bg, 10%) * 1.7), #fbfbfa);
+}
+
+.theme-card[data-theme-id="oled"] .theme-card__sw {
+  background: #000;
+}
+
+/* 底色 + 一条强调色带 + 一块面板，一眼看出明暗和色相 */
+.theme-card__sw::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--theme-accent);
+}
+
+.theme-card__sw::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 40%;
+  top: 8px;
+  height: 6px;
+  border-radius: 3px;
+  background: rgb(255 255 255 / 0.28);
+}
+
+.theme-card[data-theme-id="default"] .theme-card__sw::before,
+.theme-card[data-theme-id$="-light"] .theme-card__sw::before {
+  background: rgb(0 0 0 / 0.18);
+}
+
+.theme-card__name {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--ink);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.theme-card__tag {
+  font-size: 10px;
+  color: var(--ink-3);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.theme-card.is-on .theme-card__tag { color: var(--accent); }
