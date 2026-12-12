@@ -3,14 +3,16 @@ name: installer
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
     tags: [ 'v*' ]
 
 jobs:
-  windows-setup:
+  setup:
     runs-on: windows-latest
     permissions:
       contents: write
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v4
 
@@ -19,43 +21,77 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Publish self-contained win-x64
-        run: dotnet publish src/DreamMusic.Desktop -c Release -r win-x64 --self-contained true -o publish/win
-
-      - name: Copy app icon
-        shell: pwsh
+      - name: Publish 梦之音乐 (framework-dependent, win-x64)
         run: |
-          $src = "src\DreamMusic.Desktop\app_icon.ico"
-          if (-not (Test-Path $src)) { throw "app_icon.ico not found at $src" }
-          New-Item -ItemType Directory -Force -Path "installer" | Out-Null
-          Copy-Item $src "installer\app_icon.ico" -Force
-          Write-Host "Copied icon to installer\app_icon.ico"
+          dotnet publish src/DreamMusic.Shell/DreamMusic.Shell.csproj `
+            -c Release -r win-x64 --self-contained false -o publish/win
+          Get-ChildItem publish/win | Measure-Object -Property Length -Sum |
+            ForEach-Object { "publish files: $($_.Count), total: $([math]::Round($_.Sum/1MB,1)) MB" }
 
-      - name: Install Inno Setup (Chocolatey)
-        run: choco install innosetup -y --no-progress
-
-      - name: Install Simplified Chinese language pack
-        shell: pwsh
+      - name: Fetch prerequisites (.NET 8 Desktop Runtime + WebView2 bootstrapper)
         run: |
-          $langDirs = @("C:\Program Files (x86)\Inno Setup 6\Languages","C:\Program Files\Inno Setup 6\Languages")
-          $langDir = $langDirs | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $langDir) { throw "Inno Setup Languages directory not found" }
-          $url = "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/ChineseSimplified.isl"
-          Invoke-WebRequest -Uri $url -OutFile "$langDir\ChineseSimplified.isl" -UseBasicParsing -RetryIntervalSec 5 -MaximumRetryCount 3
+          New-Item -ItemType Directory -Force -Path installer/redist | Out-Null
+          Invoke-WebRequest -Uri 'https://aka.ms/dotnet/8.0/windowsdesktop-runtime-win-x64.exe' `
+            -OutFile 'installer/redist/windowsdesktop-runtime-win-x64.exe' -UseBasicParsing
+          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' `
+            -OutFile 'installer/redist/MicrosoftEdgeWebview2Setup.exe' -UseBasicParsing
+          Get-ChildItem installer/redist | ForEach-Object { "$($_.Name)  $([math]::Round($_.Length/1MB,2)) MB" }
 
-      - name: Compile Setup.exe
-        shell: pwsh
+      - name: Install Inno Setup
         run: |
-          $iscc = Get-ChildItem "C:\Program Files (x86)\Inno Setup 6\ISCC.exe","C:\Program Files\Inno Setup 6\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
-          if (-not $iscc) { throw "ISCC.exe not found" }
-          Write-Host "Using $iscc"
-          & $iscc "installer\DreamMusic.iss"
+          choco install innosetup --no-progress -y
+          $iscc = @(
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw 'ISCC.exe not found after choco install' }
+          "ISCC: $iscc"
+          "Version: $((Get-Item $iscc).VersionInfo.ProductVersion)"
+
+      - name: Install Simplified Chinese messages
+        run: |
+          $root = @(
+            'C:\Program Files (x86)\Inno Setup 6',
+            'C:\Program Files\Inno Setup 6'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          $iscc = Join-Path $root 'ISCC.exe'
+          $ver = (Get-Item $iscc).VersionInfo.ProductVersion.Split(' ')[0]
+          $tag = 'is-' + ($ver.Split('.')[0..2] -join '_')
+          $out = Join-Path $root 'Languages\ChineseSimplified.isl'
+          $urls = @(
+            "https://raw.githubusercontent.com/jrsoftware/issrc/$tag/Files/Languages/ChineseSimplified.isl",
+            'https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/ChineseSimplified.isl'
+          )
+          $ok = $false
+          foreach ($u in $urls) {
+            try {
+              Invoke-WebRequest -Uri $u -OutFile $out -UseBasicParsing
+              $ok = $true
+              "Downloaded: $u"
+              break
+            } catch { "Skip $u : $($_.Exception.Message)" }
+          }
+          if (-not $ok) { throw 'Could not download ChineseSimplified.isl' }
+
+      - name: Compile DreamMusic-Setup.exe
+        run: |
+          $iscc = @(
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          & $iscc 'installer\DreamMusic.iss'
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          Get-ChildItem installer/output/*.exe | ForEach-Object {
+            "$($_.Name)  $([math]::Round($_.Length/1MB,2)) MB"
+            "SHA256 $((Get-FileHash $_.FullName -Algorithm SHA256).Hash)"
+          }
 
       - name: Upload Setup.exe (artifact)
         uses: actions/upload-artifact@v4
         with:
           name: DreamMusic-Setup-Win-x64
           path: installer/output/*.exe
+          if-no-files-found: error
 
       - name: Create Release and attach Setup.exe (tag push only)
         if: startsWith(github.ref, 'refs/tags/v')
@@ -66,5 +102,9 @@ jobs:
           body: |
             梦之音乐（DreamMusic）${{ github.ref_name }} 安装包。
 
-            下载 `DreamMusic-Setup-*.exe` 双击安装，自带中文向导、开始菜单/桌面快捷方式与标准卸载。
+            **安装**：下载 `DreamMusic-Setup-*.exe` 双击运行。
+            - 可自定义安装路径（默认 `C:\Program Files\DreamMusic`）
+            - 可选是否创建桌面快捷方式、开始菜单项
+            - 缺少 .NET 8 桌面运行时 / WebView2 运行时会提示并自动安装（WebView2 需联网）
+            - 卸载会清理安装残留与注册信息，并可选择是否清理用户数据（默认勾选，不碰音乐文件）
           generate_release_notes: true

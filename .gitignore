@@ -14,3 +14,8 @@ _probe/
 _ref/
 _waveflow_ref/
 dist/
+
+# 安装包构建产物
+installer/redist/
+installer/output/
+publish/
