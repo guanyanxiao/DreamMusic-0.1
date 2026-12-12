@@ -230,7 +230,7 @@
       return swRow('exp:ctl:' + k, !!s.ctl[k], CTL_LABEL[k][0], CTL_LABEL[k][1]);
     }).join('');
 
-    var seekOpts = [['none', '无'], ['shake', '完全抖动'], ['flow', '色彩流动'], ['glow', '辉光呼吸'], ['flowshake', '流动 + 抖动']];
+    var seekOpts = [['none', '无'], ['wave', '蛇形波浪'], ['shake', '完全抖动'], ['flow', '色彩流动'], ['glow', '辉光呼吸'], ['flowshake', '流动 + 抖动']];
     return '' +
       '<p class="snote">下面这些只影响播放栏显示什么，功能本身都还在。预览会实时更新。</p>' +
       '<div class="fxprev-wrap"><span class="fxprev__label">预览</span>' + previewStrip() + '</div>' +
@@ -240,7 +240,8 @@
         '<div class="seg seg--wrap">' + seekOpts.map(function (o) {
           return segAct('exp:seek', o[0], o[1], s.seek === o[0]);
         }).join('') + '</div></div>' +
-      '<p class="snote">作用在播放栏那条已播放的进度上，也同步到沉浸式视图。<b>完全抖动</b>是整条轻微高频抖，' +
+      '<p class="snote">作用在播放栏那条已播放的进度上，也同步到沉浸式视图。<b>蛇形波浪</b>会把整条进度换成一条起伏的正弦波形线，' +
+        '已播放段是亮色、未播放段是暗色，波形还会极轻地上下呼吸；<b>完全抖动</b>是整条轻微高频抖，' +
         '<b>色彩流动</b>是一段色带在条内往前跑，<b>辉光呼吸</b>是外发光慢慢涨落；全屏播放或长时间听建议选前两个之一，抖动更"带感"。</p>' +
 
       '<div class="swrow swrow--col"><div class="swrow__txt"><b>点击封面时</b>' +

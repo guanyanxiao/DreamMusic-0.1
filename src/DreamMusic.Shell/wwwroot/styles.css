@@ -603,10 +603,16 @@ body.is-playing .cta__glyph .cta__pause { display: block; }
   width: 0;
   height: 0;
 }
-.hero-cover__tiles > .mini {
+/* 选择器刻意写成 .hero-cover ×2 提高特异性：文件后面还有 .mini:nth-child(n) 的老规则，
+   同特异性时靠后取胜，会把 5 张改成 68/58/52/61/55 的不等尺寸（这就是"1、3 张大、中间特别小"的原因），
+   这里用更高的权重把它们彻底压下去。 */
+.hero-cover .hero-cover__tiles > .mini {
   position: absolute;
+  flex: none;
   width: var(--tile);
   height: var(--tile);
+  min-width: 0;
+  min-height: 0;
   border-radius: calc(var(--tile) * 0.27);
   margin: 0;
   bottom: 0;
@@ -616,11 +622,7 @@ body.is-playing .cta__glyph .cta__pause { display: block; }
 .hero-cover__tiles > .mini:nth-child(3) { left: calc(var(--step) * 2); bottom: -10px; }
 .hero-cover__tiles > .mini:nth-child(4) { left: calc(var(--step) * 3); bottom: -15px; }
 .hero-cover__tiles > .mini:nth-child(5) { left: calc(var(--step) * 4); bottom: -20px; }
-.mini:nth-child(1) { width: 68px; height: 68px; border-radius: 18px; }
-.mini:nth-child(2) { width: 58px; height: 58px; margin-bottom: 3px; }
-.mini:nth-child(3) { width: 52px; height: 52px; border-radius: 14px; margin-bottom: 7px; }
-.mini:nth-child(4) { width: 61px; height: 61px; margin-bottom: 1px; }
-.mini:nth-child(5) { width: 55px; height: 55px; border-radius: 15px; margin-bottom: 5px; }
+.mini:nth-child(n) { margin-bottom: 0; }
 .mini:hover {
   transform: translateY(-6px);
   box-shadow:
@@ -774,6 +776,45 @@ body[data-profile="translucent"] .player { backdrop-filter: none !important; -we
   overflow: hidden;
 }
 .player__wave { position: absolute; inset: 0; width: 100%; height: 100%; }
+/* 蛇形波浪进度：默认隐藏，只有 data-seekfx="wave" 时才顶上来接管整条轨道 */
+.player__snake {
+  display: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.player__snake path {
+  fill: none;
+  stroke-width: 3.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;   /* 横拉变形时线宽不被拉扁 */
+}
+.player__snake-base { stroke: color-mix(in srgb, var(--accent) 22%, transparent); }
+.player__snake-fill {
+  stroke: var(--accent);
+  stroke-dasharray: var(--seek-p, 0) 1;  /* pathLength=1 归一化，值即播放比例 */
+  transition: stroke-dasharray 140ms linear;
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--accent) 58%, transparent));
+}
+body[data-seekfx="wave"] .player__seek-track {
+  top: 0;
+  height: 22px;
+  background: transparent;
+  overflow: visible;
+}
+body[data-seekfx="wave"] .player__wave,
+body[data-seekfx="wave"] .player__seek-played { display: none; }
+body[data-seekfx="wave"] .player__snake {
+  display: block;
+  animation: snakeBob 5.2s ease-in-out infinite;
+}
+@keyframes snakeBob {
+  0%, 100% { transform: translateY(0) scaleY(1); }
+  50%      { transform: translateY(-0.9px) scaleY(1.05); }
+}
 .player__seek-played {
   position: absolute;
   top: 0; left: 0; bottom: 0;

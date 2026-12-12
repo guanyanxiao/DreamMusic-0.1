@@ -45,6 +45,9 @@ const el = {
   npCover: $('#npCover'),
   npBadge: $('#npBadge'),
   seek: $('#seek'),
+  seekTrack: $('.player__seek-track'),
+  snakeBase: $('.player__snake-base'),
+  snakeFill: $('.player__snake-fill'),
   played: $('#seekPlayed'),
   wave: $('#wave'),
   timeNow: $('#timeNow'),
@@ -608,9 +611,25 @@ $('#queueSortBtn')?.addEventListener('click', (e) => {
   }, { allowDefault: true, title: '播放队列排序' });
 });
 
+/* 蛇形（波浪）进度条的路径：viewBox 1000×20 里画 4 个波峰的正弦线，
+   靠 preserveAspectRatio="none" 横向拉满整条轨道，所以窗口怎么变宽波形都会自动跟着伸展 */
+(function buildSnakePath() {
+  const W = 1000, H = 20, amp = 7, period = 250;
+  let d = '';
+  for (let x = 0; x <= W; x += 4) {
+    const y = (H / 2 + Math.sin((x / period) * Math.PI * 2) * amp).toFixed(2);
+    d += `${x === 0 ? 'M' : 'L'}${x} ${y} `;
+  }
+  const path = d.trim();
+  el.snakeBase?.setAttribute('d', path);
+  el.snakeFill?.setAttribute('d', path);
+})();
+
 function renderProgress() {
   const ratio = state.durationMs > 0 ? Math.min(1, state.positionMs / state.durationMs) : 0;
   el.played.style.width = `${ratio * 100}%`;
+  /* 蛇形进度：pathLength 归一成 1，dasharray 直接吃 0~1 的比例 */
+  el.seekTrack?.style.setProperty('--seek-p', ratio.toFixed(4));
   el.timeNow.textContent = fmt(state.positionMs);
   el.timeEnd.textContent = fmt(state.durationMs);
   el.ctaRemain.textContent = state.track && state.durationMs
