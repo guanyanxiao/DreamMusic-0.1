@@ -139,7 +139,10 @@ function ensureCoverObserver() {
       coverObserver.unobserve(row);
       const idx = Number(row.dataset.index);
       if (!Number.isFinite(idx)) return;
-      needCover(idx, true);
+      /* 两套下标别串味：.lrow 的 data-index 是曲库位置，.qrow 的 data-index 是队列位置。
+         以前这里一律按曲库去要，队列行拿到的是「曲库第 N 首」的封面，
+         回包又被 applyRowCover 贴到 .lrow 上，队列行就永远留着 logo 占位。 */
+      needCover(idx, row.classList.contains('lrow'));
     });
   }, { rootMargin: '200px 0px' });
   return coverObserver;
