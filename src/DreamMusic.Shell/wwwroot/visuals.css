@@ -139,14 +139,8 @@ body[data-glass="on"]:not([data-profile="clear"]) .dpanel {
 body[data-glass="on"]:not([data-profile="clear"]) .rail {
   background: color-mix(in oklab, var(--theme-panel) 70%, transparent);
 }
-body[data-glass="on"]:not([data-profile="clear"]) .sgroup {
-  background: color-mix(in oklab, var(--theme-surface) 76%, transparent);
-}
 body[data-glass="on"]:not([data-profile="clear"]) .player {
   background: color-mix(in oklab, var(--player-bg) 76%, transparent);
-}
-body[data-glass="on"]:not([data-profile="clear"]) .statcard {
-  background: color-mix(in oklab, var(--theme-surface-2) 72%, transparent);
 }
 
 /* ---------------- 4. 设置页：背景模式 / 预设色卡 ---------------- */
