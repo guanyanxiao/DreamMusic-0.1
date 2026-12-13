@@ -580,9 +580,6 @@ body.is-playing .cta__glyph .cta__pause { display: block; }
 }
 
 .hero-cover__tiles {
-  position: absolute;
-  left: -74px;
-  bottom: 8px;
   display: flex;
   gap: 9px;
   align-items: flex-end;
@@ -852,7 +849,7 @@ body[data-seekfx="wave"] .player__seek.is-drag { cursor: grabbing; }
 
 .player__now { display: flex; align-items: center; gap: 16px; min-width: 0; flex: 1 1 auto; max-width: none; }
 .player__cover { width: 84px; height: 84px; border-radius: 21px; flex: 0 0 auto; }
-.player__meta { display: flex; flex-direction: column; gap: 5px; min-width: 0; width: 200px; max-width: 220px; }
+.player__meta { display: flex; flex-direction: column; gap: 5px; width: 200px; max-width: 220px; }
 .player__title {
   font-size: 16px; font-weight: 600; letter-spacing: -0.01em;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -1364,7 +1361,7 @@ body[data-seekfx="wave"] .np__snake { display: block; }
   font-weight: 600;
 }
 .vhead__meta { margin: 6px 0 0; font-size: 12.5px; color: var(--ink-3); }
-.vhead__grow { flex: 1; }
+.vhead__grow { }
 .vhead__actions { display: flex; gap: 8px; margin-left: auto; }
 /* 返回按钮这类短按钮不许被挤成两行 */
 .vhead > .btn { flex: 0 0 auto; white-space: nowrap; }
@@ -1787,10 +1784,6 @@ body[data-seekfx="wave"] .np__snake { display: block; }
 
 /* 设置 */
 .sgroup {
-  margin: 0 0 22px;
-  padding: 16px 18px;
-  border-radius: 16px;
-  background: var(--tone-1);
   box-shadow: inset 0 0 0 1px var(--hairline);
   max-width: 760px;
 }
@@ -1821,12 +1814,6 @@ body[data-seekfx="wave"] .np__snake { display: block; }
   box-shadow: inset 0 0 0 1px var(--hairline);
 }
 .sgroup h2 {
-  margin: 0 0 10px;
-  font-size: 12px;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--ink-3);
-  font-weight: 600;
 }
 /* 分组标题那一行：左边是标题，右边直接坐一个开关（配色那个"跟随专辑封面"就住这儿） */
 .sgroup__head {
@@ -1892,13 +1879,9 @@ body[data-seekfx="wave"] .np__snake { display: block; }
 }
 .accent-sw:hover { transform: scale(1.16); box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.45); }
 .srow {
-  display: flex;
-  align-items: center;
   justify-content: space-between;
-  gap: 16px;
   min-height: 42px;
   border-top: 1px solid var(--hairline);
-  font-size: 13.5px;
 }
 .srow:first-of-type { border-top: 0; }
 .sdimb { color: var(--ink-3); font-size: 12.5px; max-width: 60%; text-align: right; line-height: 1.55; }
@@ -2989,13 +2972,6 @@ html body.light {
 
 /* ---------- 设置页：分区小标题 / 对齐行 ---------- */
 .ssub {
-  margin: 20px 0 10px;
-  padding-top: 14px;
-  border-top: 1px solid var(--hairline);
-  font-size: 11px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--ink-3);
 }
 .srow--top { align-items: flex-start; }
 .srow--top > span:first-child { padding-top: 7px; }

@@ -251,11 +251,7 @@ body[data-glass="on"]:not([data-profile="clear"]) .statcard {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
-  margin: 20px 0 0;
-  min-height: 2.9em;
-  font-size: 16px;
   line-height: 1.5;
-  color: var(--ink-2);
   letter-spacing: .01em;
 }
 #nowPlaying[data-npmode="poster"] .np__art-img {
@@ -402,10 +398,6 @@ body[data-glass="on"]:not([data-profile="clear"]) .statcard {
 #nowPlaying[data-npmode="blob"] .np__controls .iconbtn:last-child { display: none; }
 #nowPlaying[data-npmode="immersive"] .np__foot,
 #nowPlaying[data-npmode="blob"] .np__foot {
-  position: absolute;
-  right: clamp(22px, 4vw, 56px);
-  bottom: 22px;
-  z-index: 3;
   margin: 0;
   gap: 10px;
 }
@@ -586,7 +578,6 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
 
 /* 唱片 */
 #nowPlaying[data-npmode="disc"] .np__art-img {
-  border-radius: 50%;
   animation: npspin 18s linear infinite;
   animation-play-state: paused;
   position: relative;
@@ -612,8 +603,6 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
 
 #nowPlaying[data-npmode="disc"][data-disc="vinyl"] .np__art,
 #nowPlaying[data-npmode="disc"][data-disc="label"] .np__art {
-  width: min(44vh, 400px);
-  aspect-ratio: 1 / 1;
   border-radius: 50%;
   display: flex;
   align-items: center;
@@ -681,7 +670,7 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
   mask-image: linear-gradient(180deg, transparent, #000 10%, #000 88%, transparent);
 }
 #nowPlaying[data-npmode="lyric"] .np__art { display: none; }
-#nowPlaying[data-npmode="lyric"] .np__side { flex: 1 1 auto; max-width: 880px; }
+#nowPlaying[data-npmode="lyric"] .np__side { }
 #nowPlaying[data-npmode="lyric"] .np__lyric { display: block; }
 #nowPlaying[data-npmode="lyric"] .np__title { font-size: clamp(20px, 2.2vw, 28px); }
 #nowPlaying[data-npmode="lyric"] .np__spec { margin-bottom: 4px; }
@@ -719,7 +708,6 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
   text-shadow: 0 0 22px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 .np__lyric-empty {
-  padding-top: 40%;
   text-align: center;
   color: var(--ink-3);
   font-size: 14px;
@@ -738,22 +726,16 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: flex-start;
   height: 100%;
   padding: clamp(6px, 1.6vh, 20px) 0 0;
 }
 #nowPlaying[data-npmode="disc"] .np__art,
 #nowPlaying[data-npmode="poster"] .np__art {
   position: relative;
-  width: clamp(220px, 50vh, 400px);
-  height: clamp(220px, 50vh, 400px);
-  flex: 0 0 auto;
   margin: 0 auto;
 }
 #nowPlaying[data-npmode="disc"] .np__art-img,
 #nowPlaying[data-npmode="poster"] .np__art-img {
-  width: 100%;
-  height: 100%;
   border-radius: 22px;
 }
 #nowPlaying[data-npmode="disc"] .np__art-img { border-radius: 50%; }
@@ -769,13 +751,8 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
   position: relative;
   display: flex;
   gap: 6px;
-  padding: 5px 7px;
-  margin: -12px auto 0;
   width: max-content;
   border-radius: 999px;
-  background: rgb(10 10 12 / .52);
-  backdrop-filter: blur(10px);
-  border: 1px solid rgb(255 255 255 / .1);
   opacity: 0;
   pointer-events: none;
   transform: translateY(6px);
@@ -818,12 +795,10 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
   position: relative;
   width: min(720px, 92vw);
   max-width: none;
-  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
-  margin-top: clamp(10px, 2.2vh, 26px);
 }
 #nowPlaying[data-npmode="disc"] .np__eyebrow,
 #nowPlaying[data-npmode="poster"] .np__eyebrow { display: none; }
@@ -852,14 +827,12 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
 #nowPlaying[data-npmode="disc"] .np__controls,
 #nowPlaying[data-npmode="poster"] .np__controls {
   justify-content: center;
-  margin: clamp(14px, 2.6vh, 26px) 0 0;
 }
 /* 底部这一行：左边工具、中间播放键、右边音量，三段对齐 */
 .np__row { display: contents; }
 #nowPlaying[data-npmode="disc"] .np__row,
 #nowPlaying[data-npmode="poster"] .np__row {
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
   align-items: center;
   width: 100%;
   margin: clamp(12px, 2.4vh, 24px) 0 0;
@@ -867,7 +840,6 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
 #nowPlaying[data-npmode="disc"] .np__tools,
 #nowPlaying[data-npmode="poster"] .np__tools {
   display: flex;
-  gap: 8px;
   justify-self: start;
   align-items: center;
 }
@@ -890,11 +862,7 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
   width: 300px;
   padding: 14px;
   border-radius: 16px;
-  background: rgb(12 12 14 / .86);
   backdrop-filter: blur(18px) saturate(1.2);
-  border: 1px solid rgb(255 255 255 / .1);
-  box-shadow: 0 24px 60px -24px rgb(0 0 0 / .8);
-  z-index: 20;
 }
 .np__text-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; font-size: 12px; color: var(--ink-3); }
 .np__text-row > span { flex: 0 0 34px; }
@@ -984,7 +952,7 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
 #nowPlaying.has-drawer .np__side,
 #nowPlaying.has-drawer .np__art { width: min(720px, 100%); }
 #nowPlaying.has-drawer[data-npmode="disc"] .np__art,
-#nowPlaying.has-drawer[data-npmode="poster"] .np__art { width: clamp(200px, 43vh, 330px); height: clamp(200px, 43vh, 330px); }
+#nowPlaying.has-drawer[data-npmode="poster"] .np__art { }
 #nowPlaying.has-drawer .np__lyric { display: none; }
 /* 播放页字号倍率 */
 #nowPlaying { --np-fs: 1; }
@@ -995,12 +963,6 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
 #nowPlaying[data-npmode="blob"] .np__row { display: contents; }
 #nowPlaying[data-npmode="immersive"] .np__tools,
 #nowPlaying[data-npmode="blob"] .np__tools {
-  position: absolute;
-  left: clamp(22px, 4vw, 56px);
-  bottom: 118px;
-  display: flex;
-  gap: 8px;
-  z-index: 5;
 }
 
 /* 右栏打开时音量条自动收缩，别顶到歌词栏底下 */
@@ -1035,7 +997,7 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
 
 /* 唱片/小圆标：宽高必须等比，否则圆盘被压成椭圆 */
 #nowPlaying[data-npmode="disc"][data-disc="vinyl"] .np__art,
-#nowPlaying[data-npmode="disc"][data-disc="label"] .np__art { height: auto; }
+#nowPlaying[data-npmode="disc"][data-disc="label"] .np__art { }
 #nowPlaying[data-npmode="disc"][data-disc="vinyl"] .np__art-img,
 #nowPlaying[data-npmode="disc"][data-disc="label"] .np__art-img { height: auto; aspect-ratio: 1 / 1; }
 
@@ -1044,13 +1006,11 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
 #nowPlaying[data-npmode="poster"] .np__main { justify-content: center; overflow: hidden; }
 #nowPlaying[data-npmode="disc"] .np__art,
 #nowPlaying[data-npmode="poster"] .np__art {
-  width: clamp(150px, min(32vh, 30vw), 360px);
-  height: clamp(150px, min(32vh, 30vw), 360px);
 }
 #nowPlaying[data-npmode="disc"][data-disc="vinyl"] .np__art,
-#nowPlaying[data-npmode="disc"][data-disc="label"] .np__art { width: min(32vh, 360px); }
+#nowPlaying[data-npmode="disc"][data-disc="label"] .np__art { }
 #nowPlaying[data-npmode="disc"] .np__side,
-#nowPlaying[data-npmode="poster"] .np__side { margin-top: clamp(6px, 1.2vh, 16px); }
+#nowPlaying[data-npmode="poster"] .np__side { }
 #nowPlaying[data-npmode="disc"] .np__spec,
 #nowPlaying[data-npmode="poster"] .np__spec { height: clamp(38px, 7.5vh, 64px); }
 #nowPlaying[data-npmode="disc"] .np__row,
@@ -1059,15 +1019,9 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
 /* 封面在竖直方向按剩余空间伸缩，保证整列一定塞进窗口 */
 #nowPlaying[data-npmode="disc"] .np__art,
 #nowPlaying[data-npmode="poster"] .np__art {
-  flex: 1 1 auto;
-  width: auto;
-  height: auto;
-  min-height: 110px;
-  max-height: min(38vh, 360px);
-  aspect-ratio: 1 / 1;
 }
 #nowPlaying[data-npmode="disc"] .np__art-img,
-#nowPlaying[data-npmode="poster"] .np__art-img { height: 100%; width: 100%; }
+#nowPlaying[data-npmode="poster"] .np__art-img { }
 #nowPlaying[data-npmode="disc"] .np__artpick,
 #nowPlaying[data-npmode="poster"] .np__artpick { flex: 0 0 auto; }
 #nowPlaying[data-npmode="disc"] .np__side,
@@ -1079,11 +1033,11 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
 #nowPlaying[data-npmode="disc"] .np__main,
 #nowPlaying[data-npmode="poster"] .np__main { gap: 0; }
 #nowPlaying[data-npmode="disc"] .np__art,
-#nowPlaying[data-npmode="poster"] .np__art { max-height: min(40vh, 380px); }
+#nowPlaying[data-npmode="poster"] .np__art { }
 
 /* 沉浸 / 光斑：工具键收起（要调样式回舞台），音量仍钉在右下，别掉到屏幕外 */
 #nowPlaying[data-npmode="immersive"] .np__tools,
-#nowPlaying[data-npmode="blob"] .np__tools { display: none; }
+#nowPlaying[data-npmode="blob"] .np__tools { }
 #nowPlaying[data-npmode="immersive"] .np__foot,
 #nowPlaying[data-npmode="blob"] .np__foot {
   position: absolute;
@@ -1100,23 +1054,19 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
   height: 100%;
   padding: clamp(4px, 1.2vh, 14px) 0 0;
   gap: 0;
 }
 #nowPlaying[data-npmode="lyric"] .np__side {
-  flex: 1 1 auto;
-  min-height: 0;
   width: min(880px, 92vw);
   max-width: none;
   display: flex;
   flex-direction: column;
-  justify-content: center;
   margin: 0;
   overflow: hidden;
 }
-#nowPlaying[data-npmode="lyric"] .np__lyric { flex: 1 1 auto; min-height: 0; height: auto; }
+#nowPlaying[data-npmode="lyric"] .np__lyric { }
 #nowPlaying[data-npmode="lyric"] .np__tools { display: flex; flex-direction: row; gap: 8px; align-items: center; }
 #nowPlaying[data-npmode="lyric"] .np__row {
   display: grid;
@@ -1178,10 +1128,6 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
   grid-area: 1 / 1;
   justify-self: center;
   align-self: center;
-  width: auto;
-  height: auto;
-  max-width: 100%;
-  max-height: min(52vh, 380px);
 }
 #nowPlaying[data-stage="split"] .np__artpick {
   grid-area: 2 / 1;
@@ -1225,21 +1171,17 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
 }
 #nowPlaying[data-stage="split"] .npl { font-size: 15px; padding: 5px 0; }
 #nowPlaying[data-stage="split"] .npl.is-cur { font-size: 18px; }
-#nowPlaying[data-stage="split"] .np__lyric-empty { padding-top: 22%; }
+#nowPlaying[data-stage="split"] .np__lyric-empty { }
 
 /* 频谱：右列底部、时间轴正上方的一条窄带 */
 #nowPlaying[data-stage="split"] #npSpec {
   width: 100%;
-  height: clamp(30px, 4.4vh, 46px);
   margin: 6px 0 0;
   flex: 0 0 auto;
   opacity: .92;
 }
 #nowPlaying[data-stage="split"] .np__seek { width: 100%; margin: 8px 0 0; }
 #nowPlaying[data-stage="split"] .np__row {
-  grid-area: 2 / 2;
-  width: 100%;
-  margin-top: 8px;
 }
 #nowPlaying[data-stage="split"] .np__controls { margin: 0; }
 @media (max-width: 900px) {
@@ -1267,11 +1209,7 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
   justify-content: center;
 }
 #nowPlaying[data-stage="split"] .np__art {
-  width: 100%;
   max-width: min(46vh, 360px);
-  height: auto;
-  max-height: none;
-  aspect-ratio: 1 / 1;
 }
 #nowPlaying[data-stage="split"] .np__artcol > .np__artpick { margin: 6px 0 0; }
 #nowPlaying[data-stage="split"] .np__row { grid-area: 2 / 1 / 3 / 3; }
@@ -1287,26 +1225,22 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
 #nowPlaying[data-stage="split"] .np__row {
   grid-column: 1 / -1;
   grid-row: 2;
-  width: auto;
   justify-self: stretch;
 }
 
 /* 分栏里底部一行：工具 / 播放键 / 音量 三段排开，图标收小一点才塞得下 */
 #nowPlaying[data-stage="split"] .np__row {
-  display: flex;
-  align-items: center;
   justify-content: space-between;
-  gap: 6px;
   width: 100%;
   margin-top: 10px;
 }
-#nowPlaying[data-stage="split"] .np__tools { gap: 4px; }
+#nowPlaying[data-stage="split"] .np__tools { }
 #nowPlaying[data-stage="split"] .np__tools .iconbtn { width: 32px; height: 32px; }
 #nowPlaying[data-stage="split"] .np__tools .iconbtn svg { width: 19px; height: 19px; }
-#nowPlaying[data-stage="split"] .np__controls { gap: 4px; }
+#nowPlaying[data-stage="split"] .np__controls { }
 #nowPlaying[data-stage="split"] .np__controls .iconbtn { width: 34px; height: 34px; }
 #nowPlaying[data-stage="split"] .np__foot { gap: 6px; }
-#nowPlaying[data-stage="split"] .np__foot .volume { width: 132px; }
+#nowPlaying[data-stage="split"] .np__foot .volume { }
 #nowPlaying[data-stage="split"] #npSpec { height: clamp(34px, 5vh, 54px); }
 
 /* 居中排布加了「布局」键后工具行变长，图标略收一点，避免和播放键压在一起 */
@@ -1322,19 +1256,11 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
 /* (1) 封面/唱片必须正圆：宽高绑同一个尺寸，高度被 max-height 压扁是椭圆的老病根 */
 #nowPlaying[data-npmode="disc"] .np__art,
 #nowPlaying[data-npmode="poster"] .np__art {
-  width: min(40vh, 380px);
-  height: auto;
   max-width: 100%;
-  max-height: none;
-  aspect-ratio: 1 / 1;
-  flex: 0 0 auto;
 }
 #nowPlaying[data-npmode="disc"] .np__art-img,
 #nowPlaying[data-npmode="poster"] .np__art-img {
-  width: 100%;
-  height: 100%;
   aspect-ratio: 1 / 1;
-  object-fit: cover;
 }
 
 /* (2) 形状键不再压在封面/唱片上：留 8px 视觉间隙，上方 14px 做成透明过渡区，鼠标从封面滑下来不会断 */
@@ -1800,7 +1726,6 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
   transform: translateY(-3px);
   transition: opacity 240ms var(--ease), transform 240ms var(--ease);
   transition-delay: 420ms;
-  pointer-events: auto;
 }
 .np__bar:hover #npModeBtn,
 .np__bar:hover .np__tools,
