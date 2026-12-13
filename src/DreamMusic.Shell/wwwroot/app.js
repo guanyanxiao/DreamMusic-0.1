@@ -3220,9 +3220,21 @@ function viewSettings() {
   const isLight = document.body.classList.contains('light');
   const railOff = document.body.classList.contains('rail-collapsed');
   return `
-    <header class="vhead"><div><h1>设置</h1><p class="vhead__meta">改动即时生效</p></div></header>
+    <header class="vhead"><div><h1>设置</h1><p class="vhead__meta">左边选一类，右边只显示这一类</p></div></header>
 
-    <section class="sgroup">
+    <div class="ssetwrap">
+      <nav class="ssetnav" id="setNav">
+        <button class="ssetnav__b" data-sgbtn="look">外观</button>
+        <button class="ssetnav__b" data-sgbtn="lyric">歌词</button>
+        <button class="ssetnav__b" data-sgbtn="play">播放</button>
+        <button class="ssetnav__b" data-sgbtn="ui">界面</button>
+        <button class="ssetnav__b" data-sgbtn="system">系统</button>
+        <button class="ssetnav__b" data-sgbtn="library">曲库</button>
+        <button class="ssetnav__b" data-sgbtn="about">关于</button>
+      </nav>
+      <div class="ssetpane" id="setPane">
+
+    <section class="sgroup" data-sg="look">
       <h2>外观</h2>
       <p class="snote">六套材质方案，和下面的配色正交。外观管背景来源、模糊开关、遮罩强度、浮起高度；配色只管色相。</p>
       ${window.DMProfile ? window.DMProfile.render() : ''}
@@ -3241,7 +3253,7 @@ function viewSettings() {
       ${window.DMExp ? `<div class="ssub">对比度 · 视觉特效 · 缩放</div>${DMExp.rows('appearance')}` : ''}
     </section>
 
-    <section class="sgroup">
+    <section class="sgroup" data-sg="lyric">
       <h2>歌词</h2>
       <p class="snote">首页中间那几行歌词怎么对齐。整块的位置不动，只是行内文字靠哪一边；换歌、切主题都不会把这条设置冲掉。</p>
       <div class="srow"><span>对齐方式</span>
@@ -3254,9 +3266,9 @@ function viewSettings() {
       ${window.DMExp ? `<div class="ssub">全屏歌词 · 卡拉OK · 演唱行颜色</div>${DMExp.rows('lyric')}` : ''}
     </section>
 
-    ${window.DMLyricSource ? window.DMLyricSource.render() : ''}
+    <div class="ssetblock" data-sg="lyric">${window.DMLyricSource ? window.DMLyricSource.render() : ''}</div>
 
-    <section class="sgroup">
+    <section class="sgroup" data-sg="ui">
       <h2>侧边栏按钮</h2>
       <p class="snote">按住一行往下拖就能换位置；右边的眼睛决定它在侧栏露不露面。那条"分组线"也能拖，它会决定线以上用实心按钮、线以下用淡色按钮。侧栏上不能直接拖，故意放在这里，免得平时手一滑就把顺序碰乱。</p>
       <div class="railedit" id="railEdit">${railRowsHtml()}</div>
@@ -3265,7 +3277,7 @@ function viewSettings() {
       </div>
     </section>
 
-    <section class="sgroup">
+    <section class="sgroup" data-sg="look">
       <div class="sgroup__head">
         <h2>配色</h2>
         <div class="seg">
@@ -3292,9 +3304,9 @@ function viewSettings() {
       <p class="snote">14 套主题只管颜色。材质 token（面板、描边、阴影、模糊、遮罩）保持中性灰。封面太黑或太灰时会把饱和度和亮度抬到能用的区间；没封面、或者封面还没读出来时，自动退回主题色。</p>
     </section>
 
-    ${window.DMVisual ? window.DMVisual.render() : ''}
+    <div class="ssetblock" data-sg="look">${window.DMVisual ? window.DMVisual.render() : ''}</div>
 
-    <section class="sgroup">
+    <section class="sgroup" data-sg="play">
       <h2>播放</h2>
       <div class="srow"><span>音量</span><input type="range" min="0" max="100" value="${state.volume}" id="setVol" class="srange" /><span class="srow__num tnum" id="setVolNum">${state.volume}%</span></div>
       <div class="srow"><span>播放模式</span>
@@ -3320,12 +3332,12 @@ function viewSettings() {
       <p class="snote">清掉以后，这次打开还是现在这首，但下次启动不会再接着它。文件、播放列表一概不动。</p>
     </section>
 
-    <section class="sgroup">
+    <section class="sgroup" data-sg="play">
       <h2>播放栏</h2>
       ${window.DMExp ? DMExp.rows('player') : ''}
     </section>
 
-    <section class="sgroup">
+    <section class="sgroup" data-sg="system">
       <h2>系统</h2>
       <p class="snote">这三个开关只作用于当前这台电脑上的这一份程序，跟皮肤、歌单那些不一样，不会跟着账号走。</p>
 
@@ -3354,7 +3366,7 @@ function viewSettings() {
       <p class="snote">只在「正在播放」时按住系统的睡眠计时，暂停或播完就放开；不拦关屏，屏幕该黑还是会黑。默认开启。</p>
     </section>
 
-    <section class="sgroup">
+    <section class="sgroup" data-sg="system">
       <h2>快捷键</h2>
       <p class="snote">全局生效，程序收在托盘里也能用。</p>
       <div class="srow"><span>播放 / 暂停</span><span class="skeys"><kbd class="skey">Ctrl</kbd><kbd class="skey">Alt</kbd><kbd class="skey">Space</kbd></span></div>
@@ -3363,7 +3375,7 @@ function viewSettings() {
       <div class="srow"><span>收起 / 唤回</span><span class="sdimb">最小化进托盘，左键托盘图标唤回</span></div>
     </section>
 
-    <section class="sgroup">
+    <section class="sgroup" data-sg="library">
       <h2>曲库</h2>
       <div class="srow"><span>已收录</span><b class="tnum">${lib().length} 首</b></div>
       <div class="srow"><span>添加音乐</span>
@@ -3375,7 +3387,7 @@ function viewSettings() {
       ${window.DMExp ? `<div class="ssub">导入与扫描</div>${DMExp.rows('library')}` : ''}
     </section>
 
-    <section class="sgroup">
+    <section class="sgroup" data-sg="ui">
       <h2>首页问候</h2>
       <p class="snote">“<span id="greetWordNote">${greetingWordFor(new Date().getHours())}</span>”后面那两个字随便填，最多 30 个字。字越多字号越小，实在长了会折成两行，不会撑破版心；清空就回到「亲爱的」。改完立刻生效，不用重启。</p>
       <div class="srow"><span>你的称呼</span>
@@ -3387,7 +3399,7 @@ function viewSettings() {
       </div>
     </section>
 
-    <section class="sgroup">
+    <section class="sgroup" data-sg="system">
       <h2>数据与备份</h2>
       <p class="snote">重装以后默认设置当然全回到出厂值。这里可以把现在这一套装进一个预设文件带走，导回来就是原样：主题、外观、字体字号、歌词、播放栏开关、侧栏顺序、歌单、喜欢、最近播放、自定义歌词源、问候称呼——全都在这一个文件里。</p>
       <div class="srow"><span>预设文件</span>
@@ -3403,7 +3415,7 @@ function viewSettings() {
       <p class="snote">主题、外观、字体字号、歌词、播放栏开关、侧栏顺序、歌单、喜欢、最近播放、问候称呼全部清空回出厂，<b>背景图也一起清掉</b>。听歌统计和续播记录属于你的账本，不动。</p>
     </section>
 
-    <section class="sgroup">
+    <section class="sgroup" data-sg="system">
       <h2>Windows 集成</h2>
       <p class="snote">让它像系统自带播放器那样长进 Windows：媒体键、音量面板上的媒体卡片、任务栏图标按钮、双击音频文件直接开。</p>
       <div class="srow"><span>系统媒体控制</span><b id="wgMedia">${winState ? (winState.media ? '已接管' : '未接管') : '…'}</b>
@@ -3424,13 +3436,13 @@ function viewSettings() {
       </div>
     </section>
 
-    <section class="sgroup">
+    <section class="sgroup" data-sg="about">
       <h2>关于</h2>
       <div class="srow"><span>版本</span><b>梦之音乐 1.0 · 内核 NAudio + WebView2</b></div>
       <div class="srow"><span>界面参考</span><span class="sdimb">一款第三方播放器（GPL-3.0）— 仅对齐布局与交互，未复制其源码</span></div>
     </section>
 
-    <section class="sgroup">
+    <section class="sgroup" data-sg="about">
       <h2>运行时与第三方</h2>
       <p class="snote">全部第三方均为 MIT、微软允许再分发的运行时或 SIL OFL 字体，没有一处 copyleft，程序本体可以直接闭源商用。前两项是运行必需，本机没装的话点右边按钮去官网装，本程序不会自动下载或静默安装。</p>
       <div class="srow"><span>.NET 8 桌面运行时</span>
@@ -3445,7 +3457,46 @@ function viewSettings() {
       <div class="srow"><span>DM Sans / Playfair Display</span><span class="sdimb">SIL OFL 1.1 · 界面字体 · 已内置</span></div>
       <div class="srow"><span>歌词工具</span><span class="sdimb">自写 · 零第三方 · 不进安装包</span></div>
       <p class="snote">逐字歌词抓取与写标签的小工具放在仓库 tools 目录，不随安装包分发。</p>
-    </section>`;
+    </section>
+      </div>
+    </div>`;
+}
+
+/* 设置页分类：左边选一类，右边只显示这一类的分区。
+   选中项存 localStorage —— 改任何偏好都会整页重绘设置页，不存的话每次都被打回第一页 */
+const SETCAT_KEY = 'dm.settingsCat';
+const SETCAT_IDS = ['look', 'lyric', 'play', 'ui', 'system', 'library', 'about'];
+let settingsCat = (() => {
+  try {
+    const v = localStorage.getItem(SETCAT_KEY);
+    return SETCAT_IDS.includes(v) ? v : 'look';
+  } catch { return 'look'; }
+})();
+
+function applySettingsCat() {
+  const nav = $('#setNav');
+  const pane = $('#setPane');
+  if (!nav || !pane) return;
+  nav.querySelectorAll('[data-sgbtn]').forEach((b) => {
+    const on = b.dataset.sgbtn === settingsCat;
+    b.classList.toggle('is-on', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  pane.querySelectorAll('[data-sg]').forEach((el) => { el.hidden = el.dataset.sg !== settingsCat; });
+}
+
+function bindSettingsNav() {
+  const nav = $('#setNav');
+  if (!nav) return;
+  nav.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-sgbtn]');
+    if (!b || b.dataset.sgbtn === settingsCat) return;
+    settingsCat = b.dataset.sgbtn;
+    try { localStorage.setItem(SETCAT_KEY, settingsCat); } catch {}
+    applySettingsCat();
+    const page = $('#pageOther');
+    if (page) page.scrollTop = 0;
+  });
 }
 
 /* 设置页里的「你的称呼」输入框：改一个字，首页立刻跟着变 */
@@ -3501,6 +3552,7 @@ function renderView(view) {
   if (base === 'settings') bindRailEditor();
   if (base === 'settings' && window.DMLyricSource) window.DMLyricSource.bind();
   if (base === 'settings') bindHomeSettings();
+  if (base === 'settings') { bindSettingsNav(); applySettingsCat(); }
   /* 进设置页顺便问一次 Windows 集成现状，别拿旧数据糊人 */
   if (base === 'settings') send('win-state');
 }

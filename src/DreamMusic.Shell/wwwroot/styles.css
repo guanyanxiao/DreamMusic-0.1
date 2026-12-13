@@ -2185,6 +2185,54 @@ body.light .hlyric__row.is-cur {
   text-transform: uppercase;
   color: var(--ink-3);
 }
+/* 设置两级结构：左边只放分类，右边只渲染选中那一类的分区 */
+.ssetwrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+}
+.ssetnav {
+  position: sticky;
+  top: 10px;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 120px;
+}
+.ssetnav__b {
+  height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.ssetnav__b:hover { background: var(--tone-2); color: var(--ink); }
+.ssetnav__b.is-on {
+  background: var(--tone-3);
+  color: var(--ink);
+  font-weight: 600;
+}
+.ssetpane { flex: 1 1 auto; min-width: 0; }
+.ssetpane [data-sg][hidden] { display: none !important; }
+/* 窄窗把分类栏折成一行，不占宽度 */
+@media (max-width: 760px) {
+  .ssetwrap { flex-direction: column; gap: 10px; }
+  .ssetnav {
+    position: static;
+    flex-direction: row;
+    width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .ssetnav__b { flex: 0 0 auto; }
+}
 .sinput,
 .srule select,
 .srule input {
