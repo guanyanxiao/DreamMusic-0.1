@@ -257,12 +257,35 @@ public sealed class PlayerBridge : IDisposable
             const string envArgs = "";
 #endif
             var envOptions = new CoreWebView2EnvironmentOptions(envArgs);
-            var env = await CoreWebView2Environment.CreateAsync(null, dataDir, envOptions);
 
-            // 网页背景要能透出来，否则 DWM 的系统背景层会被 WebView2 的白底盖死
-            _web.DefaultBackgroundColor = System.Drawing.Color.Transparent;
+            // 上一个实例（尤其是被强制结束的那种）退出得慢，WebView2 的用户目录还占着，
+            // 直接初始化会报 0x800700AA「资源被占用」，表现在界面上就是一片黑窗口。
+            // 这里退避重试几轮：绝大多数情况 1~2 秒内就自己好了，不必让用户看到报错。
+            CoreWebView2Environment? env = null;
+            Exception? lastError = null;
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                try
+                {
+                    env = await CoreWebView2Environment.CreateAsync(null, dataDir, envOptions);
 
-            await _web.EnsureCoreWebView2Async(env);
+                    // 网页背景要能透出来，否则 DWM 的系统背景层会被 WebView2 的白底盖死
+                    _web.DefaultBackgroundColor = System.Drawing.Color.Transparent;
+
+                    await _web.EnsureCoreWebView2Async(env);
+                    lastError = null;
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    lastError = ex;
+                    if (attempt == 4 || !IsWebViewBusy(ex)) break;
+                    Log($"webview2 busy (attempt {attempt + 1}): {ex.Message}");
+                    await Task.Delay(400 * (attempt + 1));
+                }
+            }
+            if (lastError != null) throw lastError;
+            if (env == null) throw new InvalidOperationException("WebView2 环境创建失败");
 
             var core = _web.CoreWebView2;
 #if DEBUG
@@ -286,14 +309,46 @@ public sealed class PlayerBridge : IDisposable
         }
         catch (Exception ex)
         {
-            MessageBox.Show(
-                "界面内核（WebView2）启动失败：\n" + ex.Message +
-                "\n\nWindows 10 需要单独安装 Microsoft Edge WebView2 Runtime，" +
-                "下载地址：\nhttps://go.microsoft.com/fwlink/p/?LinkId=2124703\n" +
-                "Win11 自带，不用装。",
-                "梦之音乐", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (IsWebViewBusy(ex))
+            {
+                MessageBox.Show(
+                    "界面内核（WebView2）还被上一个进程占着，这次没能启动：\n" + ex.Message +
+                    "\n\n通常是上一次没有正常退出。等两三秒再打开一次就好；" +
+                    "如果一直这样，请在任务管理器里结束所有 msedgewebview2.exe 再试。",
+                    "梦之音乐", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            else
+            {
+                MessageBox.Show(
+                    "界面内核（WebView2）启动失败：\n" + ex.Message +
+                    "\n\nWindows 10 需要单独安装 Microsoft Edge WebView2 Runtime，" +
+                    "下载地址：\nhttps://go.microsoft.com/fwlink/p/?LinkId=2124703\n" +
+                    "Win11 自带，不用装。",
+                    "梦之音乐", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
             Close();
         }
+    }
+
+    /// <summary>
+    /// 0x800700AA（资源被占用）/ 0x80070020（共享冲突）：几乎都是上一个实例的 WebView2
+    /// 还没退干净、用户目录仍被锁着。这种情况重试有意义，装没装 Runtime 反而无关。
+    /// </summary>
+    private static bool IsWebViewBusy(Exception ex)
+    {
+        for (Exception? e = ex; e != null; e = e.InnerException)
+        {
+            if (e is System.Runtime.InteropServices.COMException com &&
+                (com.HResult == unchecked((int)0x800700AA) || com.HResult == unchecked((int)0x80070020)))
+                return true;
+
+            var m = e.Message;
+            if (m.Contains("0x800700AA", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("0x80070020", StringComparison.OrdinalIgnoreCase) ||
+                m.Contains("正在使用", StringComparison.Ordinal))
+                return true;
+        }
+        return false;
     }
 
     private void Close() => _form.Close();
