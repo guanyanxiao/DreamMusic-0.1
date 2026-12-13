@@ -18,9 +18,10 @@ namespace TagWriter
     /// </summary>
     internal static class Program
     {
-        const string MusicRoot = @"%USERPROFILE%\Music\Music";
-        const string LibJson = @"%USERPROFILE%\Desktop\DreamMusic\tools\wordlrc\library.json";
-        const string OutDir = @"%USERPROFILE%\Desktop\DreamMusic\tools\TagWriter";
+        static readonly string MusicRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyMusic), "Music");
+        static readonly string RepoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        static readonly string LibJson = Path.Combine(RepoRoot, "tools", "wordlrc", "library.json");
+        static readonly string OutDir = Path.Combine(RepoRoot, "tools", "TagWriter");
 
         static string _libPath = LibJson;
 

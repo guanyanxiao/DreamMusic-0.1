@@ -35,7 +35,7 @@
 
 ## 5. 改后对照 + diff 摘要
 
-- 同一状态改前、改后各截一张图，存 `%USERPROFILE%\Pictures\Screenshots`，**不许放进项目目录**。
+- 同一状态改前、改后各截一张图，存系统图片目录下的 `Screenshots` 文件夹（Windows 为 `%USERPROFILE%\Pictures\Screenshots`），**不许放进项目目录**。
 - 回复里报：改了哪几个文件、加/删了几行、会影响哪些形态。
 - 不许只说“好了”，要让用户能直接比图。
 
