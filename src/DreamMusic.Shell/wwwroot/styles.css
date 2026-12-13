@@ -550,6 +550,16 @@ body.is-playing .cta__glyph .cta__pause { display: block; }
 
 .hero-cover { position: relative; width: 100%; max-width: 320px; }
 
+/* 层级：大封面在下、小图条在上。
+   之前两张都是普通流/绝对定位混排，大封面浮动+缩放的那一下会盖住小卡片的上沿，
+   看着像"往上浮就被切掉一条边"。这里把三层显式排开，谁在上面写死。 */
+.hero-cover__art { position: relative; z-index: 1; }
+.hero-cover__float { overflow: visible; }
+.hero-cover__tiles { z-index: 3; }
+.hero-cover .hero-cover__tiles > .mini { z-index: 3; }
+/* hover 抬起的那张再抬一层，别被旁边的卡片压住 */
+.hero-cover .hero-cover__tiles > .mini:hover { z-index: 5; }
+
 .hero-cover__art {
   width: 100%;
   aspect-ratio: 1 / 1.01;
@@ -1255,6 +1265,22 @@ body.light .np { background: #f3f1ec; color: var(--ink); }
   transition: opacity 160ms var(--ease);
 }
 .np__seek:hover .np__knob { opacity: 1; }
+
+/* 现在播放页的蛇形波浪：和播放栏同一条引擎，默认藏着，开「波浪」才接管 */
+.np__snake {
+  display: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+body[data-seekfx="wave"] .np__track {
+  height: 22px;
+  background: transparent;
+}
+body[data-seekfx="wave"] .np__fill,
+body[data-seekfx="wave"] .np__knob { display: none; }
+body[data-seekfx="wave"] .np__snake { display: block; }
 
 .np__controls {
   display: flex;

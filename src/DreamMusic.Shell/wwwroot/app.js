@@ -47,6 +47,7 @@ const el = {
   seek: $('#seek'),
   seekTrack: $('.player__seek-track'),
   snake: $('#seekSnake'),
+  npSnake: $('#npSeekSnake'),
   played: $('#seekPlayed'),
   wave: $('#wave'),
   timeNow: $('#timeNow'),
@@ -99,6 +100,11 @@ function applyRowCover(key) {
     document.querySelectorAll(`.lrow[data-index="${index}"] .lrow__cover`).forEach((n) => {
       n.style.backgroundImage = `url("${src}")`;
       n.classList.remove('lrow__cover--empty');
+    });
+    // 首页小图里由曲库补位的那几张，拿的是曲库下标
+    document.querySelectorAll(`.mini[data-lib="${index}"]`).forEach((n) => {
+      n.style.backgroundImage = `url("${src}")`;
+      n.classList.remove('mini--ph');
     });
     return;
   }
@@ -178,23 +184,43 @@ function applyCoverArt(dataUri) {
   const total = state.items.length;
   const anchor = state.index >= 0 ? state.index : 0;
   const picks = [];
+  const seen = new Set();
+  const sigOf = (t) => `${t?.title || ''}|${t?.artist || ''}`;
   for (let k = 0; k < 5 && k < total; k++) {
     const idx = (anchor + k) % total;
     picks.push({ item: state.items[idx], idx });
+    seen.add(sigOf(state.items[idx]));
   }
-  picks.forEach(({ item, idx }, i) => {
+  /* 队列只有两三首时，这条小图会短一截（看着像"5 张变 4 张"）。
+     不够 5 张就从曲库里补，跳过已经在队列里的那几首，保证永远是 5 张。 */
+  if (picks.length < 5) {
+    const L = lib();
+    for (let i = 0; i < L.length && picks.length < 5; i++) {
+      const it = L[i];
+      const sig = sigOf(it);
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      picks.push({ item: it, idx: i, libIdx: i });
+    }
+  }
+  picks.forEach(({ item, idx, libIdx }, i) => {
     const b = document.createElement('button');
     b.className = 'mini cover' + (i === 0 ? ' mini--active' : '');
-    const tileCover = item.cover || (idx === state.index ? dataUri : coverCache.get(ckeyQ(idx)));
+    const fromLib = libIdx != null;
+    const tileCover = item.cover
+      || (fromLib ? coverCache.get(ckeyL(libIdx))
+                  : (idx === state.index ? dataUri : coverCache.get(ckeyQ(idx))));
     if (tileCover) {
       b.style.backgroundImage = `url("${tileCover}")`;
     } else {
       // 没封面 / 还没取到：先用应用 logo 顶着，别拿一坨渐变糊过去
       b.classList.add('mini--ph');
-      needCover(idx);
+      needCover(fromLib ? libIdx : idx, fromLib);
     }
     b.title = item.title;
-    b.dataset.index = String(idx);
+    /* 曲库补位的那几张只是陪衬，点了会播错歌，所以只挂标记给封面回包认，不参与点击选歌 */
+    if (fromLib) b.dataset.lib = String(libIdx);
+    else b.dataset.index = String(idx);
     el.heroTiles.appendChild(b);
   });
 
@@ -621,8 +647,7 @@ $('#queueSortBtn')?.addEventListener('click', (e) => {
    · 相位（phase）一直往前推，波形就自己往前游，不是原地抖动
    · 浪头：一个圆点 + 一圈淡光晕，当播放头
    暂停时浪幅会平滑收成 0（波浪自己摊平成一条直线），继续播放再缓缓鼓起来。 */
-const snake = (() => {
-  const c = el.snake;
+function createSnake(c) {
   if (!c) return null;
   const ctx = c.getContext('2d');
   let W = 0, H = 0, dpr = 1;
@@ -819,12 +844,17 @@ const snake = (() => {
   window.addEventListener('dm:exp', () => { resize(); kick(); });
   resize();
   return api;
-})();
+}
+/* 两条轨道共用同一套引擎：底部播放栏一条、现在播放页一条。
+   设置里开「波浪」，两条一起游；七彩流光同理，读的是同一个 data-seekrainbow。 */
+const snake = createSnake(el.snake);
+const npSnake = createSnake(el.npSnake);
+const kickSnakes = () => { snake?.kick(); npSnake?.kick(); };
 
 function renderProgress() {
   const ratio = state.durationMs > 0 ? Math.min(1, state.positionMs / state.durationMs) : 0;
   el.played.style.width = `${ratio * 100}%`;
-  snake?.kick();
+  kickSnakes();
   el.timeNow.textContent = fmt(state.positionMs);
   el.timeEnd.textContent = fmt(state.durationMs);
   el.ctaRemain.textContent = state.track && state.durationMs
@@ -837,7 +867,7 @@ function setPlaying(on) {
   state.playing = on;
   el.body.classList.toggle('is-playing', on);
   if (state.track) el.ctaLabel.textContent = on ? '暂停' : '继续';
-  snake?.kick();   // 播放/暂停切换时让波浪立刻起浪或摊平
+  kickSnakes();   // 播放/暂停切换时让波浪立刻起浪或摊平
 }
 
 /* ---------------- 进度波浪 ---------------- */
@@ -1025,7 +1055,7 @@ if (host) {
         document.body.classList.toggle('perf-lite', lite);
         if (lite) document.body.dataset.perfLite = 'on';
         else delete document.body.dataset.perfLite;
-        snake?.kick();
+        kickSnakes();
         break;
       }
       case 'track':
@@ -1107,7 +1137,8 @@ el.metaStats?.addEventListener('click', (e) => {
 
 el.heroTiles.addEventListener('click', (e) => {
   const b = e.target.closest('.mini');
-  if (b) send('select', { value: Number(b.dataset.index) });
+  if (!b || b.dataset.lib != null) return;   // 曲库补位的陪衬图不参与选歌
+  send('select', { value: Number(b.dataset.index) });
 });
 
 let dragging = false;
@@ -1116,6 +1147,7 @@ const seekTo = (clientX) => {
   const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
   state.positionMs = ratio * state.durationMs;
   snake?.setHead(ratio);   // 拖动时浪头跟手，不等宿主回推
+  npSnake?.setHead(ratio);
   renderProgress();
   send('seek', { value: Math.round(state.positionMs) });
 };
@@ -1132,6 +1164,7 @@ const endSeekDrag = () => {
   dragging = false;
   el.seek.classList.remove('is-drag');
   snake?.setHead(null);
+  npSnake?.setHead(null);
 };
 el.seek.addEventListener('pointerup', endSeekDrag);
 el.seek.addEventListener('pointercancel', endSeekDrag);
@@ -1807,6 +1840,8 @@ function openNp() {
   if (!state.track) return;
   npView.hidden = false;
   syncNowPlaying();
+  /* 这一页刚显示出来，canvas 之前量到的是 0×0，进场后重算一次尺寸再起浪 */
+  requestAnimationFrame(() => { npSnake?.refresh(); });
 }
 function closeNp() { npView.hidden = true; }
 
@@ -2228,6 +2263,7 @@ const npSeekTo = (clientX) => {
   const r = npSeek.getBoundingClientRect();
   const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
   state.positionMs = ratio * state.durationMs;
+  npSnake?.setHead(ratio);   // 现在播放页拖进度时浪头跟手
   syncNowPlaying();
   send('seek', { value: Math.round(state.positionMs) });
 };
@@ -2237,7 +2273,8 @@ npSeek.addEventListener('pointerdown', (e) => {
   npSeekTo(e.clientX);
 });
 npSeek.addEventListener('pointermove', (e) => { if (npDragging) npSeekTo(e.clientX); });
-npSeek.addEventListener('pointerup', () => { npDragging = false; });
+npSeek.addEventListener('pointerup', () => { npDragging = false; npSnake?.setHead(null); });
+npSeek.addEventListener('pointercancel', () => { npDragging = false; npSnake?.setHead(null); });
 
 /* ---------- 队列抽屉 ---------- */
 /* ---------- 曲目详情面板 ---------- */
@@ -2460,6 +2497,7 @@ renderProgress = function () {
     $('#npSeekKnob').style.left = `${ratio * 100}%`;
     $('#npTimeNow').textContent = fmt(state.positionMs);
     $('#npTimeEnd').textContent = fmt(state.durationMs);
+    npSnake?.kick();
   }
 };
 
