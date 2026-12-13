@@ -42,6 +42,12 @@
       bgSource: 'transparent', panelBlur: 'off', floatBlur: 'off', scrim: 'optional', elevation: 'flat'
     },
     {
+      /* 和「全透明」共用同一套玻璃外观，唯一区别是播放页那层径向暗纱也不铺。
+         它不单独写一套 CSS，apply 时把 data-profile 仍写成 clear，只多挂一个 prof-void。 */
+      id: 'void', name: '全透', pipe: 'A', cost: '低开销', desc: '连播放页那层极淡的暗纱也去掉，桌面完全裸露，一点颜色都不加',
+      bgSource: 'transparent', panelBlur: 'off', floatBlur: 'off', scrim: 'none', elevation: 'flat'
+    },
+    {
       id: 'custom', name: '自定义背景图', pipe: 'B', cost: '中开销', desc: '自己的图铺满并整体模糊一次，加可调遮罩，浮层磨砂',
       bgSource: 'image', panelBlur: 'off', floatBlur: 'on', scrim: 'required', elevation: 'medium'
     }
@@ -53,7 +59,8 @@
   }
 
   function current() {
-    var id = document.body.getAttribute('data-profile') || 'card';
+    /* 「全透」借 clear 的那套 CSS，data-profile 会是 clear，真实档位记在 data-profile-real */
+    var id = document.body.getAttribute('data-profile-real') || document.body.getAttribute('data-profile') || 'card';
     return byId(id) || PROFILES[0];
   }
 
@@ -63,7 +70,11 @@
   /* ---------------- 应用 ---------------- */
   function apply(id, persist) {
     var p = byId(id) || PROFILES[0];
-    document.body.setAttribute('data-profile', p.id);
+    /* 全透是全透明的无涂层版：CSS 全套走 clear，只多一个类把暗纱和环境光晕关掉 */
+    var isVoid = p.id === 'void';
+    document.body.setAttribute('data-profile', isVoid ? 'clear' : p.id);
+    document.body.setAttribute('data-profile-real', p.id);
+    document.body.classList.toggle('prof-void', isVoid);
 
     // 换外观会让 rail/播放条尺寸变化，浏览器可能顺手挪动滚动位置，先记下来
     var scrollers = [document.getElementById('pageHome'), document.getElementById('pageOther')];
@@ -78,7 +89,7 @@
     if (isNaN(scrim)) scrim = p.id === 'custom' ? 0.28 : p.id === 'clear' ? 0.12 : 0.10;
     if (isNaN(blur)) blur = 30;
 
-    var clearOn = p.id === 'clear';
+    var clearOn = p.bgSource === 'transparent';
     var clearWall = clearOn && wallOn && !!bg;
 
     if (p.bgSource === 'image' && bg) {
@@ -185,7 +196,7 @@
     var bg = load(KEY_BG);
     var scrim = parseFloat(load(KEY_SCRIM));
     var blur = parseFloat(load(KEY_BLUR));
-    if (isNaN(scrim)) scrim = p.id === 'custom' ? 0.28 : p.id === 'clear' ? 0.55 : 0.10;
+    if (isNaN(scrim)) scrim = p.id === 'custom' ? 0.28 : p.bgSource === 'transparent' ? 0.55 : 0.10;
     if (isNaN(blur)) blur = 30;
 
     var cards = PROFILES.map(function (x) {
@@ -206,7 +217,7 @@
     var ink = load(KEY_INK) || 'auto';
     var wallOn = load(KEY_WALL) !== 'off';
 
-    if (p.id === 'clear') {
+    if (p.bgSource === 'transparent') {
       var inkOpts = [
         ['auto', '自动'], ['white', '白'], ['black', '黑'], ['theme', '主题色'], ['cover', '跟随封面']
       ].map(function (x) {
@@ -255,7 +266,7 @@
     if (p.bgSource === 'system') {
       opts.push('<p class="snote snote--warn">当前模式不支持自定义背景图。</p>');
     }
-    if (p.floatBlur === 'off' && p.id !== 'clear') {
+    if (p.floatBlur === 'off' && p.bgSource !== 'transparent') {
       opts.push('<p class="snote">当前模式不启用浮层模糊，播放条和抽屉都是实色。</p>');
     }
 
