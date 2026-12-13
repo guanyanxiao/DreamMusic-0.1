@@ -951,9 +951,7 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
 .np__dq-a { flex: 0 0 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-size: 12px; }
 .np__dq-empty { color: var(--ink-3); font-size: 13px; padding: 14px 4px; }
 /* 2026-12-13 面板改为纯悬浮层：下面这些「给面板让位」的规则全部作废，主内容几何与关闭时一致。
-   只保留一条必要行为——光斑/沉浸里主歌词本来就由面板接管，否则两份歌词叠在一起。 */
-#nowPlaying.has-drawer[data-npmode="blob"] .np__lyric,
-#nowPlaying.has-drawer[data-npmode="immersive"] .np__lyric { display: none; }
+   歌词也不再被面板挤掉——面板是浮层，压在歌词上面，关掉就露出全貌。 */
 /* 播放页字号倍率 */
 #nowPlaying { --np-fs: 1; }
 #nowPlaying .np__lyric-inner { zoom: var(--np-fs); }
