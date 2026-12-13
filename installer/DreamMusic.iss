@@ -7,9 +7,9 @@
 
 #define MyAppName "梦之音乐"
 #define MyAppNameEn "DreamMusic"
-#define MyAppVersion "1.3.3"
+#define MyAppVersion "0.1"
 #define MyAppPublisher "guanyanxiao"
-#define MyAppURL "https://github.com/guanyanxiao/DreamMusic1.0"
+#define MyAppURL "https://github.com/guanyanxiao/DreamMusic-0.1"
 #define MyAppExeName "梦之音乐.exe"
 #define AppIcon "..\src\DreamMusic.Desktop\app_icon.ico"
 #define PublishDir "..\publish\win"
@@ -24,7 +24,7 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
-VersionInfoVersion=1.3.3.0
+VersionInfoVersion=0.1.0.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} 安装程序
 VersionInfoProductName={#MyAppName}
