@@ -41,13 +41,7 @@
       id: 'clear', name: '全透明', pipe: 'A', cost: '低开销', desc: '页面不放任何底色，桌面 100% 透出；靠描边和投影勾形状，字色可换白/黑/主题色',
       bgSource: 'transparent', panelBlur: 'off', floatBlur: 'off', scrim: 'optional', elevation: 'flat'
     },
-    {
-      /* 和「全透明」共用同一套玻璃外观，唯一区别是播放页那层径向暗纱也不铺。
-         它不单独写一套 CSS，apply 时把 data-profile 仍写成 clear，只多挂一个 prof-void。 */
-      id: 'void', name: '全透', pipe: 'A', cost: '低开销', desc: '连播放页那层极淡的暗纱也去掉，桌面完全裸露，一点颜色都不加',
-      bgSource: 'transparent', panelBlur: 'off', floatBlur: 'off', scrim: 'none', elevation: 'flat'
-    },
-    {
+        {
       id: 'custom', name: '自定义背景图', pipe: 'B', cost: '中开销', desc: '自己的图铺满并整体模糊一次，加可调遮罩，浮层磨砂',
       bgSource: 'image', panelBlur: 'off', floatBlur: 'on', scrim: 'required', elevation: 'medium'
     }
@@ -59,9 +53,7 @@
   }
 
   function current() {
-    /* 「全透」借 clear 的那套 CSS，data-profile 会是 clear，真实档位记在 data-profile-real */
-    var id = document.body.getAttribute('data-profile-real') || document.body.getAttribute('data-profile') || 'card';
-    return byId(id) || PROFILES[0];
+    return byId(document.body.getAttribute('data-profile') || 'card') || PROFILES[0];
   }
 
   function store(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
@@ -70,11 +62,7 @@
   /* ---------------- 应用 ---------------- */
   function apply(id, persist) {
     var p = byId(id) || PROFILES[0];
-    /* 全透是全透明的无涂层版：CSS 全套走 clear，只多一个类把暗纱和环境光晕关掉 */
-    var isVoid = p.id === 'void';
-    document.body.setAttribute('data-profile', isVoid ? 'clear' : p.id);
-    document.body.setAttribute('data-profile-real', p.id);
-    document.body.classList.toggle('prof-void', isVoid);
+    document.body.setAttribute('data-profile', p.id);
 
     // 换外观会让 rail/播放条尺寸变化，浏览器可能顺手挪动滚动位置，先记下来
     var scrollers = [document.getElementById('pageHome'), document.getElementById('pageOther')];
@@ -389,5 +377,8 @@
   };
 
   bind();
-  apply(load(KEY) || 'card', false);
+  /* 迁移：「全透」已并入「全透明」（现在全透明就是零涂层），老配置直接落到 clear */
+  var savedProfile = load(KEY);
+  if (savedProfile === 'void') { savedProfile = 'clear'; store(KEY, 'clear'); }
+  apply(savedProfile || 'card', false);
 })();

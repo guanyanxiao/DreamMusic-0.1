@@ -324,15 +324,17 @@ body[data-profile="clear"] .theme-grid {
   -webkit-backdrop-filter: none;
 }
 
-/* ---- 时间轴：轨道跟字色，进度跟主题色 ---- */
+/* ---- 时间轴：轨道跟字色，进度跟主题色 ----
+   注意只给「轨道」上色，.np__seek 是整行（时间 — 轨道 — 时间），
+   给整行铺底会在播放页拉出一条磨砂条。 */
 body[data-profile="clear"] .player__seek-track,
 body[data-profile="clear"] .volume__bar,
-body[data-profile="clear"] .np__seek {
+body[data-profile="clear"] .np__track {
   background: color-mix(in srgb, var(--clear-ink, #fff) 22%, transparent);
 }
 body[data-profile="clear"] .player__seek-played,
-body[data-profile="clear"] .volume__bar > i,
-body[data-profile="clear"] .np__seek > i {
+body[data-profile="clear"] .volume__fill,
+body[data-profile="clear"] .np__fill {
   background: var(--theme-accent, var(--accent));
 }
 
@@ -533,19 +535,13 @@ body[data-profile="custom"] .search {
   --sw-panel: var(--sw-panel-3);
   --sw-blur: blur(6px);
 }
-.profile-card[data-p="clear"] .profile-card__swatch,
-.profile-card[data-p="void"] .profile-card__swatch {
-  /* 小样就用"桌面透出来"的样子：底下是壁纸感渐变，上面只有一圈描边的面板 */
+.profile-card[data-p="clear"] .profile-card__swatch {
+  /* 小样就画"桌面透出来"的样子：底下是壁纸感渐变，上面只有一圈描边的面板 */
   background-color: #33404e;
-  background-image: linear-gradient(200deg, #8aa0b6, #46586b 46%, #232c36 100%);
+  background-image: linear-gradient(200deg, #9db3c8, #52667a 46%, #2a3641 100%);
   --sw-panel: transparent;
 }
-/* 全透比全透明再干净一点：小样里连那层压暗都不画，桌面颜色给到最亮 */
-.profile-card[data-p="void"] .profile-card__swatch {
-  background-image: linear-gradient(200deg, #9db3c8, #52667a 46%, #2a3641 100%);
-}
-.profile-card[data-p="clear"] .profile-card__swatch::after,
-.profile-card[data-p="void"] .profile-card__swatch::after {
+.profile-card[data-p="clear"] .profile-card__swatch::after {
   border-color: rgb(255 255 255 / .5);
   box-shadow: 0 8px 18px -10px rgb(0 0 0 / .75), inset 0 0 0 1px rgb(255 255 255 / .12);
 }
@@ -720,9 +716,8 @@ body[data-profile="clear"] .fx-select {
       这里让播放页按同一套 Profile 变量走，和其它页面保持一致。
    ============================================================= */
 
-/* 全透明：整页空心，桌面直接透出来；只保留环境光晕的一点点气息。
-   完全不给底的话，歌词压在亮壁纸上会看不清，所以铺一层很薄的暗纱
-   （14%→34% 的径向渐变），桌面照样透得出来，字能立住。 */
+/* 全透明：整页零涂层，桌面 100% 裸露，一点颜色都不加。
+   形状只靠描边、投影、文字影立住（原来那层 18%→2% 的径向暗纱和彩色环境光晕都已摘掉）。 */
 body[data-profile="clear"] .np,
 body[data-profile="clear"] .np__main,
 body[data-profile="clear"] .np__side,
@@ -731,11 +726,7 @@ body.light[data-profile="clear"] .np {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-body[data-profile="clear"] .np {
-  background:
-    radial-gradient(130% 96% at 50% 46%, rgb(0 0 0 / .18), rgb(0 0 0 / .07) 58%, rgb(0 0 0 / .02) 100%) !important;
-}
-body[data-profile="clear"] .np__ambient { opacity: .34; }
+body[data-profile="clear"] .np__ambient { display: none; }
 body[data-profile="clear"] .np__art-img {
   box-shadow: 0 30px 70px -30px rgb(0 0 0 / .72), 0 0 0 1px rgb(255 255 255 / .1);
 }
@@ -764,28 +755,23 @@ body[data-profile="clear"] .npl:not(.is-cur) { color: rgb(255 255 255 / .78); }
 /* 其余带底色的档位：播放页吃同一套面板底色 + 同一档模糊。
    注意浓度按「整块画布」取，不按面板取：面板是浮在背景上的卡片（34%~74% 都行），
    播放页本身就是背景，照面板那档盖上去会压成一块实色，背景配色等于没用。
-   三档要能一眼分开，所以取 12% / 26% / 40% 三个台阶，只有磨砂带模糊：
-     半透明 12% → 几乎就是背景原色，最清透
-     云母   26% → 一层雾面的材质味，不带模糊
-     磨砂   40% → 最浓，背后还吃 blur，最"雾" */
+   三档要能一眼分开，所以取 18% / 34% / 52% 三个台阶，只有磨砂带模糊：
+     半透明 18% → 几乎就是背景原色，最清透
+     云母   34% → 一层雾面的材质味，不带模糊
+     磨砂   52% → 最浓，背后还吃 blur，最"雾" */
 body[data-profile="mica"] .np,
 body[data-profile="translucent"] .np,
 body[data-profile="acrylic"] .np,
 body[data-profile="custom"] .np {
-  background: color-mix(in oklab, var(--theme-panel, var(--theme-surface, var(--surface))) 26%, transparent);
+  background: color-mix(in oklab, var(--theme-panel, var(--theme-surface, var(--surface))) 34%, transparent);
 }
-body[data-profile="translucent"] .np { background: color-mix(in oklab, var(--theme-panel, var(--theme-surface, var(--surface))) 12%, transparent); }
+body[data-profile="translucent"] .np { background: color-mix(in oklab, var(--theme-panel, var(--theme-surface, var(--surface))) 18%, transparent); }
 body[data-profile="acrylic"] .np,
 body[data-profile="custom"] .np {
-  background: color-mix(in oklab, var(--theme-panel, var(--theme-surface, var(--surface))) 40%, transparent);
+  background: color-mix(in oklab, var(--theme-panel, var(--theme-surface, var(--surface))) 52%, transparent);
   backdrop-filter: blur(var(--glass-px, 12px)) saturate(128%);
   -webkit-backdrop-filter: blur(var(--glass-px, 12px)) saturate(128%);
 }
-
-/* 「全透」= 全透明档去掉唯一那层颜色：播放页那圈径向暗纱、环境光晕都不铺，
-   桌面 100% 裸露，形状只靠描边、投影、文字影立住。 */
-body[data-profile="clear"].prof-void .np { background: none !important; }
-body[data-profile="clear"].prof-void .np__ambient { display: none; }
 
 /* =============================================================
    9 · 全透明档：给窗口描一圈 1px 的细线
