@@ -366,6 +366,10 @@ public sealed class PlayerBridge : IDisposable
                 case "queue":
                     SetQueueFromIndices(root);
                     break;
+                case "play-lib":
+                    // 播放页曲目列表点歌：整库当队列，从这首开始放
+                    PlayLibrary((int)ReadNumber(root, "value"));
+                    break;
                 case "queue-sort":
                     SortQueue(root);
                     break;
@@ -963,6 +967,18 @@ private Size? _miniSize;
         _history.Clear();
         PushQueue();
         PlayAt(0);
+    }
+
+    private void PlayLibrary(int index)
+    {
+        if (index < 0 || index >= _all.Count) return;
+        // 队列可能被拖动排序过，索引跟曲库不一定对得上，这里一律按整库重建再定位
+        _items.Clear();
+        _items.AddRange(_all);
+        _index = -1;
+        _history.Clear();
+        PushQueue();
+        PlayAt(index);
     }
 
     private void RestoreFullQueue()

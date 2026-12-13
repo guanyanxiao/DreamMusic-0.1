@@ -231,8 +231,14 @@
       }
       var row = e.target.closest('[data-di]') || e.target.closest('[data-li]');
       if (row && window.send) {
-        var i = Number(row.dataset.di != null ? row.dataset.di : row.dataset.li);
-        if (isFinite(i)) send('queue', { indices: [i] });
+        // 队列里的行 = 直接跳到那一首；曲库里的行 = 以全库为队列播这一首
+        if (row.dataset.di != null) {
+          var qi = Number(row.dataset.di);
+          if (isFinite(qi)) send('select', { value: qi });
+        } else {
+          var li = Number(row.dataset.li);
+          if (isFinite(li)) send('play-lib', { value: li });
+        }
       }
     });
   }

@@ -8,6 +8,8 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
 const host = window.chrome?.webview ?? null;
 const send = (cmd, payload = {}) => host?.postMessage({ cmd, ...payload });
+/* np-lyrics.js 是独立脚本，它只认 window.send，这里必须放出去 */
+window.send = send;
 
 let currentView = 'home';
 let currentSearch = '';
