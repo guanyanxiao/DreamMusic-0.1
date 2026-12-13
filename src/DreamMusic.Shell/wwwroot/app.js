@@ -1108,6 +1108,12 @@ if (host) {
         break;
       case 'library':
         state.library = m.items || [];
+        /* 宿主把 96px 缩略图一起送来了，先灌进封面缓存：
+           列表/首页渲染时能直接贴上，不必为每一行跑一次 get-cover 往返
+           （以前那一路往返就是启动后满屏飞机图标的原因）。 */
+        state.library.forEach((it, i) => {
+          if (it && it.thumb) putCover(ckeyL(i), it.thumb);
+        });
         if (currentView && currentView !== 'home') renderView(currentView);
         /* 曲库到位/变化后重算推荐：首页那张卡依赖它 */
         buildRecs(true);

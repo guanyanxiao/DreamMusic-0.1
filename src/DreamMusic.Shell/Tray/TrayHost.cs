@@ -137,7 +137,6 @@ public sealed class TrayHost : IDisposable
     {
         if (_win.IsDisposed) return;
         _win.Show();
-        _win.ShowInTaskbar = true;
         if (_win.WindowState == FormWindowState.Minimized) _win.WindowState = FormWindowState.Normal;
         _bridge.SetLiteMode(false);   // 唤回来就把装饰还原（WindowState 没变时也有兜底）
         _win.Activate();

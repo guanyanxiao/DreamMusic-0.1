@@ -28,7 +28,7 @@ VersionInfoVersion=0.1.0.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} 安装程序
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=1.3.3.0
+VersionInfoProductVersion=0.1.0.0
 
 ; 默认装到 Program Files\DreamMusic，向导里用户可自由改路径
 DefaultDirName={autopf}\{#MyAppNameEn}
@@ -70,8 +70,8 @@ AppMutex=Local\DreamMusic.Shell.SingleInstance
 Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："; Flags: checkedonce
-Name: "startmenuicon"; Description: "创建开始菜单快捷方式"; GroupDescription: "快捷方式："; Flags: checkedonce
+Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："
+Name: "startmenuicon"; Description: "创建开始菜单快捷方式"; GroupDescription: "快捷方式："
 
 [InstallDelete]
 ; 升级时先清掉前端与运行库目录，避免旧文件残留导致界面错乱

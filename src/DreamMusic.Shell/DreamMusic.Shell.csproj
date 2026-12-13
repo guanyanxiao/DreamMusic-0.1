@@ -21,6 +21,11 @@
     <PackageReference Include="NAudio" Version="2.2.1" />
   </ItemGroup>
 
+  <!-- 任务栏按钮读的是窗口图标，不是 exe 图标。把同一份 ico 也嵌成资源，运行时取出来交给窗口。 -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\DreamMusic.Desktop\app_icon.ico" LogicalName="DreamMusic.app_icon.ico" />
+  </ItemGroup>
+
   <!-- 注：曾试过摘掉 WebView2 的 WPF 绑定来给自包含发布减重，
        实测无效——自包含发布是把整个 Microsoft.WindowsDesktop.App 运行时包整体复制，
        跟引用无关，所以这里不保留那个 hack。要减重只能改分发方式（见清单文档）。 -->

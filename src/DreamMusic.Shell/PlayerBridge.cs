@@ -28,7 +28,7 @@ public sealed class PlayerBridge : IDisposable
         public int SampleRate { get; init; }
         public int Bits { get; init; }
         public int BitrateKbps { get; init; }
-        public byte[]? Cover { get; init; }
+        public byte[]? Cover { get; set; }
         /// <summary>列表用的 96px 缩略图（data URI），扫描时在后台线程生成，别让 UI 线程去解大图</summary>
         public string? Thumb { get; init; }
     }
@@ -115,7 +115,7 @@ public sealed class PlayerBridge : IDisposable
 
     /// <summary>当前曲目封面原始字节。迷你条自己解码缩略图，不经过页面。</summary>
     public byte[]? NowCover =>
-        _index >= 0 && _index < _items.Count ? _items[_index].Cover ?? _items[_index].Info.CoverBytes : null;
+        _index >= 0 && _index < _items.Count ? EnsureCover(_items[_index]) : null;
 
     /// <summary>当前曲目总时长（毫秒），迷你条画进度线用。</summary>
     public int DurationMs => (int)_player.Duration.TotalMilliseconds;
@@ -155,7 +155,6 @@ public sealed class PlayerBridge : IDisposable
     {
         if (_form.IsDisposed) return;
         _form.Show();
-        _form.ShowInTaskbar = true;
         if (_form.WindowState == FormWindowState.Minimized) _form.WindowState = FormWindowState.Normal;
         SetLiteMode(false);
         _form.Activate();
@@ -242,6 +241,8 @@ public sealed class PlayerBridge : IDisposable
 
     public async void Start()
     {
+        LoadLibraryCache();
+
         try
         {
             var dataDir = System.IO.Path.Combine(
@@ -368,10 +369,15 @@ public sealed class PlayerBridge : IDisposable
             {
                 case "ready":
                     _ready = true;
+                    var swReady = System.Diagnostics.Stopwatch.StartNew();
                     PushAll();
+                    var tPushAll = swReady.ElapsedMilliseconds;
                     PushPrefs();
+                    var tPrefs = swReady.ElapsedMilliseconds;
                     PushFonts();
+                    var tFonts = swReady.ElapsedMilliseconds;
                     PushWinState();
+                    Log($"ready: PushAll={tPushAll} prefs={tPrefs - tPushAll} fonts={tFonts - tPrefs} win={swReady.ElapsedMilliseconds - tFonts}");
                     LoadStartupArgs();
                     MaybeAutoRegister();
                     // 页面比宿主晚起来（或者被 WebView2 重载过）时，省电档要补一遍，不然状态对不上
@@ -882,7 +888,17 @@ private Size? _miniSize;
         var fresh = paths.Where(p => seen.Add(p)).ToList();
         if (fresh.Count == 0) return;
 
-        var built = await Task.Run(() => fresh.Select(BuildItem).Where(i => i != null).ToList());
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var built = await Task.Run(() =>
+            fresh.AsParallel()
+                 .AsOrdered()
+                 .WithDegreeOfParallelism(Math.Clamp(Environment.ProcessorCount, 2, 8))
+                 .Select(BuildItem)
+                 .Where(i => i != null)
+                 .ToList());
+        Log($"library: 构建 {built.Count} 首，{sw.ElapsedMilliseconds}ms（缓存 {_metaCache.Count} 条）");
+
+        SaveLibraryCache();
 
         var wasEmpty = _items.Count == 0;
         _all.AddRange(built!);
@@ -908,40 +924,75 @@ private Size? _miniSize;
             PushState();
     }
 
-    private static Item? BuildItem(string path)
+    private Item? BuildItem(string path)
     {
+        var (size, ticks) = FileStamp(path);
+
+        // 文件没动过：直接用上次解析好的结果，一次磁盘标签读取都不做
+        if (size > 0)
+        {
+            lock (_cacheGate)
+            {
+                if (_metaCache.TryGetValue(path, out var hit) && hit.size == size && hit.ticks == ticks)
+                {
+                    return new Item
+                    {
+                        Path = path,
+                        Info = new TrackInfo(
+                            hit.title, hit.artist, hit.album, path,
+                            TimeSpan.FromMilliseconds(hit.durationMs)),
+                        Format = hit.format,
+                        SampleRate = hit.sampleRate,
+                        Bits = hit.bits,
+                        BitrateKbps = hit.bitrateKbps,
+                        Thumb = hit.thumb
+                    };
+                }
+            }
+        }
+
         try
         {
-            var info = TagReader.Read(path);
-            string format = "AUDIO";
-            int sampleRate = 0, bits = 0, bitrate = 0;
+            var detail = TagReader.ReadDetailed(path);
+            var info = detail.Info;
 
-            try
+            string format = detail.MimeType.Contains("flac", StringComparison.OrdinalIgnoreCase) ? "FLAC"
+                : path.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase) ? "MP3"
+                : path.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) ? "WAV"
+                : path.EndsWith(".m4a", StringComparison.OrdinalIgnoreCase) ? "M4A"
+                : path.EndsWith(".aac", StringComparison.OrdinalIgnoreCase) ? "AAC"
+                : System.IO.Path.GetExtension(path).Trim('.').ToUpperInvariant();
+
+            var thumb = MakeThumb(info.CoverBytes, ThumbSmall);
+
+            var entry = new CacheEntry
             {
-                using var f = TagLib.File.Create(path);
-                var p = f.Properties;
-                format = (f.MimeType ?? "").Contains("flac", StringComparison.OrdinalIgnoreCase) ? "FLAC"
-                    : path.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase) ? "MP3"
-                    : path.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) ? "WAV"
-                    : path.EndsWith(".m4a", StringComparison.OrdinalIgnoreCase) ? "M4A"
-                    : path.EndsWith(".aac", StringComparison.OrdinalIgnoreCase) ? "AAC"
-                    : System.IO.Path.GetExtension(path).Trim('.').ToUpperInvariant();
-                sampleRate = p.AudioSampleRate;
-                bits = p.BitsPerSample;
-                bitrate = p.AudioBitrate;
-            }
-            catch { }
+                path = path,
+                size = size,
+                ticks = ticks,
+                title = info.Title,
+                artist = info.Artist,
+                album = info.Album,
+                durationMs = (long)info.Duration.TotalMilliseconds,
+                format = format,
+                sampleRate = detail.SampleRate,
+                bits = detail.BitsPerSample,
+                bitrateKbps = detail.BitrateKbps,
+                thumb = thumb
+            };
+            lock (_cacheGate) _metaCache[path] = entry;
+            Interlocked.Exchange(ref _cacheDirty, 1);
 
             return new Item
             {
                 Path = path,
                 Info = info,
                 Format = format,
-                SampleRate = sampleRate,
-                Bits = bits,
-                BitrateKbps = bitrate,
+                SampleRate = detail.SampleRate,
+                Bits = detail.BitsPerSample,
+                BitrateKbps = detail.BitrateKbps,
                 Cover = info.CoverBytes,
-                Thumb = MakeThumb(info.CoverBytes, 96)
+                Thumb = thumb
             };
         }
         catch
@@ -1496,11 +1547,104 @@ private Size? _miniSize;
         catch { return null; }
     }
 
+    // ---------------- 曲库元数据缓存 ----------------
+    // 每次启动都拿 TagLib 把所有文件重新解一遍（标签 + 内嵌封面 + 生成缩略图），
+    // 曲库一大启动就明显卡。这里按「路径 + 大小 + 修改时间」缓存解析结果：
+    // 文件没动就直接用上次的，只有新增 / 改过的文件才真去读。
+
+    private sealed class CacheEntry
+    {
+        public string path { get; set; } = "";
+        public long size { get; set; }
+        public long ticks { get; set; }
+        public string title { get; set; } = "";
+        public string artist { get; set; } = "";
+        public string album { get; set; } = "";
+        public long durationMs { get; set; }
+        public string format { get; set; } = "AUDIO";
+        public int sampleRate { get; set; }
+        public int bits { get; set; }
+        public int bitrateKbps { get; set; }
+        public string? thumb { get; set; }
+    }
+
+    private readonly Dictionary<string, CacheEntry> _metaCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _cacheGate = new();
+    private int _cacheDirty;
+
+    private static string AppDataDir
+    {
+        get
+        {
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DreamMusic");
+            Directory.CreateDirectory(dir);
+            return dir;
+        }
+    }
+
+    private static string LibraryCachePath => Path.Combine(AppDataDir, "library-cache.json");
+
+    private void LoadLibraryCache()
+    {
+        try
+        {
+            var path = LibraryCachePath;
+            if (!File.Exists(path)) return;
+            var list = JsonSerializer.Deserialize<List<CacheEntry>>(File.ReadAllText(path));
+            if (list == null) return;
+
+            lock (_cacheGate)
+                foreach (var e in list)
+                    if (!string.IsNullOrEmpty(e.path)) _metaCache[e.path] = e;
+
+            Log($"library-cache: 读到 {_metaCache.Count} 条");
+        }
+        catch (Exception ex) { Log("library-cache load: " + ex.Message); }
+    }
+
+    private void SaveLibraryCache()
+    {
+        if (Interlocked.Exchange(ref _cacheDirty, 0) == 0) return;
+        try
+        {
+            List<CacheEntry> snapshot;
+            lock (_cacheGate) snapshot = _metaCache.Values.ToList();
+            File.WriteAllText(LibraryCachePath, JsonSerializer.Serialize(snapshot));
+            Log($"library-cache: 写入 {snapshot.Count} 条");
+        }
+        catch (Exception ex) { Log("library-cache save: " + ex.Message); }
+    }
+
+    private static (long Size, long Ticks) FileStamp(string path)
+    {
+        try
+        {
+            var fi = new FileInfo(path);
+            return fi.Exists ? (fi.Length, fi.LastWriteTimeUtc.Ticks) : (0, 0);
+        }
+        catch { return (0, 0); }
+    }
+
+    /// <summary>缓存命中的曲目不带封面字节（省启动时读整张图），真要用时现读一次并记住。</summary>
+    private static byte[]? EnsureCover(Item item)
+    {
+        if (item.Cover != null) return item.Cover;
+        try
+        {
+            var cover = TagReader.Read(item.Path).CoverBytes;
+            if (cover is { Length: > 0 }) item.Cover = cover;
+            return cover;
+        }
+        catch { return null; }
+    }
+
     private void ScanFolder(string folder)
     {
         _folders.Add(folder);
         _ = Task.Run(() =>
         {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             var files = new List<string>();
             try
             {
@@ -1513,6 +1657,7 @@ private Size? _miniSize;
             }
             catch { }
             files.Sort(StringComparer.OrdinalIgnoreCase);
+            Log($"scan: {files.Count} 首，遍历 {sw.ElapsedMilliseconds}ms（{folder}）");
             _ui.Post(_ => _ = LoadAsync(files), null);
         });
     }
@@ -1989,7 +2134,10 @@ private Size? _miniSize;
                 sampleRate = i.SampleRate,
                 bits = i.Bits,
                 bitrateKbps = i.BitrateKbps,
-                path = i.Path
+                path = i.Path,
+                // 缩略图随曲库一起下发：页面渲染完就能直接贴封面，
+                // 不用为每一行再发一次 get-cover 往返（那是启动后满屏飞机图标的根因）
+                thumb = i.Thumb
             })
         });
     }
@@ -2047,7 +2195,7 @@ private Size? _miniSize;
         if (_thumbCache.TryGetValue(key, out var hit)) return hit;
         // 大图只给推荐卡/详情面板用，一次最多 9 张；给个上限，换几轮推荐也不至于越攒越多
         if (_thumbCache.Count > 240) _thumbCache.Clear();
-        var uri = MakeThumb(item.Cover, size);
+        var uri = MakeThumb(EnsureCover(item), size);
         _thumbCache[key] = uri;
         return uri;
     }
@@ -2119,12 +2267,12 @@ private Size? _miniSize;
             title = item.Info.Title,
             artist = item.Info.Artist,
             album = item.Info.Album,
-            cover = ToDataUri(item.Cover),
+            cover = ToDataUri(EnsureCover(item)),
             path = item.Path
         });
 
         // 系统媒体面板里的封面/曲名（音量弹窗、锁屏、蓝牙耳机都读这一份）
-        _media.SetTrack(item.Info.Title, item.Info.Artist, item.Info.Album, item.Cover);
+        _media.SetTrack(item.Info.Title, item.Info.Artist, item.Info.Album, EnsureCover(item));
     }
 
     // ---------------- 歌词 ----------------

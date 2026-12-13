@@ -14,6 +14,11 @@ public sealed class ShellWindow : Form
     private const int WM_NCHITTEST = 0x0084;
     private const int WM_HOTKEY = 0x0312;
     private const int WM_COMMAND = 0x0111;
+    private const int WM_SETICON = 0x0080;
+    private const int WM_CLOSE = 0x0010;
+    private const int WM_QUERYENDSESSION = 0x0011;
+    private const int WM_ENDSESSION = 0x0016;
+    private const int ICON_SMALL = 0, ICON_BIG = 1;
     private const int HTCLIENT = 1;
     private const int HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13,
         HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
@@ -23,6 +28,12 @@ public sealed class ShellWindow : Form
     private readonly SingleInstance? _single;
     private TrayHost? _tray;
     private bool _exiting;
+    private bool _sessionEnding;
+
+    // 任务栏 / Alt+Tab / 任务切换器读的是窗口图标句柄，不是 exe 图标。
+    // 无边框自绘窗体不会自动带上它，必须自己塞进去，否则系统画默认占位图。
+    private Icon? _iconBig;
+    private Icon? _iconSmall;
 
     /// <summary>最小化时是否收进托盘。设置在页面里，默认开。</summary>
     public bool MinimizeToTray { get; set; } = true;
@@ -67,9 +78,11 @@ public sealed class ShellWindow : Form
             }
         };
 
-        // 最小化不是"缩小窗口"，是收进托盘：音乐不该因为点了最小化就断。
-        // 用户在设置里关掉这一项时，就老老实实缩到任务栏。
-        // 关闭（X）仍然是真退出，不做偷偷常驻。
+        // 图标要跟着窗口句柄一起给系统，句柄重建后还得再给一次
+        HandleCreated += (_, _) => ApplyWindowIcon();
+
+        // 最小化/关闭不是"把进程杀掉"，是收进托盘：音乐不该因为关了窗口就断。
+        // 用户在设置里关掉「最小化到托盘」时，最小化就留在任务栏，关闭就是真退出。
         Resize += (_, _) =>
         {
             if (_exiting) return;
@@ -81,9 +94,7 @@ public sealed class ShellWindow : Form
                 _bridge.SetLiteMode(true);
 
                 if (!MinimizeToTray) return;
-                ShowInTaskbar = false;
-                Hide();
-                _tray?.NotifyMinimized();
+                HideToTray();
                 return;
             }
 
@@ -91,8 +102,21 @@ public sealed class ShellWindow : Form
                 _bridge.SetLiteMode(false);   // 回来了，把花活放回去
         };
 
-        FormClosing += (_, _) =>
+        FormClosing += (_, e) =>
         {
+            // 只有用户自己点关闭才拦；关机、注销、任务管理器结束进程一律放行，
+            // 否则会挡住系统关机。任务栏右键「关闭窗口」走的是 WM_CLOSE，
+            // 系统给的 CloseReason 是 None，对用户而言同样是点了关闭，一起收进托盘。
+            var userAsked =
+                e.CloseReason is CloseReason.UserClosing or CloseReason.None or CloseReason.FormOwnerClosing;
+            if (!_exiting && MinimizeToTray && userAsked)
+            {
+                e.Cancel = true;
+                HideToTray();
+                return;
+            }
+
+            _exiting = true;
             _tray?.Dispose();
             _bridge.Dispose();
             _single?.Dispose();
@@ -100,6 +124,49 @@ public sealed class ShellWindow : Form
         };
 
         _tray = new TrayHost(this, _bridge);
+    }
+
+    /// <summary>收进托盘：藏窗口、进省电档、给一次气泡说明。</summary>
+    private void HideToTray()
+    {
+        _bridge.SetLiteMode(true);
+        Hide();
+        _tray?.NotifyMinimized();
+    }
+
+    /// <summary>把 exe 里嵌的 app_icon.ico 送给窗口：大图标给任务栏/Alt+Tab，小图标给标题栏/托盘悬停。</summary>
+    private void ApplyWindowIcon()
+    {
+        if (!IsHandleCreated) return;
+
+        try
+        {
+            _iconBig ??= LoadAppIcon(Math.Max(32, SystemInformation.IconSize.Width));
+            _iconSmall ??= LoadAppIcon(Math.Max(16, SystemInformation.SmallIconSize.Width));
+
+            if (_iconBig != null)
+            {
+                Icon = _iconBig;
+                SendMessage(Handle, WM_SETICON, (IntPtr)ICON_BIG, _iconBig.Handle);
+            }
+            if (_iconSmall != null)
+                SendMessage(Handle, WM_SETICON, (IntPtr)ICON_SMALL, _iconSmall.Handle);
+        }
+        catch { }
+    }
+
+    private static Icon? LoadAppIcon(int size)
+    {
+        try
+        {
+            using var stream = typeof(ShellWindow).Assembly
+                .GetManifestResourceStream("DreamMusic.app_icon.ico");
+            if (stream != null) return new Icon(stream, size, size);
+        }
+        catch { }
+
+        try { return Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+        return null;
     }
 
     /// <summary>托盘菜单里的"退出"：走正常关闭流程。</summary>
@@ -116,7 +183,6 @@ public sealed class ShellWindow : Form
         {
             if (WindowState == FormWindowState.Minimized || !Visible)
             {
-                ShowInTaskbar = true;
                 Show();
                 WindowState = FormWindowState.Normal;
             }
@@ -258,6 +324,18 @@ public sealed class ShellWindow : Form
 
     protected override void WndProc(ref Message m)
     {
+        // 关机/注销先来这一趟，记下来，别把系统的关闭请求也拦成"收进托盘"
+        if (m.Msg == WM_QUERYENDSESSION) _sessionEnding = true;
+        if (m.Msg == WM_ENDSESSION && m.WParam != IntPtr.Zero) _sessionEnding = true;
+
+        // 关窗统一在这里做：标题栏 ×、Alt+F4、任务栏右键「关闭窗口」发来的都是 WM_CLOSE。
+        // 交回基类就一定会退出进程，光靠 FormClosing 拦不住（那条路的 CloseReason 不一定是 UserClosing）。
+        if (m.Msg == WM_CLOSE && !_exiting && !_sessionEnding && MinimizeToTray)
+        {
+            HideToTray();
+            return;
+        }
+
         if (m.Msg == WM_HOTKEY)
         {
             _tray?.OnHotkey(m.WParam.ToInt32());

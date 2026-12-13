@@ -42,7 +42,8 @@ public static class AutoStart
     {
         try
         {
-            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey, true);
+            // 用 CreateSubKey：Run 键被某些精简系统删掉时，OpenSubKey 会拿不到句柄、开关直接失败
+            using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKey);
             if (key == null) return false;
 
             if (on)

@@ -8,7 +8,18 @@ namespace DreamMusic.Core;
 /// </summary>
 public static class TagReader
 {
-    public static TrackInfo Read(string path)
+    /// <summary>一次解析出来的全部信息：标签 + 音频属性。打开一次文件就全拿到，不用解析两遍。</summary>
+    public sealed record TrackDetail(
+        TrackInfo Info,
+        string MimeType,
+        int SampleRate,
+        int BitsPerSample,
+        int BitrateKbps
+    );
+
+    public static TrackInfo Read(string path) => ReadDetailed(path).Info;
+
+    public static TrackDetail ReadDetailed(string path)
     {
         string fallbackTitle = Path.GetFileNameWithoutExtension(path);
 
@@ -31,11 +42,20 @@ public static class TagReader
 
             string? lyrics = string.IsNullOrWhiteSpace(tag.Lyrics) ? null : tag.Lyrics;
 
-            return new TrackInfo(title, artist, album, path, f.Properties.Duration, cover, lyrics);
+            var props = f.Properties;
+            var info = new TrackInfo(title, artist, album, path, props.Duration, cover, lyrics);
+
+            return new TrackDetail(
+                info,
+                f.MimeType ?? "",
+                props.AudioSampleRate,
+                props.BitsPerSample,
+                props.AudioBitrate);
         }
         catch
         {
-            return new TrackInfo(fallbackTitle, "未知歌手", "未知专辑", path, TimeSpan.Zero);
+            var info = new TrackInfo(fallbackTitle, "未知歌手", "未知专辑", path, TimeSpan.Zero);
+            return new TrackDetail(info, "", 0, 0, 0);
         }
     }
 }
