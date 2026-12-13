@@ -339,15 +339,8 @@ function applyCoverAccent() {
   const light = document.body.classList.contains('light');
   const root = document.documentElement.style;
   const st = document.body.style;
-  /* 配色预设（visuals.js）接管强调色时，这里一个字都别改：
-     先 remove 再 set 会把预设刷掉，换封面时更会把整套配色顶回去 */
-  const paletteOn = !!(window.DMVisual && DMVisual.state && DMVisual.state.pal);
-
-  if (!paletteOn) {
-    st.removeProperty('--theme-accent');
-    st.removeProperty('--theme-accent-strong');
-    st.removeProperty('--theme-accent-ink');
-  }
+  /* 配色预设只管"底色那一层"：强调色永远由这三档说了算。
+     跟随主题 = 用色板自带、或者主题自己的强调色；跟随封面 / 自定义 = 直接盖掉它。 */
 
   /* 不管全局强调色选的是哪档，都把封面色挂到根上：
      全透明档的「字色 = 跟随封面」要用它，跟这个开关是两回事。 */
@@ -362,8 +355,21 @@ function applyCoverAccent() {
   const src = accentFrom === 'cover' ? coverAccent
     : accentFrom === 'custom' ? customAccent
       : null;
-  if (paletteOn) return;   /* 预设已定调色，封面/自定义色这一层让位 */
-  if (!src) return;
+
+  if (!src) {
+    /* 跟随主题：色板自带强调色就跟它，没选色板才撤掉内联、交还给主题那套 */
+    const pa = (window.DMVisual && DMVisual.accent) ? DMVisual.accent() : null;
+    if (pa) {
+      st.setProperty('--theme-accent', pa);
+      st.setProperty('--theme-accent-strong', `color-mix(in oklab, ${pa} 78%, #000)`);
+      st.removeProperty('--theme-accent-ink');
+    } else {
+      st.removeProperty('--theme-accent');
+      st.removeProperty('--theme-accent-strong');
+      st.removeProperty('--theme-accent-ink');
+    }
+    return;
+  }
 
   const h = src.h;
   /* 封面上取的色经常灰得发闷，饱和度抬一档才像"主色"；
@@ -376,19 +382,13 @@ function applyCoverAccent() {
   st.setProperty('--theme-accent-ink', light ? '#ffffff' : '#08120f');
 }
 
-/* 强调色来源和配色预设只能有一个主人：谁被点名，另一个当场让位。
-   不让位就会两处同时显示"选中"，点了却一点不变。 */
-function yieldPaletteToAccent() {
-  if (window.DMVisual && DMVisual.state && DMVisual.state.pal) DMVisual.setPalette('');
-}
-
+/* 强调色来源是独立的一层：切换它不再撤掉配色预设，
+   色板管底色、档位管强调色，两件事互不打架。 */
 function setAccentFrom(v) {
   if (v !== 'theme' && v !== 'cover' && v !== 'custom') return;
   if (v === accentFrom) return;
   accentFrom = v;
   try { localStorage.setItem(ACCENT_FROM_KEY, v); } catch {}
-  /* 要听封面/自定义，就把配色预设撤掉，否则预设一直压着，点了等于没点 */
-  if (v !== 'theme') yieldPaletteToAccent();
   /* 刚切过来时封面主色可能还没算过，现算一次 */
   if (v === 'cover' && !coverAccent && lastCover) extractAccent(lastCover);
   applyCoverAccent();
@@ -405,8 +405,6 @@ function setCustomAccent(h, s) {
   if (accentFrom !== 'custom') {
     accentFrom = 'custom';
     try { localStorage.setItem(ACCENT_FROM_KEY, 'custom'); } catch {}
-    /* 第一次拖滑杆就等于选定了"自定义"，同样要把配色预设撤掉 */
-    yieldPaletteToAccent();
   }
   applyCoverAccent();
   /* 让面板上的预览点和滑杆跟着走 */
@@ -3291,15 +3289,24 @@ function viewSettings() {
     </section>
 
     <section class="sgroup" data-sg="look">
-      <div class="sgroup__head">
-        <h2>配色</h2>
+      <h2>配色</h2>
+      <p class="snote">从上到下三层，各管一件事：背景决定画面怎么画；配色预设换整套底色；强调色只管按钮、进度条和当前歌词。上面一层压不住下面想改的档，改哪层就是哪层。</p>
+
+      <div class="ssub">背景画面</div>
+      ${window.DMVisual ? window.DMVisual.bgRow() : ''}
+
+      <div class="ssub">配色预设</div>
+      ${window.DMVisual ? window.DMVisual.palGrid() : ''}
+      <p class="snote">预设换的是底色那一整套，深浅也跟着换。它只在背景是渐变、极光、纯色时铺满画面；背景选了「封面模糊」，画面还是封面，预设只作用在明暗和强调色上。</p>
+
+      <div class="srow"><span>强调色</span>
         <div class="seg">
           <button class="seg__btn ${accentFrom === 'theme' ? 'is-on' : ''}" data-act="accent-from:theme">跟随主题</button>
           <button class="seg__btn ${accentFrom === 'cover' ? 'is-on' : ''}" data-act="accent-from:cover">跟随专辑封面</button>
           <button class="seg__btn ${accentFrom === 'custom' ? 'is-on' : ''}" data-act="accent-from:custom">自定义</button>
         </div>
       </div>
-      <p class="snote">强调色决定按钮、进度条、当前行歌词、选中的字。「跟随专辑封面」从当前曲目封面取主色，换歌就跟着换；「自定义」自己拖一个颜色，跟封面无关。主题色卡和强调色互不干扰：换主题只换底色与明暗，强调色仍按这里的档位走；下面「配色预设」和这里只能有一个生效，选预设会自动回到「跟随主题」。</p>
+      <p class="snote">按钮、进度条、当前行歌词、选中的字跟着这一档走。「跟随主题」用色板自带、或者主题自己的强调色；「跟随专辑封面」从当前曲目封面取主色，换歌就跟着换；「自定义」自己拖一个颜色，跟封面无关。选了封面或自定义，色板自带的强调色就让位——底色仍然是色板的。</p>
       <div class="accent-custom" id="accentCustom"${accentFrom === 'custom' ? '' : ' hidden'}>
         <div class="accent-custom__row">
           <span class="accent-custom__lab">色相</span>
@@ -3313,8 +3320,10 @@ function viewSettings() {
             .map(([h, s, name]) => `<button class="accent-sw" title="${name}" data-act="accent-pick:${h}:${s}" style="background:hsl(${h} ${Math.round(s * 100)}% 58%)"></button>`).join('')}
         </div>
       </div>
+
+      <div class="ssub">主题色</div>
       <div class="theme-grid-wrap">${window.DMTheme ? window.DMTheme.render() : ''}</div>
-      <p class="snote">14 套主题只管颜色。材质 token（面板、描边、阴影、模糊、遮罩）保持中性灰。封面太黑或太灰时会把饱和度和亮度抬到能用的区间；没封面、或者封面还没读出来时，自动退回主题色。</p>
+      <p class="snote">14 套主题只管颜色，也是上面两层的底：没选配色预设、强调色也没指定来源时，画面和强调色就全听它的。材质 token（面板、描边、阴影、模糊、遮罩）保持中性灰。</p>
     </section>
 
     <div class="ssetblock" data-sg="look">${window.DMVisual ? window.DMVisual.render() : ''}</div>

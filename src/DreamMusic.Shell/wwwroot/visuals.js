@@ -70,7 +70,10 @@
     document.body.dataset.bgmode = st.bg;
   }
 
-  /* ---------- 应用：配色预设 ---------- */
+  /* ---------- 应用：配色预设 ----------
+     只管"底色那一层"：bg1/bg2 与明暗。强调色由 app.js 的 applyCoverAccent()
+     统一算（跟随主题=色板自带、跟随封面、自定义），这里不再碰 --theme-accent，
+     否则两边都写同一个变量，会互相刷掉。 */
   var applying = false;
   var booted = false;
 
@@ -81,14 +84,10 @@
     b.dataset.palette = p ? p.id : '';
     var rs = b.style;
     if (p) {
-      rs.setProperty('--theme-accent', p.accent);
-      rs.setProperty('--theme-accent-strong', 'color-mix(in oklab, ' + p.accent + ' 78%, #000)');
       rs.setProperty('--bg1', p.bg1);
       rs.setProperty('--bg2', p.bg2);
       b.classList.toggle('light', !!p.light);
     } else {
-      rs.removeProperty('--theme-accent');
-      rs.removeProperty('--theme-accent-strong');
       rs.removeProperty('--bg1');
       rs.removeProperty('--bg2');
       /* 交还给主题的明暗 */
@@ -302,14 +301,25 @@
     return fallback;
   }
 
-  function render() {
+  /* ---------- 两块 HTML：背景四档 / 配色预设色板 ----------
+     数据和点击处理都在本文件，但排布归设置页「配色」区管：
+     三层顺序 = 背景怎么画 → 什么底色 → 什么强调色。 */
+  function bgRowHtml() {
     var modeName = '';
     MODES.forEach(function (m) { if (m.id === st.bg) modeName = m.desc; });
-    /* 半透明材质按设计禁用一切 backdrop-filter，这一格对它无效，直接置灰讲清楚 */
-    var glassOff = document.body.dataset.profile === 'translucent';
     /* 自定义背景图已导入时，背景四态在 CSS 里让位，这里同步说明 */
     var imgOwns = document.body.dataset.bgimg === '1';
+    return '<div class="srow"><span>背景</span>' +
+      '<div class="seg vseg4">' +
+      MODES.map(function (m) {
+        return '<button class="seg__btn' + (st.bg === m.id ? ' is-on' : '') + '" data-act="bgmode:' + m.id + '" title="' + m.desc + '">' + m.name + '</button>';
+      }).join('') +
+      '</div></div>' +
+      '<p class="snote">当前：<b>' + modeName + '</b>。这一层最硬：它决定画面怎么画，下面的色板只能管颜色，盖不过它。封面模糊在 clear 档（真窗口透明）下不生效，那一档的壁纸是你自己导入的图。' +
+      (imgOwns ? '现在材质是「自定义背景图」并且已导入图片，图优先铺满，这四档暂时不起作用；想按背景模式走，把材质换回别的。' : '') + '</p>';
+  }
 
+  function palGridHtml() {
     var cards = '<button class="pal-card' + (st.pal ? '' : ' is-on') + '" data-act="palette:" data-pal-id="">' +
       '<span class="pal-card__sw" style="background:linear-gradient(135deg,var(--theme-accent),var(--theme-surface-2))"></span>' +
       '<span class="pal-card__name">跟随主题</span>' +
@@ -323,22 +333,16 @@
         '<span class="pal-card__tag">' + (p.light ? '浅色' : '深色') + '</span>' +
         '</button>';
     }).join('');
+    return '<div class="pal-grid">' + cards + '</div>';
+  }
+
+  function render() {
+    /* 半透明材质按设计禁用一切 backdrop-filter，这一格对它无效，直接置灰讲清楚 */
+    var glassOff = document.body.dataset.profile === 'translucent';
 
     return '<section class="sgroup">' +
-      '<h2>背景与配色</h2>' +
-      '<p class="snote">背景管「画面」：封面模糊、渐变、极光动效、纯色四档，改了立刻生效。配色预设是整套搬过来的色板，选一套会连同强调色一起换；想要原来的主题色，点「跟随主题」。</p>' +
-
-      '<div class="srow"><span>背景</span>' +
-      '<div class="seg vseg4">' +
-      MODES.map(function (m) {
-        return '<button class="seg__btn' + (st.bg === m.id ? ' is-on' : '') + '" data-act="bgmode:' + m.id + '" title="' + m.desc + '">' + m.name + '</button>';
-      }).join('') +
-      '</div></div>' +
-      '<p class="snote">当前：<b>' + modeName + '</b>。封面模糊在 clear 档（真窗口透明）下不生效，那一档的壁纸是你自己导入的图。' +
-      (imgOwns ? '现在材质是「自定义背景图」并且已导入图片，图优先铺满，这四档暂时不起作用；想按背景模式走，把材质换回别的。' : '') + '</p>' +
-
-      '<div class="ssub">配色预设</div>' +
-      '<div class="pal-grid">' + cards + '</div>' +
+      '<h2>质感与播放页</h2>' +
+      '<p class="snote">材质（背景从哪来）在上一类「外观」里选；这里管玻璃厚度、歌词字号和播放页本身。</p>' +
 
       '<div class="ssub">质感</div>' +
       '<div class="srow"><span>毛玻璃</span>' +
@@ -449,12 +453,8 @@
       write(K.pal, st.pal);
       applyPalette();
       markCards();
-      /* 预设属于"主题层"：选了预设，强调色来源就回「跟随主题」。
-         不回来的话会出现「跟随专辑封面」和某个预设同时选中、实际只听预设的鬼状态。 */
-      if (st.pal && typeof setAccentFrom === 'function') {
-        setAccentFrom('theme');
-        if (window.DMRepaintSettings) window.DMRepaintSettings();
-      }
+      /* 选色板只换"底色那一整套"，不去动强调色来源那三档：
+         强调色选的是跟随封面/自定义时，仍以那一档为准（applyCoverAccent 会盖回来）。 */
     } else if (act.indexOf('ripple:') === 0) {
       var on = act.slice(7) === '1';
       write('dm.ripple', on ? '1' : '0');
@@ -611,6 +611,11 @@ else setTimeout(boot, 0);
 
   window.DMVisual = {
     render: render,
+    /* 设置页「配色」区按三层顺序调用这两块 */
+    bgRow: bgRowHtml,
+    palGrid: palGridHtml,
+    /* 当前色板自带的强调色（没选色板就是 null），强调色由 app.js 统一决定听谁的 */
+    accent: function () { var p = paletteOf(st.pal); return p ? p.accent : null; },
     get state() { return { bg: st.bg, pal: st.pal, glass: st.glass, lyr: st.lyr }; },
     setBg: function (id) { st.bg = id; write(K.bg, id); applyBg(); },
     setPalette: function (id) { st.pal = id; write(K.pal, id); applyPalette(); }
