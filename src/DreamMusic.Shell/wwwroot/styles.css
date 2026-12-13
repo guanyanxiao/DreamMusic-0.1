@@ -321,24 +321,20 @@ body.is-dragging-win .titlebar { opacity: 1 !important; transition-delay: 0s !im
 
 .topbar__right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 
+/* 顶栏的明暗切换键：只显示「现在是什么」，太阳＝浅色、月亮＝深色，点一下换另一档。
+   尺寸/圆角/悬停与右边那颗 iconbtn 对齐，避免又长成一个双色胶囊让人误读成状态指示。 */
 .themepill {
-  width: 74px; height: 38px;
-  display: flex; align-items: center;
-  padding: 4px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  width: 38px; height: 38px;
+  display: grid; place-items: center;
+  border-radius: 10px;
+  color: var(--ink-2);
+  transition: background 180ms var(--ease), color 180ms var(--ease);
 }
-.themepill svg { width: 17px; height: 17px; margin: 0 auto; }
-.themepill__moon { color: var(--ink-3); }
-.themepill__sun {
-  width: 30px; height: 30px; padding: 6px;
-  border-radius: 50%;
-  background: #f3f1ec;
-  color: var(--bg);
-  order: -1;
-}
-.themepill__sun { stroke-width: 1.8; }
+.themepill:hover { background: var(--tone-2); color: var(--ink); }
+.themepill svg { width: 19px; height: 19px; }
+.themepill__sun { display: none; }
+body.light .themepill__moon { display: none; }
+body.light .themepill__sun { display: block; }
 
 .profile-chip {
   height: 40px;
@@ -1937,8 +1933,6 @@ body[data-seekfx="wave"] .np__snake { display: block; }
 /* 浅色主题：外壳（左栏/状态栏/主题胶囊）跟随，避免残留深色块 */
 body.light .rail { background: var(--bg); }
 body.light .statusbar { background: color-mix(in srgb, var(--bg) 88%, #fff); }
-body.light .themepill { background: var(--tone-3); }
-body.light .themepill__sun { background: var(--bg); color: #f3f1ec; }
 body.light .player { box-shadow: 0 -1px 0 var(--hairline); }
 
 

@@ -186,7 +186,14 @@ body[data-glass="on"]:not([data-profile="clear"]) .statcard {
   color: var(--ink);
   line-height: 1.2;
 }
-.pal-card__tag { font-size: 11px; color: var(--ink-3); }
+.pal-card__tag {
+  display: inline-flex;
+  align-items: center;
+  height: 13px;
+  color: var(--ink-3);
+  pointer-events: none;
+}
+.pal-card__tag svg { width: 13px; height: 13px; stroke-width: 1.7; }
 
 /* ---------------- 5. 歌词字号倍率 ---------------- */
 .hlyric { font-size: calc(14.5px * var(--lyr-scale, 1)); }

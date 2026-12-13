@@ -1,11 +1,16 @@
 /* ==================================================================
    梦之音乐 · 视觉层（visuals.js）
    ------------------------------------------------------------------
-   背景四态 / 12 套配色预设 / 毛玻璃强度 / 歌词字号倍率。
+   背景四态 / 背景配色（主题·预设色板·封面·自定义）/ 毛玻璃 / 歌词字号。
+
+   两条轨各管各的，谁也不给谁让位：
+     · 背景轨（就是本文件）：写 --bg1 / --bg2 和 body.light，管画面和底色。
+     · 强调轨（app.js）：写 --theme-accent，管按钮、进度条、歌词高亮；
+       它选「跟随背景」时会回来问一句"背景现在用的是哪支色"，拿 bgAccent() 的答案。
+   老版本两条轨抢同一把锁，只能靠"谁让位"糊住，所以点了预设再点强调色就会打架。
 
    设计约束：
-     · 不接管主题（themes.js）与材质（profiles.js）；选预设时只临时
-       覆写 --theme-accent / --bg1 / --bg2，一旦切主题就自动退回"跟随主题"。
+     · 不接管主题（themes.js）与材质（profiles.js）。
      · 全部状态落在 localStorage 的 dm.* 键上，导出预设文件时天然带上。
      · clear 档（真窗口透明）不参与背景四态，壁纸仍归 profile 管。
    ================================================================== */
@@ -14,7 +19,10 @@
 
   var K = {
     bg: 'dm.bgmode',
+    src: 'dm.bgFrom',        // theme | preset | cover | custom
     pal: 'dm.palette',
+    bgHue: 'dm.bgHue',
+    lightOv: 'dm.lightOverride',
     glass: 'dm.glass',
     lyr: 'dm.lyrScale'
   };
@@ -26,7 +34,8 @@
     { id: 'solid', name: '纯色', desc: '只用一块底色，最省电' }
   ];
 
-  /* 12 套色板：bg1/bg2 给背景，accent 给按钮与高亮 */
+  /* 12 套色板：bg1/bg2 给背景，accent 是该套自带的按钮色。
+     强调轨选「跟随背景」时优先用这支自带色——设计师配好的，比从背景里现推准。 */
   var PALETTES = [
     { id: 'aurora', name: '极光', bg1: '#0F2027', bg2: '#2C5364', accent: '#5EFCE8' },
     { id: 'sunset', name: '落日', bg1: '#41295A', bg2: '#F0765A', accent: '#FFD27D' },
@@ -52,58 +61,195 @@
     try { localStorage.setItem(k, v); } catch (e) {}
   }
 
-  var st = {
-    bg: read(K.bg, 'blur'),
-    pal: read(K.pal, ''),
-    glass: Math.max(0, Math.min(40, Number(read(K.glass, '12')) || 0)),
-    lyr: Math.max(0.8, Math.min(1.7, Number(read(K.lyr, '1')) || 1))
-  };
-  if (!MODES.some(function (m) { return m.id === st.bg; })) st.bg = 'blur';
+  /* 老版本只有「dm.palette + dm.accentFrom」两个键，两边抢同一把锁。
+     换成双轨之前先把家搬一次，保证升级那一刻画面一模一样：
+       有预设          → 背景=预设色板，强调=跟随背景（原本就是听预设）
+       无预设+跟随封面 → 背景=跟随封面，强调=跟随背景（原本背景也被封面色带着走）
+       无预设+自定义   → 背景=自定义，强调=自定义（舍不得他自己捏的饱和度）
+       无预设+跟随主题 → 两边都跟随主题
+     只跑一次，dm.bgFromV2 做标记，之后用户怎么改都不会被再搬回去。 */
+  (function migrate() {
+    if (read('dm.bgFromV2', '') === '1') return;
+    var oldPal = read(K.pal, '');
+    var oldAcc = read('dm.accentFrom', '');
+    if (oldPal) {
+      write(K.src, 'preset');
+      write('dm.accentFrom', 'bg');
+    } else if (oldAcc === 'cover') {
+      write(K.src, 'cover');
+      write('dm.accentFrom', 'bg');
+    } else if (oldAcc === 'custom') {
+      write(K.src, 'custom');
+      write('dm.accentFrom', 'custom');
+    } else {
+      write(K.src, 'theme');
+      write('dm.accentFrom', 'theme');
+    }
+    write('dm.bgFromV2', '1');
+  })();
 
   function paletteOf(id) {
     for (var i = 0; i < PALETTES.length; i++) if (PALETTES[i].id === id) return PALETTES[i];
     return null;
   }
 
+  var st = {
+    bg: read(K.bg, 'blur'),
+    src: read(K.src, 'theme'),
+    pal: read(K.pal, ''),
+    bgHue: Math.max(0, Math.min(360, Math.round(Number(read(K.bgHue, '210')) || 0))),
+    lightOv: read(K.lightOv, ''),
+    glass: Math.max(0, Math.min(40, Number(read(K.glass, '12')) || 0)),
+    lyr: Math.max(0.8, Math.min(1.7, Number(read(K.lyr, '1')) || 1))
+  };
+  if (!MODES.some(function (m) { return m.id === st.bg; })) st.bg = 'blur';
+  if (['theme', 'preset', 'cover', 'custom'].indexOf(st.src) < 0) st.src = 'theme';
+  if (st.src === 'preset' && !paletteOf(st.pal)) st.src = 'theme';
+  if (st.lightOv !== '0' && st.lightOv !== '1') st.lightOv = '';
+
   /* ---------- 应用：背景模式 ---------- */
   function applyBg() {
     document.body.dataset.bgmode = st.bg;
   }
 
-  /* ---------- 应用：配色预设 ---------- */
+  /* ---------- 应用：明暗 ----------
+     三处可能决定明暗，优先级从高到低：
+       1) 用户手动切的明暗（lightOv）—— 只要背景来源不变就一直生效
+       2) 预设色板自带的明暗（樱花/薰衣草/薄荷/纸张是浅色）
+       3) 主题自己的明暗
+     所以 themes.js 写完它的，这里再校一遍，谁该赢就谁赢。 */
+  function themeIsLight() {
+    try {
+      var cur = window.DMTheme && window.DMTheme.current;
+      var t = cur && window.DMTheme.list.filter(function (x) { return x.id === cur; })[0];
+      if (t) return t.mode === 'light';
+    } catch (e) {}
+    return false;
+  }
+
+  function isLight() {
+    if (st.lightOv === '1') return true;
+    if (st.lightOv === '0') return false;
+    if (st.src === 'preset') {
+      var p = paletteOf(st.pal);
+      if (p) return !!p.light;
+    }
+    return themeIsLight();
+  }
+
+  function applyScheme() {
+    var b = document.body;
+    var want = isLight();
+    if (b.classList.contains('light') !== want) b.classList.toggle('light', want);
+  }
+
+  /* ---------- 应用：背景色 ----------
+     只有背景轨碰 --bg1/--bg2。写不进去（没封面、没色板）就 remove，
+     让 CSS 里那套"按主题强调色现算"的默认值接手，永远有名有姓不落空。 */
   var applying = false;
   var booted = false;
 
-  function applyPalette() {
+  /* 封面取到的色由 app.js 挂在 window.DMCoverAccent 上（{h, s}） */
+  function coverHsl() {
+    var c = window.DMCoverAccent;
+    if (!c || typeof c.h !== 'number') return null;
+    return c;
+  }
+
+  /* 和 CSS 里 body 那两条默认规则同一个配方：强调色 18% / 4% 混进中性基色 */
+  function mixBg(color, pct, light) {
+    var base = light
+      ? (pct > 10 ? '#ffffff' : '#eef0f4')
+      : (pct > 10 ? '#0a0b0f' : '#05060a');
+    return 'color-mix(in oklab, ' + color + ' ' + pct + '%, ' + base + ')';
+  }
+
+  /* 色板自带的是"它自己那套明暗"的颜色。你手动把明暗切反了，它不能还端着一块
+     浅米色铺在黑界面上——只挪亮度、色相饱和照旧，纸张+深色就是"暗调纸张"。 */
+  function hexToHsl(hex) {
+    var s = String(hex).trim().replace('#', '');
+    if (!/^[0-9a-f]{3}$|^[0-9a-f]{6}$/i.test(s)) return null;
+    var n = s.length === 3 ? s.split('').map(function (c) { return c + c; }).join('') : s;
+    var r = parseInt(n.slice(0, 2), 16) / 255;
+    var g = parseInt(n.slice(2, 4), 16) / 255;
+    var b = parseInt(n.slice(4, 6), 16) / 255;
+    var max = Math.max(r, g, b), min = Math.min(r, g, b);
+    var l = (max + min) / 2;
+    if (max === min) return [0, 0, l];
+    var d = max - min;
+    var sat = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    var h;
+    if (max === r) h = ((g - b) / d + (g < b ? 6 : 0));
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    return [Math.round(h * 60), sat, l];
+  }
+
+  function shiftToScheme(hex, light) {
+    var c = hexToHsl(hex);
+    if (!c) return hex;
+    var l = c[2] * 100;
+    var sp = Math.round(Math.min(0.85, c[1]) * 100);
+    if (light) return 'hsl(' + c[0] + ' ' + sp + '% ' + Math.round(Math.min(97, l + 44)) + '%)';
+    return 'hsl(' + c[0] + ' ' + sp + '% ' + Math.round(Math.max(5, l * 0.30)) + '%)';
+  }
+
+  function applyBgColors() {
     var b = document.body;
-    var p = paletteOf(st.pal);
+    var rs = b.style;
+    var light = isLight();
+    var p = st.src === 'preset' ? paletteOf(st.pal) : null;
     applying = true;
     b.dataset.palette = p ? p.id : '';
-    var rs = b.style;
+    rs.removeProperty('--bg1');
+    rs.removeProperty('--bg2');
     if (p) {
-      rs.setProperty('--theme-accent', p.accent);
-      rs.setProperty('--theme-accent-strong', 'color-mix(in oklab, ' + p.accent + ' 78%, #000)');
-      rs.setProperty('--bg1', p.bg1);
-      rs.setProperty('--bg2', p.bg2);
-      b.classList.toggle('light', !!p.light);
-    } else {
-      rs.removeProperty('--theme-accent');
-      rs.removeProperty('--theme-accent-strong');
-      rs.removeProperty('--bg1');
-      rs.removeProperty('--bg2');
-      /* 交还给主题的明暗 */
-      try {
-        var cur = window.DMTheme && window.DMTheme.current;
-        var t = cur && window.DMTheme.list.filter(function (x) { return x.id === cur; })[0];
-        if (t) b.classList.toggle('light', t.mode === 'light');
-      } catch (e) {}
+      /* 色板自带的明暗没被推翻时用它原色（一个字节都不改，观感和以前完全一致）；
+         被手动切反了才挪亮度，色相饱和保留。 */
+      var same = (!!p.light) === light;
+      rs.setProperty('--bg1', same ? p.bg1 : shiftToScheme(p.bg1, light));
+      rs.setProperty('--bg2', same ? p.bg2 : shiftToScheme(p.bg2, light));
+    } else if (st.src === 'cover') {
+      var ca = coverHsl();
+      if (ca) {
+        var cs = Math.round(Math.min(0.9, Math.max(ca.s, 0.52)) * 100);
+        var col = 'hsl(' + ca.h + ' ' + cs + '% ' + (light ? 52 : 56) + '%)';
+        rs.setProperty('--bg1', mixBg(col, 18, light));
+        rs.setProperty('--bg2', mixBg(col, 6, light));
+      }
+    } else if (st.src === 'custom') {
+      var h = st.bgHue;
+      rs.setProperty('--bg1', mixBg('hsl(' + h + ' 55% ' + (light ? 62 : 52) + '%)', 18, light));
+      rs.setProperty('--bg2', mixBg('hsl(' + h + ' 58% ' + (light ? 80 : 34) + '%)', 8, light));
     }
     applying = false;
-    try {
-      if (typeof applyCoverAccent === 'function') applyCoverAccent();
-      if (typeof drawWave === 'function') drawWave();
-    } catch (e) {}
+  }
+
+  /* 背景整条链走一遍：明暗 → 背景色 → 强调色（它可能跟着背景走）→ 波形 */
+  function refresh() {
+    applyScheme();
+    applyBgColors();
+    try { if (typeof applyCoverAccent === 'function') applyCoverAccent(); } catch (e) {}
+    try { if (typeof drawWave === 'function') drawWave(); } catch (e) {}
     markCards();
+  }
+
+  /* 强调轨问"背景现在用的是哪支色"：
+       preset → 色板自带的按钮色（原样 hex，不加工）
+       cover  → 封面主色（饱和度兜个底）
+       custom → 用户定的色相
+       theme  → null，意思是"你别管，交给主题 CSS" */
+  function bgAccent() {
+    if (st.src === 'preset') {
+      var p = paletteOf(st.pal);
+      return p ? { css: p.accent } : null;
+    }
+    if (st.src === 'cover') {
+      var c = coverHsl();
+      return c ? { h: c.h, s: Math.max(c.s, 0.52) } : null;
+    }
+    if (st.src === 'custom') return { h: st.bgHue, s: 0.62 };
+    return null;
   }
 
   /* ---------- 应用：毛玻璃 ---------- */
@@ -232,9 +378,16 @@
 
   /* ---------- 设置页区块 ---------- */
   function markCards() {
+    /* 色卡只有在「来源=预设色板」时才有资格亮；来源切到封面/主题时它必须全灭，
+       否则又是"上面写跟随封面、下面亮着色块"那种挂羊头卖狗肉。 */
+    var onPreset = st.src === 'preset';
     var cards = document.querySelectorAll('.pal-card');
     for (var i = 0; i < cards.length; i++) {
-      cards[i].classList.toggle('is-on', (cards[i].dataset.palId || '') === st.pal);
+      cards[i].classList.toggle('is-on', onPreset && (cards[i].dataset.palId || '') === st.pal);
+    }
+    var src = document.querySelectorAll('[data-act^="bgsrc:"]');
+    for (var s0 = 0; s0 < src.length; s0++) {
+      src[s0].classList.toggle('is-on', src[s0].dataset.act === 'bgsrc:' + st.src);
     }
     var seg = document.querySelectorAll('[data-act^="bgmode:"]');
     for (var j = 0; j < seg.length; j++) {
@@ -310,23 +463,30 @@
     /* 自定义背景图已导入时，背景四态在 CSS 里让位，这里同步说明 */
     var imgOwns = document.body.dataset.bgimg === '1';
 
-    var cards = '<button class="pal-card' + (st.pal ? '' : ' is-on') + '" data-act="palette:" data-pal-id="">' +
-      '<span class="pal-card__sw" style="background:linear-gradient(135deg,var(--theme-accent),var(--theme-surface-2))"></span>' +
-      '<span class="pal-card__name">跟随主题</span>' +
-      '<span class="pal-card__tag">现算</span>' +
-      '</button>';
-    cards += PALETTES.map(function (p) {
-      return '<button class="pal-card' + (st.pal === p.id ? ' is-on' : '') + '" data-act="palette:' + p.id + '" data-pal-id="' + p.id + '">' +
+    var cards = PALETTES.map(function (p) {
+      var on = st.src === 'preset' && st.pal === p.id;
+      /* 深浅只是说明，不是按钮：太阳=浅色、月亮=深色，路径与顶栏那颗切换键同一套 */
+      var tagIco = p.light
+        ? '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/></svg>'
+        : '<svg viewBox="0 0 24 24"><path d="M15 4a7 7 0 1 0 4 12.6A8 8 0 0 1 15 4z"/></svg>';
+      return '<button class="pal-card' + (on ? ' is-on' : '') + '" data-act="palette:' + p.id + '" data-pal-id="' + p.id + '">' +
         '<span class="pal-card__sw" style="background:linear-gradient(135deg,' + p.bg1 + ',' + p.bg2 + ');box-shadow:inset 0 0 0 1px rgba(255,255,255,.06)">' +
         '<i style="display:block;width:12px;height:12px;border-radius:50%;margin:9px auto 0;background:' + p.accent + '"></i></span>' +
         '<span class="pal-card__name">' + p.name + '</span>' +
-        '<span class="pal-card__tag">' + (p.light ? '浅色' : '深色') + '</span>' +
+        '<span class="pal-card__tag" title="' + (p.light ? '浅色' : '深色') + '" aria-hidden="true">' + tagIco + '</span>' +
         '</button>';
     }).join('');
 
+    var SRC_ROWS = [
+      ['theme', '跟随主题'],
+      ['preset', '预设色板'],
+      ['cover', '跟随专辑封面'],
+      ['custom', '自定义背景色']
+    ];
+
     return '<section class="sgroup">' +
       '<h2>背景与配色</h2>' +
-      '<p class="snote">背景管「画面」：封面模糊、渐变、极光动效、纯色四档，改了立刻生效。配色预设是整套搬过来的色板，选一套会连同强调色一起换；想要原来的主题色，点「跟随主题」。</p>' +
+      '<p class="snote">这一节管「背景」：画面形态四档 + 背景色从哪来。按钮、进度条那些颜色在上面「配色」里单独一条轨，两边互不抢。</p>' +
 
       '<div class="srow"><span>背景</span>' +
       '<div class="seg vseg4">' +
@@ -337,8 +497,22 @@
       '<p class="snote">当前：<b>' + modeName + '</b>。封面模糊在 clear 档（真窗口透明）下不生效，那一档的壁纸是你自己导入的图。' +
       (imgOwns ? '现在材质是「自定义背景图」并且已导入图片，图优先铺满，这四档暂时不起作用；想按背景模式走，把材质换回别的。' : '') + '</p>' +
 
-      '<div class="ssub">配色预设</div>' +
+      '<div class="ssub">背景配色</div>' +
+      '<div class="srow"><span>来源</span>' +
+      '<div class="seg seg--wrap">' +
+      SRC_ROWS.map(function (r) {
+        return '<button class="seg__btn' + (st.src === r[0] ? ' is-on' : '') + '" data-act="bgsrc:' + r[0] + '">' + r[1] + '</button>';
+      }).join('') +
+      '</div></div>' +
+      '<p class="snote">「跟随主题」按 14 套主题卡的色现算；「预设色板」是下面这 12 套配好的色板，点哪套选哪套；「跟随专辑封面」从当前曲目封面取色，换歌跟着换；「自定义背景色」只用你拖的那个色相。点下面的色块，上面会自动跳到「预设色板」——屏幕上永远只有一个选中点。</p>' +
+
       '<div class="pal-grid">' + cards + '</div>' +
+
+      '<div class="srow"' + (st.src === 'custom' ? '' : ' hidden') + '><span>背景色相</span>' +
+      '<input type="range" min="0" max="360" step="1" value="' + st.bgHue + '" id="vBgHue" class="srange" />' +
+      '<b class="tnum" id="vBgHueNum">' + st.bgHue + '°</b>' +
+      '<i class="accent-custom__dot" id="bgDot" style="background:hsl(' + st.bgHue + ' 55% 56%)"></i></div>' +
+      '<p class="snote"' + (st.src === 'custom' ? '' : ' hidden') + '>只给一个色相，明暗跟右上角的太阳/月亮走。想反过来也行：切换明暗后，这一档会记住你选的深浅，直到你换成别的背景来源。</p>' +
 
       '<div class="ssub">质感</div>' +
       '<div class="srow"><span>毛玻璃</span>' +
@@ -444,17 +618,33 @@
       var v = act.slice(7);
       if (!MODES.some(function (m) { return m.id === v; })) return;
       st.bg = v; write(K.bg, v); applyBg(); markCards();
+    } else if (act.indexOf('bgsrc:') === 0) {
+      var sv = act.slice(6);
+      if (['theme', 'preset', 'cover', 'custom'].indexOf(sv) < 0) return;
+      /* 拖到「预设色板」时手上还没选过色板，就摆出第一套，别让来源亮着、下面一个都没有 */
+      if (sv === 'preset' && !paletteOf(st.pal)) st.pal = PALETTES[0].id;
+      st.src = sv;
+      write(K.src, sv);
+      if (sv === 'preset') write(K.pal, st.pal);
+      /* 换了背景来源，之前手切的明暗就不算数了 */
+      st.lightOv = '';
+      write(K.lightOv, '');
+      refresh();
+      if (window.DMRepaintSettings) window.DMRepaintSettings();
     } else if (act.indexOf('palette:') === 0) {
-      st.pal = act.slice(8);
-      write(K.pal, st.pal);
-      applyPalette();
-      markCards();
-      /* 预设属于"主题层"：选了预设，强调色来源就回「跟随主题」。
-         不回来的话会出现「跟随专辑封面」和某个预设同时选中、实际只听预设的鬼状态。 */
-      if (st.pal && typeof setAccentFrom === 'function') {
-        setAccentFrom('theme');
-        if (window.DMRepaintSettings) window.DMRepaintSettings();
+      var pid = act.slice(8);
+      if (!paletteOf(pid)) return;
+      /* 再点一次同一套 = 重新采纳它的明暗；换到另一套则保留你手动切的深浅 */
+      if (st.src === 'preset' && st.pal === pid) {
+        st.lightOv = '';
+        write(K.lightOv, '');
       }
+      st.pal = pid;
+      st.src = 'preset';
+      write(K.pal, pid);
+      write(K.src, 'preset');
+      refresh();
+      if (window.DMRepaintSettings) window.DMRepaintSettings();
     } else if (act.indexOf('ripple:') === 0) {
       var on = act.slice(7) === '1';
       write('dm.ripple', on ? '1' : '0');
@@ -544,6 +734,17 @@
       write(K.lyr, String(st.lyr));
       var num2 = document.getElementById('vLyrNum');
       if (num2) num2.textContent = st.lyr.toFixed(2) + '×';
+    } else if (t.id === 'vBgHue') {
+      st.bgHue = Math.max(0, Math.min(360, Math.round(Number(t.value) || 0)));
+      write(K.bgHue, String(st.bgHue));
+      var hn = document.getElementById('vBgHueNum');
+      if (hn) hn.textContent = st.bgHue + '°';
+      var bd = document.getElementById('bgDot');
+      if (bd) bd.style.background = 'hsl(' + st.bgHue + ' 55% 56%)';
+      /* 强调轨要是正跟着背景走，它得一起变 */
+      applyBgColors();
+      try { if (typeof applyCoverAccent === 'function') applyCoverAccent(); } catch (err) {}
+      try { if (typeof drawWave === 'function') drawWave(); } catch (err) {}
     } else if (t.id === 'vRipDamp' || t.id === 'vRipAmp' || t.id === 'vRipRad' || t.id === 'vRipRes') {
       var opt = {};
       if (t.id === 'vRipDamp') opt.damp = Number(t.value);
@@ -582,37 +783,45 @@
     markCards();
   });
 
-  /* 切主题 → 预设退回「跟随主题」，否则两套色会打架 */
+  /* 切主题：背景色不用动（预设是绝对色、跟主题无关），但明暗要重新校一遍
+     —— 主题自己也有深浅，手动覆盖和预设的机会就在这一步重新分胜负。 */
   document.addEventListener('dm:theme', function () {
-    if (!booted) return;      /* 启动那次不算用户操作 */
+    if (!booted) return;
     if (applying) return;
-    if (!st.pal) return;
-    st.pal = '';
-    write(K.pal, '');
-    applyPalette();
+    applyScheme();
+    applyBgColors();
     markCards();
   });
 
   /* ---------- 启动 ----------
    必须等 themes.js 跑完再上色：它同步执行时会把 body 的明暗类按主题写一遍，
-   我们若抢在前面，浅色预设会被它覆盖，dm:theme 事件还会顺手把预设清掉。 */
-function boot() {
-  booted = true;
-  applyBg();
-  applyPalette();
-  applyGlass();
-  applyLyr();
-  applyDisc();
-  applyNpStyle();
-  syncCover();
-}
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
-else setTimeout(boot, 0);
+   我们再按"手动覆盖 > 预设 > 主题"校一次，浅色预设才不会被它盖掉。 */
+  function boot() {
+    booted = true;
+    applyBg();
+    applyScheme();
+    applyBgColors();
+    applyGlass();
+    applyLyr();
+    applyDisc();
+    applyNpStyle();
+    syncCover();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else setTimeout(boot, 0);
 
   window.DMVisual = {
     render: render,
-    get state() { return { bg: st.bg, pal: st.pal, glass: st.glass, lyr: st.lyr }; },
+    get state() { return { bg: st.bg, src: st.src, pal: st.pal, glass: st.glass, lyr: st.lyr }; },
+    bgAccent: bgAccent,
+    isLight: isLight,
+    refresh: refresh,
+    /* 只重画背景两层色（换封面时用），不回调强调轨，免得绕成圈 */
+    refreshBg: function () { applyBgColors(); },
     setBg: function (id) { st.bg = id; write(K.bg, id); applyBg(); },
-    setPalette: function (id) { st.pal = id; write(K.pal, id); applyPalette(); }
+    setPalette: function (id) { st.pal = id; write(K.pal, id); st.src = id ? 'preset' : 'theme'; write(K.src, st.src); refresh(); },
+    /* 手动切明暗：写覆盖位，只要背景来源不变就一直听它 */
+    setLightOverride: function (on) { st.lightOv = on ? '1' : '0'; write(K.lightOv, st.lightOv); applyScheme(); applyBgColors(); },
+    clearLightOverride: function () { st.lightOv = ''; write(K.lightOv, ''); applyScheme(); applyBgColors(); }
   };
 })();

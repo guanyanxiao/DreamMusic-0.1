@@ -291,10 +291,12 @@ html body {
 }
 
 .theme-card__tag {
-  font-size: 10px;
+  display: inline-flex;
+  align-items: center;
+  height: 13px;
   color: var(--ink-3);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  pointer-events: none;
 }
+.theme-card__tag svg { width: 13px; height: 13px; stroke-width: 1.7; }
 
 .theme-card.is-on .theme-card__tag { color: var(--accent); }

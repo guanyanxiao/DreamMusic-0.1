@@ -102,10 +102,14 @@
   function render() {
     var cards = THEMES.map(function (t) {
       var on = t.id === current ? ' is-on' : '';
+      /* 深浅只是说明，不是按钮：太阳=浅色、月亮=深色，路径与顶栏那颗切换键同一套 */
+      var tagIco = t.mode === 'light'
+        ? '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/></svg>'
+        : '<svg viewBox="0 0 24 24"><path d="M15 4a7 7 0 1 0 4 12.6A8 8 0 0 1 15 4z"/></svg>';
       return '<button class="theme-card' + on + '" data-act="theme-set:' + t.id + '" data-theme-id="' + t.id + '">' +
         '<span class="theme-card__sw"></span>' +
         '<span class="theme-card__name">' + t.name + '</span>' +
-        '<span class="theme-card__tag">' + t.tag + '</span>' +
+        '<span class="theme-card__tag" title="' + t.tag + '" aria-hidden="true">' + tagIco + '</span>' +
         '</button>';
     }).join('');
     return '<div class="theme-grid">' + cards + '</div>';
