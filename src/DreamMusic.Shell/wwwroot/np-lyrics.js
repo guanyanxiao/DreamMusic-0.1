@@ -43,6 +43,7 @@
     if (m === 'poster') m = 'disc';
     mode = MODES[m] ? m : 'disc';
     view.dataset.npmode = mode;
+    view.dataset.stage = effStage();   /* 切到沉浸/光斑时要随手把分栏收掉 */
     var btns = view.querySelectorAll('[data-npmode]');
     for (var i = 0; i < btns.length; i++) {
       btns[i].classList.toggle('is-on', btns[i].dataset.npmode === mode);
@@ -83,21 +84,30 @@
     /* 样式键已经统一放在顶栏，分栏不再单独搬动 */
   }
 
+  /* 沉浸 / 光斑是全幅形态（三个光团铺满整屏、歌词压在中间），分栏那套
+     「左封面右信息」的网格会把它们挤成半屏、歌词跨过进度条，所以这两种形态一律按居中排 */
+  function effStage() {
+    return (mode === 'immersive' || mode === 'blob') ? 'center' : stageLayout;
+  }
+
   function applyStageLayout(v, persist) {
     stageLayout = v === 'split' ? 'split' : 'center';
-    view.dataset.stage = stageLayout;
+    view.dataset.stage = effStage();
     placeStyleBar();
     var lb = document.getElementById('npLayoutBtn');
     if (lb) {
-      lb.classList.toggle('is-on', stageLayout === 'split');
-      lb.title = stageLayout === 'split' ? '舞台布局：左右分栏（点击回居中）' : '舞台布局：居中（点击切左封面右信息）';
+      var eff = effStage();
+      lb.classList.toggle('is-on', eff === 'split');
+      lb.title = mode === 'immersive' || mode === 'blob'
+        ? '沉浸 / 光斑固定整屏排版，分栏只在舞台形态生效'
+        : (eff === 'split' ? '舞台布局：左右分栏（点击回居中）' : '舞台布局：居中（点击切左封面右信息）');
     }
     if (persist !== false) lsSet('dm.stagelayout', stageLayout);
     lastKey = '';
     paint();
     if (typeof syncArtSize === 'function') syncArtSize();
   }
-  view.dataset.stage = stageLayout;
+  view.dataset.stage = effStage();
 
   /* 歌词文字浮层：字号 / 对齐 / 特效 / 字体，和设置页共用同一批键 */
   function applyTextPrefs() {
@@ -279,6 +289,25 @@
     applyStageLayout(stageLayout === 'split' ? 'center' : 'split', true);
   });
   applyStageLayout(stageLayout, false);
+
+  /* 进度条显隐：沉浸 / 光斑里进度条横在歌词下方，看着像压在歌词上，给一颗键随时收起 */
+  var SEEK_KEY = 'dm.npseek';
+  function applySeek(persist) {
+    var off = lsGet(SEEK_KEY, 'on') === 'off';
+    view.dataset.seek = off ? 'off' : 'on';
+    var b = document.getElementById('npSeekBtn');
+    if (b) {
+      b.title = off ? '显示进度条' : '隐藏进度条';
+      b.setAttribute('aria-pressed', off ? 'false' : 'true');
+    }
+    if (persist) lsSet(SEEK_KEY, off ? 'off' : 'on');
+  }
+  var seekBtn = document.getElementById('npSeekBtn');
+  if (seekBtn) seekBtn.addEventListener('click', function () {
+    lsSet(SEEK_KEY, lsGet(SEEK_KEY, 'on') === 'off' ? 'on' : 'off');
+    applySeek(true);
+  });
+  applySeek(false);
 
   /* 封面形状这五个小键：挂在 document 捕获阶段，不依赖外层元素是否吃得到指针 */
   document.addEventListener('click', function (e) {

@@ -1878,14 +1878,24 @@ body:has(#nowPlaying:not([hidden])) .app-container {
 .np__dock .iconbtn svg { width: 19px; height: 19px; }
 .np__dock .iconbtn.is-on { color: var(--theme-accent); }
 
-#nowPlaying[data-stage="split"] .np__row > #npLike { grid-column: 1; justify-self: start; }
+/* 收藏键和外挂键都在左格：必须写死同一行，否则自动排布会把后一个挤到第二行 */
+#nowPlaying[data-stage="split"] .np__row > #npLike { grid-column: 1; grid-row: 1; justify-self: start; }
 #nowPlaying[data-stage="split"] .np__row > .np__dock {
   display: flex;
   align-items: center;
   gap: 2px;
   grid-column: 1;
+  grid-row: 1;
   justify-self: end;
   margin-right: 6px;
 }
-#nowPlaying[data-stage="split"] .np__row > .np__controls { grid-column: 2; justify-self: center; }
-#nowPlaying[data-stage="split"] .np__row > .np__foot { grid-column: 3; justify-self: end; }
+#nowPlaying[data-stage="split"] .np__row > .np__controls { grid-column: 2; grid-row: 1; justify-self: center; }
+#nowPlaying[data-stage="split"] .np__row > .np__foot { grid-column: 3; grid-row: 1; justify-self: end; }
+/* ---- 进度条显隐：顶栏那颗「进度条」键 ---- */
+#npSeekBtn .seek-off { display: none; }
+#nowPlaying[data-seek="off"] #npSeekBtn .seek-on { display: none; }
+#nowPlaying[data-seek="off"] #npSeekBtn .seek-off { display: block; }
+#nowPlaying[data-seek="off"] .np__seek { display: none; }
+/* 收起进度条后，沉浸 / 光斑的歌词可以往下多占一截 */
+#nowPlaying[data-seek="off"][data-npmode="immersive"] .np__lyric,
+#nowPlaying[data-seek="off"][data-npmode="blob"] .np__lyric { bottom: 108px; }
