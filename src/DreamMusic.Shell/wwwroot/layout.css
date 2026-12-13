@@ -1,0 +1,75 @@
+/* ============================================================
+   自适应布局层（layout.css）
+   规则：只追加，不改写 styles.css / visuals.css 里的任何既有规则。
+   宽屏（>=1100px）下本文件不产生任何生效变化，逐像素与改前一致。
+   窄屏才启用分档：常驻件固定、可收件收纳、浮层加宽度兜底。
+   ============================================================ */
+
+:root {
+  --rail-w-wide: 80px;   /* 现状宽度，宽屏沿用 */
+  --rail-w-mid: 66px;
+  --rail-w-narrow: 56px;
+}
+
+/* ---------- 1. 顶栏需要相对定位的锚点（供窄屏浮层使用） ---------- */
+.np__bar { position: relative; }
+
+/* ---------- 2. 浮层宽度兜底：窗口装不下时才生效 ---------- */
+.qpanel            { max-width: calc(100vw - 36px); }
+.dpanel            { max-width: calc(100vw - 28px); }
+#npDrawer          { max-width: calc(100vw - 28px); }
+.np__text,
+.fx-pop,
+.info-pop,
+.np__specpop       { max-width: calc(100vw - 36px); }
+
+/* ---------- 3. 侧边栏：窄了收拢宽度与间距（不隐藏、不改结构） ---------- */
+@media (max-width: 1100px) {
+  :root { --rail-w: var(--rail-w-mid); }
+  .rail { gap: 2px; }
+  .rail .tile { width: 42px; height: 42px; border-radius: 18px; }
+  .rail__mark { width: 40px; }
+  .rail__profile .avatar { width: 40px; height: 40px; font-size: 15px; }
+}
+
+@media (max-width: 900px) {
+  :root { --rail-w: var(--rail-w-narrow); }
+  .rail { gap: 1px; }
+  .rail .tile { width: 38px; height: 38px; border-radius: 16px; }
+  .rail__mark { width: 36px; }
+  .rail__profile .avatar { width: 36px; height: 36px; font-size: 14px; }
+}
+
+/* ---------- 4. 播放页顶栏：窄了把工具组收进悬浮层 ---------- */
+@media (max-width: 980px) {
+  #nowPlaying .np__bar .np__tools {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 132px;              /* 让开右侧窗口三键 */
+    padding: 6px;
+    gap: 4px;
+    border-radius: 14px;
+    background: rgba(16, 19, 26, .94);
+    box-shadow: 0 18px 44px rgba(0, 0, 0, .5);
+    z-index: 40;
+  }
+  /* 悬浮层在窄屏下不占位，中线标题不再被挤压 */
+  .np__tools .iconbtn { width: 34px; height: 34px; }
+}
+
+/* ---------- 5. 光斑 / 沉浸底行：窄了收紧边距，保持三栏不撞 ---------- */
+@media (max-width: 900px) {
+  #nowPlaying[data-npmode="blob"] .np__row,
+  #nowPlaying[data-npmode="immersive"] .np__row {
+    left: 16px;
+    right: 16px;
+    gap: 6px;
+  }
+  #nowPlaying[data-npmode="blob"] .np__seek,
+  #nowPlaying[data-npmode="immersive"] .np__seek {
+    left: 16px;
+    right: 16px;
+  }
+  .np__foot .volume__num { display: none; }   /* 窄屏先让掉数字，只留滑条 */
+  .np__controls { gap: 4px; }
+}
