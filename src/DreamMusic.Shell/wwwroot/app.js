@@ -2239,6 +2239,14 @@ function startSleepCountdown(leftMs) {
 }
 
 $('#btnExpand').addEventListener('click', openNp);
+/* 迷你播放条：独立小窗（win32 原生），跟主窗口的最小化互不影响 */
+const btnMiniBarEl = document.getElementById('btnMiniBar');
+btnMiniBarEl?.addEventListener('click', () => {
+  const on = btnMiniBarEl.getAttribute('aria-pressed') !== 'true';
+  btnMiniBarEl.setAttribute('aria-pressed', String(on));
+  send('mini-bar', { action: on ? 'show' : 'hide' });
+});
+
 /* 迷你播放器：窗口缩成紧凑一块，顺便收掉侧栏和首页那几行歌词 */
 const btnMiniEl = document.getElementById('btnMini');
 btnMiniEl?.addEventListener('click', () => {

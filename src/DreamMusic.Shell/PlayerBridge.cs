@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -88,6 +88,9 @@ public sealed class PlayerBridge : IDisposable
     // 桌面歌词：C# 侧自己也留一份解析结果，窗口不依赖页面是否开着
     private readonly List<LrcLine> _lyrics = [];
     private LyricWindow? _lyricWindow;
+
+    // 迷你播放条：独立小窗，跟主窗口的最小化状态无关
+    private MiniWindow? _mini;
     private LyricStyle _lyricStyle = LyricStyle.Load();
 
     // 系统媒体控制（SMTC）：把播放状态播报给 Windows，接收系统侧的按键
@@ -107,7 +110,60 @@ public sealed class PlayerBridge : IDisposable
     public string NowTitle =>
         _index >= 0 && _index < _items.Count ? _items[_index].Info.Title : "";
 
+    public string NowArtist =>
+        _index >= 0 && _index < _items.Count ? _items[_index].Info.Artist : "";
+
+    /// <summary>当前曲目封面原始字节。迷你条自己解码缩略图，不经过页面。</summary>
+    public byte[]? NowCover =>
+        _index >= 0 && _index < _items.Count ? _items[_index].Cover ?? _items[_index].Info.CoverBytes : null;
+
+    /// <summary>当前曲目总时长（毫秒），迷你条画进度线用。</summary>
+    public int DurationMs => (int)_player.Duration.TotalMilliseconds;
+
     public bool HasDesktopLyric => _lyricWindow is { IsDisposed: false, Visible: true };
+
+    public bool HasMiniBar => _mini is { IsDisposed: false, Visible: true };
+
+    /// <summary>
+    /// 迷你播放条：独立置顶小窗。「看得见」才跑表，隐藏就彻底停。
+    /// 跟主窗口的最小化/托盘状态无关 —— 主窗收起来，它照样能单独摆在桌面上。
+    /// </summary>
+    public void ShowMiniBar()
+    {
+        if (_mini is null || _mini.IsDisposed)
+        {
+            _mini = new MiniWindow(this);
+            _mini.FormClosed += (_, _) => _mini = null;
+        }
+        _mini.Show();
+        _mini.BringToFront();
+    }
+
+    public void HideMiniBar()
+    {
+        if (_mini is { IsDisposed: false }) _mini.Hide();
+    }
+
+    public void ToggleMiniBar()
+    {
+        if (HasMiniBar) HideMiniBar();
+        else ShowMiniBar();
+    }
+
+    /// <summary>从迷你条/托盘唤回主界面（收在托盘里的也要能出来）。</summary>
+    public void ShowMainWindow()
+    {
+        if (_form.IsDisposed) return;
+        _form.Show();
+        _form.ShowInTaskbar = true;
+        if (_form.WindowState == FormWindowState.Minimized) _form.WindowState = FormWindowState.Normal;
+        SetLiteMode(false);
+        _form.Activate();
+        _form.BringToFront();
+    }
+
+    /// <summary>迷你条右键的「退出梦之音乐」。</summary>
+    public void RequestExit() => _form.RequestExit();
 
     /// <summary>主窗口是否处于「收起省电」状态。页面晚于宿主就绪时，靠它补推一次。</summary>
     private bool _lite;
@@ -351,6 +407,10 @@ public sealed class PlayerBridge : IDisposable
                     break;
                 case "window":
                     WindowAction(root.TryGetProperty("action", out var a) ? a.GetString() : null);
+                    break;
+                case "mini-bar":
+                    // 页面上的「迷你播放条」按钮：开关那条独立小窗
+                    ToggleMiniBar();
                     break;
                 case "reveal":
                     RevealCurrent();
@@ -2789,6 +2849,8 @@ private Size? _miniSize;
             try { SetThreadExecutionState(ExecState.Continuous); } catch { }
             _sleepBlocked = false;
         }
+
+        try { _mini?.Dispose(); _mini = null; } catch { }
 
         _tick.Stop();
         _tick.Dispose();

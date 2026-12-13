@@ -22,6 +22,7 @@ public sealed class TrayHost : IDisposable
     public const int HK_PREV = 2;
     public const int HK_NEXT = 3;
     public const int HK_LYRIC = 4;
+    public const int HK_MINI = 5;
 
     private const uint MOD_ALT = 0x0001;
     private const uint MOD_CONTROL = 0x0002;
@@ -36,6 +37,7 @@ public sealed class TrayHost : IDisposable
     private readonly ToolStripMenuItem _miPrev;
     private readonly ToolStripMenuItem _miNext;
     private readonly ToolStripMenuItem _miLyric;
+    private readonly ToolStripMenuItem _miMini;
     private readonly ToolStripMenuItem _miShow;
     private readonly ToolStripMenuItem _miExit;
 
@@ -63,6 +65,7 @@ public sealed class TrayHost : IDisposable
         _miPrev = Item("上一首", () => { _bridge.PrevTrack(); Refresh(); });
         _miNext = Item("下一首", () => { _bridge.NextTrack(); Refresh(); });
         _miLyric = Item("桌面歌词", () => { _bridge.ToggleDesktopLyric(); Refresh(); });
+        _miMini = Item("迷你播放条", () => { _bridge.ToggleMiniBar(); Refresh(); });
 
         _menu.Items.Add(_miShow);
         _menu.Items.Add(new ToolStripSeparator());
@@ -72,6 +75,7 @@ public sealed class TrayHost : IDisposable
         _menu.Items.Add(_miNext);
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(_miLyric);
+        _menu.Items.Add(_miMini);
         _menu.Items.Add(new ToolStripSeparator());
         _miExit = Item("退出梦之音乐", () => _win.RequestExit());
         _menu.Items.Add(_miExit);
@@ -166,6 +170,7 @@ public sealed class TrayHost : IDisposable
         Try(h, HK_PREV, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x25);   // Left
         Try(h, HK_NEXT, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x27);   // Right
         Try(h, HK_LYRIC, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x4C);  // L
+        Try(h, HK_MINI, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x4D);   // M
 
         if (_hotkeys.Count == 0 && !_hintShown)
         {
@@ -196,6 +201,7 @@ public sealed class TrayHost : IDisposable
                 case HK_PREV: _bridge.PrevTrack(); break;
                 case HK_NEXT: _bridge.NextTrack(); break;
                 case HK_LYRIC: _bridge.ToggleDesktopLyric(); break;
+                case HK_MINI: _bridge.ToggleMiniBar(); break;
             }
             Refresh();
         }
