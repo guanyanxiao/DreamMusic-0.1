@@ -53,9 +53,10 @@ body {
   --surface-2: var(--theme-surface-2);
 }
 
-/* 浅色：纸色打底，凹槽用放大后的染色强度压深 */
-body.light,
-body[data-theme$="-light"] {
+/* 浅色：纸色打底，凹槽用放大后的染色强度压深
+   只看 body.light，不看主题名字。名字带 -light 却被手动压成深色时，
+   面板不许自己偷偷变白——否则白面板配白字，整页糊成一片。 */
+body.light {
   --theme-bg: color-mix(in oklab, var(--theme-accent) var(--tint-bg), var(--paper-0));
   --theme-surface: #fff;
   --theme-surface-2: color-mix(in oklab, var(--theme-accent) calc(var(--tint-bg) * 1.7), var(--paper-2));

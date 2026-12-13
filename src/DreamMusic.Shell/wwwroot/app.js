@@ -3903,7 +3903,19 @@ $('#viewRoot').addEventListener('click', (e) => {
     var bgHoldsTheme = false;
     try { bgHoldsTheme = !!(window.DMVisual && DMVisual.state && DMVisual.state.src === 'theme'); } catch {}
     if (accentFrom !== 'theme' && !bgHoldsTheme) setAccentFrom('theme');
-    if (window.DMTheme) window.DMTheme.apply(a.slice(10), true);
+    var tid = a.slice(10);
+    if (window.DMTheme) window.DMTheme.apply(tid, true);
+    /* 卡上那颗太阳/月亮说的是这张卡的明暗。背景还挂在预设色板上时，
+       预设会把明暗拽回自己那一档，结果卡是浅色、整页却是深色，看着就像没点上。
+       这里把明暗拉回卡自己的档，两边不再各说各话。 */
+    try {
+      var tt = (window.DMTheme && DMTheme.list || []).filter(function (x) { return x.id === tid; })[0];
+      var wantLight = !!(tt && tt.mode === 'light');
+      if (document.body.classList.contains('light') !== wantLight && window.DMVisual && DMVisual.setLightOverride) {
+        DMVisual.setLightOverride(wantLight);
+        if (window.DMTheme) window.DMTheme.apply(tid, true);
+      }
+    } catch {}
     return window.DMRepaintSettings();
   }
   if (a === 'rail:show') { setRail(false); return window.DMRepaintSettings(); }
