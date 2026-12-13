@@ -111,6 +111,8 @@
 
   function paint() {
     if (!box || !list) return;
+    /* 省电档：主窗口收起来了，首页歌词这一列不用跟着时间重排 */
+    if (document.body.classList.contains('perf-lite')) return;
     var L = window.Lyrics;
     if (!L || typeof L.lines !== 'function') return;
 

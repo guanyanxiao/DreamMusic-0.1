@@ -369,6 +369,8 @@
 
   function paint() {
     if (view.hidden) return;
+    /* 省电档：主窗口收起来了，歌词没人看，直接跳过这一次重排（回来时会立刻重画） */
+    if (document.body.classList.contains('perf-lite')) return;
 
     /* 手动翻看超时：每 200ms 收一点，慢慢滑回跟唱位置 */
     if (userOff !== 0 && userUntil && Date.now() > userUntil) {

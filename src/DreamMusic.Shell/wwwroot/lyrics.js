@@ -536,6 +536,8 @@
     if (timer) clearInterval(timer);
     timer = setInterval(function () {
       if (!isOpen) return;
+      /* 省电档：主窗口收起来了，全屏歌词跟着停刷，回来时这道定时器还在，自然恢复 */
+      if (document.body.classList.contains('perf-lite')) return;
       var tt = track();
       setHeader(tt);
       var p = posMs();

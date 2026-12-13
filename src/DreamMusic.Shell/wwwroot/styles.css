@@ -3595,3 +3595,33 @@ body.is-mini .topbar { height: 56px; }
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent);
 }
 .seg__btn--accent:hover { background: color-mix(in srgb, var(--accent) 36%, transparent); }
+
+/* ---------------- 极简省电档（body.perf-lite） ----------------
+   主窗口最小化/收进托盘时由宿主挂上这个类，恢复时摘掉。
+   目标：这时核心只剩「听音乐 + 桌面歌词（独立窗口，不归这里管）」。
+   这里只关看得见的花活——装饰动画、毛玻璃、滤镜模糊、发光，
+   播放、音频解码、歌词数据一律不碰。 */
+body.perf-lite *,
+body.perf-lite *::before,
+body.perf-lite *::after {
+  animation-play-state: paused !important;
+  transition: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* 大范围模糊/发光是合成阶段最贵的一层，省电档整个撤掉 */
+body.perf-lite *,
+body.perf-lite *::before,
+body.perf-lite *::after {
+  filter: none !important;
+}
+
+/* 阴影也一并省掉：大面积 box-shadow 每帧都要重新栅格化 */
+body.perf-lite .hero-cover__art,
+body.perf-lite .hero-cover .mini,
+body.perf-lite .card,
+body.perf-lite .panel,
+body.perf-lite .player {
+  box-shadow: none !important;
+}

@@ -72,12 +72,23 @@ public sealed class ShellWindow : Form
         // 关闭（X）仍然是真退出，不做偷偷常驻。
         Resize += (_, _) =>
         {
-            if (WindowState != FormWindowState.Minimized || _exiting) return;
-            if (!MinimizeToTray) return;
+            if (_exiting) return;
 
-            ShowInTaskbar = false;
-            Hide();
-            _tray?.NotifyMinimized();
+            if (WindowState == FormWindowState.Minimized)
+            {
+                // 收起来就进省电档：动画、毛玻璃、模糊、频谱、页面内歌词重排全停，
+                // 只留音频解码和独立的桌面歌词窗口继续跑。
+                _bridge.SetLiteMode(true);
+
+                if (!MinimizeToTray) return;
+                ShowInTaskbar = false;
+                Hide();
+                _tray?.NotifyMinimized();
+                return;
+            }
+
+            if (WindowState is FormWindowState.Normal or FormWindowState.Maximized)
+                _bridge.SetLiteMode(false);   // 回来了，把花活放回去
         };
 
         FormClosing += (_, _) =>

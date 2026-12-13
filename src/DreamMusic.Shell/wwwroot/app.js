@@ -777,6 +777,8 @@ const snake = (() => {
 
   function loop(t) {
     raf = 0;   /* 先把自己标记成"没排下一帧"：万一这一帧里抛异常，kick() 才能重新把它拉起来 */
+    /* 主窗口最小化后进了省电档：进度条没人看，别再空转 rAF（回来时 kick() 会重新拉起来） */
+    if (document.body.classList.contains('perf-lite')) return;
     const now = t || performance.now();
     const dt = Math.min(0.1, (now - last) / 1000 || 0.016);
     last = now;
@@ -1014,6 +1016,16 @@ if (host) {
           if (key[0] === 'B') applyRecCover(m.index);
           else applyRowCover(key);
         }
+        break;
+      }
+      case 'perf': {
+        /* 宿主在最小化/恢复时推的省电档开关：装饰动画、毛玻璃、频谱由 CSS 和各自模块关掉，
+           这里只负责挂类名，并把进度条引擎叫醒一次（恢复时要立刻重画，不能等下一帧数据） */
+        const lite = !!m.on;
+        document.body.classList.toggle('perf-lite', lite);
+        if (lite) document.body.dataset.perfLite = 'on';
+        else delete document.body.dataset.perfLite;
+        snake?.kick();
         break;
       }
       case 'track':

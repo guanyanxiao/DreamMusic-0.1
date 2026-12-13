@@ -32,6 +32,7 @@ public sealed class TrayHost : IDisposable
     private readonly NotifyIcon _icon;
     private readonly ContextMenuStrip _menu;
     private readonly ToolStripMenuItem _miPlay;
+    private readonly ToolStripMenuItem _miStop;
     private readonly ToolStripMenuItem _miPrev;
     private readonly ToolStripMenuItem _miNext;
     private readonly ToolStripMenuItem _miLyric;
@@ -58,6 +59,7 @@ public sealed class TrayHost : IDisposable
 
         _miShow = Item("显示主界面", () => Restore());
         _miPlay = Item("播放", () => { _bridge.TogglePlay(); Refresh(); });
+        _miStop = Item("停止", () => { _bridge.StopPlayback(); Refresh(); });
         _miPrev = Item("上一首", () => { _bridge.PrevTrack(); Refresh(); });
         _miNext = Item("下一首", () => { _bridge.NextTrack(); Refresh(); });
         _miLyric = Item("桌面歌词", () => { _bridge.ToggleDesktopLyric(); Refresh(); });
@@ -65,6 +67,7 @@ public sealed class TrayHost : IDisposable
         _menu.Items.Add(_miShow);
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(_miPlay);
+        _menu.Items.Add(_miStop);
         _menu.Items.Add(_miPrev);
         _menu.Items.Add(_miNext);
         _menu.Items.Add(new ToolStripSeparator());
@@ -132,6 +135,7 @@ public sealed class TrayHost : IDisposable
         _win.Show();
         _win.ShowInTaskbar = true;
         if (_win.WindowState == FormWindowState.Minimized) _win.WindowState = FormWindowState.Normal;
+        _bridge.SetLiteMode(false);   // 唤回来就把装饰还原（WindowState 没变时也有兜底）
         _win.Activate();
         _win.BringToFront();
     }

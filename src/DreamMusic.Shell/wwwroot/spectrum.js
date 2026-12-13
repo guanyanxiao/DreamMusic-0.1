@@ -177,6 +177,8 @@
   }
 
   function frame() {
+    /* 省电档：主窗口收起来了，频谱没人看，彻底停掉 rAF，回来时 start() 会重新拉起来 */
+    if (document.body.classList.contains('perf-lite')) { raf = 0; return; }
     raf = requestAnimationFrame(frame);
     if (!W || !H) return;
 
@@ -206,6 +208,8 @@
     if (window.chrome && chrome.webview) {
       chrome.webview.addEventListener('message', function (e) {
         var m = e.data;
+        /* 省电档解除：窗口回来了，先把画布转起来（暂停状态下也要有静止的柱形） */
+        if (m && m.type === 'perf') { if (!m.on) start(); return; }
         if (!m || m.type !== 'spectrum') return;
         if (m.on === false) { live = false; return; }
         live = true;

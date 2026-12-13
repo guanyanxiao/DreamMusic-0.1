@@ -109,6 +109,48 @@ public sealed class PlayerBridge : IDisposable
 
     public bool HasDesktopLyric => _lyricWindow is { IsDisposed: false, Visible: true };
 
+    /// <summary>主窗口是否处于「收起省电」状态。页面晚于宿主就绪时，靠它补推一次。</summary>
+    private bool _lite;
+
+    /// <summary>
+    /// 省电档开关：主窗口最小化/收进托盘时打开，恢复时关掉。
+    /// 只是让页面把装饰（动画、毛玻璃、模糊、频谱、页面内歌词重排）停掉，
+    /// 播放、音频解码、桌面歌词窗口（独立的 WinForms 窗口）一律不受影响。
+    /// </summary>
+    public void SetLiteMode(bool on)
+    {
+        if (_lite == on) return;
+        _lite = on;
+
+        /* 收起来时真正省电的几件事：频谱不再每 45ms 算一次、位置回推从 200ms 放到 1s。
+           桌面歌词窗口有自己的计时器（70ms 直读播放位置），所以歌词不会跟着变慢。 */
+        _tick.Interval = on ? 1000 : 200;
+        if (on)
+        {
+            if (_specOn) { _specOn = false; _player.SetSpectrumEnabled(false); }
+            _specTimer.Stop();
+        }
+        else if (_player.IsPlaying)
+        {
+            if (!_specTimer.Enabled) _specTimer.Start();
+        }
+
+        Post(new { type = "perf", on });
+    }
+
+    /// <summary>托盘「停止」：停声并把进度归零，不切歌、不退出。</summary>
+    public void StopPlayback()
+    {
+        try
+        {
+            _player.Pause();
+            _player.Seek(TimeSpan.Zero);
+        }
+        catch { }
+        SyncTick();
+        PushState();
+    }
+
     public PlayerBridge(ShellWindow form, string[] startupArgs)
     {
         _form = form;
@@ -221,6 +263,8 @@ public sealed class PlayerBridge : IDisposable
                     PushWinState();
                     LoadStartupArgs();
                     MaybeAutoRegister();
+                    // 页面比宿主晚起来（或者被 WebView2 重载过）时，省电档要补一遍，不然状态对不上
+                    if (_lite) Post(new { type = "perf", on = true });
                     break;
                 case "open-files":
                     OpenFiles();
@@ -1686,7 +1730,7 @@ private Size? _miniSize;
         if (_player.IsPlaying)
         {
             if (!_tick.Enabled) _tick.Start();
-            if (!_specTimer.Enabled) _specTimer.Start();
+            if (!_lite && !_specTimer.Enabled) _specTimer.Start();   // 省电档不转频谱
         }
         else
         {
@@ -1699,6 +1743,20 @@ private Size? _miniSize;
     private void PushSpectrum()
     {
         if (!_ready) return;
+
+        /* 省电档：窗口收起来了，频谱没人看。别算、别推，音频侧也不必再算 FFT。
+           注意桌面歌词是另一个窗口、自己的 70ms 计时器直接读 _player.Position，不经过这里。 */
+        if (_lite)
+        {
+            if (_specOn)
+            {
+                _specOn = false;
+                _player.SetSpectrumEnabled(false);
+                Post(new { type = "spectrum", on = false });
+            }
+            _specTimer.Stop();
+            return;
+        }
 
         if (!_player.IsPlaying)
         {
