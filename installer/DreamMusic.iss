@@ -255,7 +255,7 @@ begin
   DeleteUserData := MsgBox(
     '即将卸载「{#MyAppName}」：安装目录、桌面/开始菜单快捷方式，以及写入系统的音频关联信息都会被清除。' + #13#10 + #13#10 +
     '是否同时清理本应用的用户数据（默认：是）？' + #13#10 +
-    '包含：播放设置、播放统计、上次播放的会话与播放列表、歌词缓存、封面与标签缓存、WebView2 页面缓存。' + #13#10 + #13#10 +
+    '包含：曲库索引与播放设置、播放统计、上次播放的会话与播放列表、歌词缓存（含逐字歌词）、封面与标签缓存、WebView2 页面缓存、开机自启动设置。' + #13#10 + #13#10 +
     '注意：不会删除你的音乐文件，也不会修改音乐文件里的标签。' + #13#10 + #13#10 +
     '选择“是”= 清理并卸载；选择“否”= 保留数据只卸载。',
     mbConfirmation, MB_YESNO or MB_DEFBUTTON1) = IDYES;
@@ -276,6 +276,8 @@ begin
   RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\Applications\{#MyAppExeName}');
   RegDeleteKeyIncludingSubkeys(HKCU, 'Software\{#MyAppName}');
   RegDeleteValue(HKCU, 'Software\RegisteredApplications', '{#MyAppName}');
+  { 开机自启动项（设置里打开过就会写这一条） }
+  RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'DreamMusic');
 
   for I := 0 to 11 do
   begin
@@ -294,6 +296,9 @@ begin
     TempDir := ExpandConstant('{%TEMP}');
     DeleteFile(TempDir + '\dm-shell.log');
     DeleteFile(TempDir + '\dm-backdrop.log');
+    DeleteFile(TempDir + '\dm-lyric.log');
+    DeleteFile(TempDir + '\dm-lyric-win.log');
+    DeleteFile(TempDir + '\dm-lyric-bmp.png');
   end;
 
   if (CurUninstallStep = usPostUninstall) and DeleteUserData then
