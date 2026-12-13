@@ -1135,7 +1135,6 @@ body.light .canvas__glow {
 }
 body.light .player { background: linear-gradient(180deg, color-mix(in srgb, var(--glow) 10%, transparent), transparent 60%), #fff; }
 body.light .titlebar { background: var(--bg); }
-body.light .np { background: #f3f1ec; color: var(--ink); }
 
 /* ================= 主播放界面 ================= */
 .np {
@@ -1144,7 +1143,9 @@ body.light .np { background: #f3f1ec; color: var(--ink); }
   z-index: 60;
   display: flex;
   flex-direction: column;
-  background: #08080b;
+  /* 不自己铺底色：背景四态 / 预设色板 / 跟随封面 / 全透明壁纸全在 .app-bg 那一层，
+     播放页盖一块写死的板子就等于把用户选的背景色全吃了。 */
+  background: transparent;
   color: var(--ink);
   transform-origin: center bottom;
   animation: np-in 320ms var(--ease) both;

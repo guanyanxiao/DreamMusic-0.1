@@ -121,12 +121,13 @@ body.light #bgAur i { mix-blend-mode: multiply; opacity: 0.32; }
   to   { transform: translate3d(7vmax, -7vmax, 0) scale(1.14); }
 }
 
-/* ---------------- 3. 毛玻璃 ---------------- */
+/* ---------------- 3. 毛玻璃 ----------------
+   只给「浮在画布上的面板」加，不给 .np__side：播放页右栏是整块画布的一半，
+   一加 backdrop-filter 就在中间切出一条模糊的竖直色块，画面被劈成两半。 */
 body[data-glass="on"]:not([data-profile="clear"]) .rail,
 body[data-glass="on"]:not([data-profile="clear"]) .player,
 body[data-glass="on"]:not([data-profile="clear"]) .sgroup,
 body[data-glass="on"]:not([data-profile="clear"]) .statcard,
-body[data-glass="on"]:not([data-profile="clear"]) .np__side,
 body[data-glass="on"]:not([data-profile="clear"]) .qpanel,
 body[data-glass="on"]:not([data-profile="clear"]) .fx-pop,
 body[data-glass="on"]:not([data-profile="clear"]) .info-pop,
@@ -364,7 +365,7 @@ body[data-glass="on"]:not([data-profile="clear"]) .statcard {
   line-height: 1.5;
   padding: 10px 2px;
   white-space: normal;
-  color: rgb(255 255 255 / .34);
+  color: color-mix(in oklab, var(--ink) 34%, transparent);
   opacity: 1;
   font-weight: 700;
   letter-spacing: .04em;
@@ -372,11 +373,11 @@ body[data-glass="on"]:not([data-profile="clear"]) .statcard {
   transition: color .28s var(--ease), transform .28s var(--ease), font-size .28s var(--ease);
 }
 #nowPlaying[data-npmode="immersive"] .npl.is-near,
-#nowPlaying[data-npmode="blob"] .npl.is-near { color: rgb(255 255 255 / .55); }
+#nowPlaying[data-npmode="blob"] .npl.is-near { color: color-mix(in oklab, var(--ink) 55%, transparent); }
 #nowPlaying[data-npmode="immersive"] .npl.is-cur,
 #nowPlaying[data-npmode="blob"] .npl.is-cur {
   font-size: clamp(30px, 3.4vw, 48px);
-  color: #fff;
+  color: var(--ink);
   text-shadow: 0 3px 14px rgb(0 0 0 / .5), 0 0 24px color-mix(in srgb, var(--theme-accent) 24%, transparent);
 }
 #nowPlaying[data-npmode="immersive"] .np__lyric-inner,
@@ -708,7 +709,7 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
 .npl { cursor: pointer; user-select: none; }
 .npl:hover { color: var(--ink-2); opacity: 0.92; }
 #nowPlaying[data-npmode="immersive"] .npl:hover,
-#nowPlaying[data-npmode="blob"] .npl:hover { color: rgb(255 255 255 / 0.82); }
+#nowPlaying[data-npmode="blob"] .npl:hover { color: color-mix(in oklab, var(--ink) 84%, transparent); }
 .npl.is-cur {
   opacity: 1;
   color: var(--lyr-hi, var(--accent));
@@ -1652,13 +1653,13 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
   font-size: clamp(26px, 3vw, 40px);
   line-height: 1.5;
   padding: 16px 26px;
-  color: rgb(255 255 255 / .30);
+  color: color-mix(in oklab, var(--ink) 30%, transparent);
   transition: color .32s var(--ease), transform .32s var(--ease), font-size .32s var(--ease), filter .32s var(--ease);
 }
-#nowPlaying[data-npmode="immersive"] .npl.is-near { color: rgb(255 255 255 / .58); }
+#nowPlaying[data-npmode="immersive"] .npl.is-near { color: color-mix(in oklab, var(--ink) 58%, transparent); }
 #nowPlaying[data-npmode="immersive"] .npl.is-cur {
   font-size: clamp(38px, 4.8vw, 66px);
-  color: #fff;
+  color: var(--ink);
   font-weight: 800;
   letter-spacing: .02em;
   /* 大光晕改成小半径：太大会被图层边界裁成一块黑底 */
@@ -1858,5 +1859,7 @@ body:has(#nowPlaying:not([hidden])) .app-container {
 #nowPlaying[data-npmode="blob"] .np__lyric-empty { display: none; }
 /* 歌词压在光团上时给一点背衬阴影，避免发糊 */
 .npl { text-shadow: 0 2px 14px rgba(0,0,0,.62), 0 0 2px rgba(0,0,0,.45); }
-#nowPlaying[data-npmode="blob"] .npl.is-cur,
-#nowPlaying[data-npmode="immersive"] .npl.is-cur { text-shadow: 0 3px 18px rgba(0,0,0,.7), 0 0 3px rgba(0,0,0,.5); }
+/* 浅色底上用黑投影会糊成一圈脏灰，换成白衬 */
+body.light .npl { text-shadow: 0 2px 14px rgb(255 255 255 / .72), 0 0 2px rgb(255 255 255 / .6); }
+body.light #nowPlaying[data-npmode="blob"] .npl.is-cur,
+body.light #nowPlaying[data-npmode="immersive"] .npl.is-cur { text-shadow: 0 3px 18px rgb(255 255 255 / .78), 0 0 3px rgb(255 255 255 / .6); }
