@@ -290,24 +290,27 @@
   });
   applyStageLayout(stageLayout, false);
 
-  /* 进度条显隐：沉浸 / 光斑里进度条横在歌词下方，看着像压在歌词上，给一颗键随时收起 */
-  var SEEK_KEY = 'dm.npseek';
-  function applySeek(persist) {
-    var off = lsGet(SEEK_KEY, 'on') === 'off';
-    view.dataset.seek = off ? 'off' : 'on';
-    var b = document.getElementById('npSeekBtn');
+  /* 专注模式：进度条 + 底部那一整行（收藏/外挂键/播放键/音量）一起收起，只留歌词 */
+  var FOCUS_KEY = 'dm.npfocus';
+  function applyFocus(persist) {
+    var on = lsGet(FOCUS_KEY, 'off') === 'on';
+    view.dataset.focus = on ? 'on' : 'off';
+    var b = document.getElementById('npFocusBtn');
     if (b) {
-      b.title = off ? '显示进度条' : '隐藏进度条';
-      b.setAttribute('aria-pressed', off ? 'false' : 'true');
+      b.title = on ? '退出专注模式（显示进度条和底部按钮）' : '专注模式：隐藏进度条和底部按钮';
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.classList.toggle('is-on', on);
     }
-    if (persist) lsSet(SEEK_KEY, off ? 'off' : 'on');
+    if (persist) lsSet(FOCUS_KEY, on ? 'on' : 'off');
   }
-  var seekBtn = document.getElementById('npSeekBtn');
-  if (seekBtn) seekBtn.addEventListener('click', function () {
-    lsSet(SEEK_KEY, lsGet(SEEK_KEY, 'on') === 'off' ? 'on' : 'off');
-    applySeek(true);
+  var focusBtn = document.getElementById('npFocusBtn');
+  if (focusBtn) focusBtn.addEventListener('click', function () {
+    lsSet(FOCUS_KEY, lsGet(FOCUS_KEY, 'off') === 'on' ? 'off' : 'on');
+    applyFocus(true);
+    lastKey = '';
+    paint();
   });
-  applySeek(false);
+  applyFocus(false);
 
   /* 封面形状这五个小键：挂在 document 捕获阶段，不依赖外层元素是否吃得到指针 */
   document.addEventListener('click', function (e) {

@@ -1891,11 +1891,86 @@ body:has(#nowPlaying:not([hidden])) .app-container {
 }
 #nowPlaying[data-stage="split"] .np__row > .np__controls { grid-column: 2; grid-row: 1; justify-self: center; }
 #nowPlaying[data-stage="split"] .np__row > .np__foot { grid-column: 3; grid-row: 1; justify-self: end; }
-/* ---- 进度条显隐：顶栏那颗「进度条」键 ---- */
-#npSeekBtn .seek-off { display: none; }
-#nowPlaying[data-seek="off"] #npSeekBtn .seek-on { display: none; }
-#nowPlaying[data-seek="off"] #npSeekBtn .seek-off { display: block; }
-#nowPlaying[data-seek="off"] .np__seek { display: none; }
-/* 收起进度条后，沉浸 / 光斑的歌词可以往下多占一截 */
-#nowPlaying[data-seek="off"][data-npmode="immersive"] .np__lyric,
-#nowPlaying[data-seek="off"][data-npmode="blob"] .np__lyric { bottom: 108px; }
+
+/* =============================================================
+   沉浸 / 光斑 的底部一行：以前是 display:contents 把每个部件各自
+   钉到屏幕上（还顺手把收藏、随机、循环、音量全藏了），看着像「按钮被吃」。
+   现在和歌词形态一样摆成一条：左外挂键 · 中播放键 · 右音量。
+   ============================================================= */
+#nowPlaying[data-npmode="blob"] .np__row,
+#nowPlaying[data-npmode="immersive"] .np__row {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  position: absolute;
+  left: clamp(22px, 4vw, 56px);
+  right: clamp(22px, 4vw, 56px);
+  bottom: 14px;
+  margin: 0;
+}
+#nowPlaying[data-npmode="blob"] .np__row > .np__dock,
+#nowPlaying[data-npmode="immersive"] .np__row > .np__dock {
+  display: flex;
+  position: static;
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: end;
+  margin: 0 16px 0 0;
+  gap: 4px;
+}
+#nowPlaying[data-npmode="blob"] .np__row > .np__controls,
+#nowPlaying[data-npmode="immersive"] .np__row > .np__controls {
+  position: static;
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: center;
+  transform: none;
+  margin: 0;
+}
+#nowPlaying[data-npmode="blob"] .np__row > .np__foot,
+#nowPlaying[data-npmode="immersive"] .np__row > .np__foot {
+  display: flex;
+  position: static;
+  grid-column: 3;
+  grid-row: 1;
+  justify-self: end;
+  margin: 0;
+}
+/* 播放键前后那两颗（随机 / 循环）别再藏了 */
+#nowPlaying[data-npmode="blob"] .np__controls .iconbtn:first-child,
+#nowPlaying[data-npmode="blob"] .np__controls .iconbtn:last-child,
+#nowPlaying[data-npmode="immersive"] .np__controls .iconbtn:first-child,
+#nowPlaying[data-npmode="immersive"] .np__controls .iconbtn:last-child { display: grid; }
+#nowPlaying[data-npmode="blob"] .volume--np,
+#nowPlaying[data-npmode="immersive"] .volume--np { display: flex; }
+/* 底部一行原来贴着进度条 126px，现在自己有高度了，进度条上提一档 */
+#nowPlaying[data-npmode="blob"] .np__seek,
+#nowPlaying[data-npmode="immersive"] .np__seek { bottom: 104px; }
+
+/* ---- 专注模式：进度条 + 底部整行一起收起 ---- */
+#npFocusBtn .focus-off { display: none; }
+#nowPlaying[data-focus="on"] #npFocusBtn .focus-on { display: none; }
+#nowPlaying[data-focus="on"] #npFocusBtn .focus-off { display: block; }
+#nowPlaying[data-focus="on"] .np__seek,
+#nowPlaying[data-focus="on"] .np__row { display: none !important; }
+/* 收起后歌词往下多占一截 */
+#nowPlaying[data-focus="on"][data-npmode="blob"] .np__lyric,
+#nowPlaying[data-focus="on"][data-npmode="immersive"] .np__lyric { bottom: 96px; }
+/* 光斑的歌名别再蹲在左下角了：挪回左上，和歌词页一致；左下交给外挂键 */
+#nowPlaying[data-npmode="blob"] .np__title {
+  left: clamp(22px, 4vw, 56px);
+  right: auto;
+  top: 10px;
+  bottom: auto;
+  font-size: clamp(22px, 2.2vw, 28px);
+  max-width: 46vw;
+}
+#nowPlaying[data-npmode="blob"] .np__artist {
+  left: clamp(22px, 4vw, 56px);
+  right: auto;
+  top: 46px;
+  bottom: auto;
+  font-size: 13px;
+  max-width: 46vw;
+}
+#nowPlaying[data-npmode="blob"] .np__row > .np__dock { justify-self: start; margin: 0; }
