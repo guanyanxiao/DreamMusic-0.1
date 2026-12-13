@@ -569,6 +569,14 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
   animation: lyrHue 5.5s linear infinite;
 }
 #nowPlaying[data-lyreffect="both"] .npl.is-cur { animation: lyrHue 5.5s linear infinite, lyrBounce 1.5s ease-in-out infinite; }
+/* 浅色档：上面这条流光的两端是 #fff，压在浅底上整行发虚、像没上色。
+   浅色下换一套深色停靠点——色相照旧（强调色 / 青 / 橙），只把亮度压下来，
+   动画位移与节奏一个字不动。全透明档除外：它是深色玻璃，亮版才看得见。 */
+body.light:not([data-profile="clear"]) #nowPlaying[data-lyreffect="hue"] .npl.is-cur,
+body.light:not([data-profile="clear"]) #nowPlaying[data-lyreffect="both"] .npl.is-cur {
+  background-image: linear-gradient(92deg,
+    var(--ink) 0%, var(--theme-accent-strong) 30%, #0e7c8c 55%, #a85a12 78%, var(--ink) 100%);
+}
 @keyframes lyrHue {
   0% { background-position: 0% 50%; }
   100% { background-position: 300% 50%; }
@@ -1859,7 +1867,8 @@ body:has(#nowPlaying:not([hidden])) .app-container {
 #nowPlaying[data-npmode="blob"] .np__lyric-empty { display: none; }
 /* 歌词压在光团上时给一点背衬阴影，避免发糊 */
 .npl { text-shadow: 0 2px 14px rgba(0,0,0,.62), 0 0 2px rgba(0,0,0,.45); }
-/* 浅色底上用黑投影会糊成一圈脏灰，换成白衬 */
-body.light .npl { text-shadow: 0 2px 14px rgb(255 255 255 / .72), 0 0 2px rgb(255 255 255 / .6); }
-body.light #nowPlaying[data-npmode="blob"] .npl.is-cur,
-body.light #nowPlaying[data-npmode="immersive"] .npl.is-cur { text-shadow: 0 3px 18px rgb(255 255 255 / .78), 0 0 3px rgb(255 255 255 / .6); }
+/* 浅色底上用黑投影会糊成一圈脏灰，换成白衬。
+   全透明档例外：它底下永远是桌面 + 暗纱，白衬会把字吃掉，那边沿用 profiles.css 的黑投影。 */
+body.light:not([data-profile="clear"]) .npl { text-shadow: 0 2px 14px rgb(255 255 255 / .72), 0 0 2px rgb(255 255 255 / .6); }
+body.light:not([data-profile="clear"]) #nowPlaying[data-npmode="blob"] .npl.is-cur,
+body.light:not([data-profile="clear"]) #nowPlaying[data-npmode="immersive"] .npl.is-cur { text-shadow: 0 3px 18px rgb(255 255 255 / .78), 0 0 3px rgb(255 255 255 / .6); }

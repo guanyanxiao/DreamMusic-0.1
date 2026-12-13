@@ -178,10 +178,12 @@ body[data-profile="clear"] {
   --scrim-a: 0;
   --lift-hover: 0px;
 
-  /* 字色：默认跟主题；设置里改成白/黑/主题色时，由 JS 往 body 写 --clear-ink */
-  --ink: var(--clear-ink, var(--ink-base, #f3f1ec));
-  --ink-2: color-mix(in srgb, var(--clear-ink, var(--ink-base, #f3f1ec)) 84%, transparent);
-  --ink-3: color-mix(in srgb, var(--clear-ink, var(--ink-base, #f3f1ec)) 64%, transparent);
+  /* 字色：默认跟主题；设置里改成白/黑/主题色时，由 JS 往 body 写 --clear-ink。
+     注意这里**不接** --ink-base：本档的底板永远是「桌面 + 一层暗纱」，跟明暗开关无关。
+     浅色档接 --ink-base 会拿到近黑的字，压在暗纱上标题几乎看不见（实测）。 */
+  --ink: var(--clear-ink, #f3f1ec);
+  --ink-2: color-mix(in srgb, var(--clear-ink, #f3f1ec) 84%, transparent);
+  --ink-3: color-mix(in srgb, var(--clear-ink, #f3f1ec) 64%, transparent);
   --clear-shadow-tint: rgb(0 0 0 / .62);
 
   /* 勾形用的边与影 */
@@ -753,15 +755,20 @@ body[data-profile="clear"] .npl {
 }
 body[data-profile="clear"] .npl:not(.is-cur) { color: rgb(255 255 255 / .78); }
 
-/* 其余带底色的档位：播放页吃同一套面板底色 + 同一档模糊 */
+/* 其余带底色的档位：播放页吃同一套面板底色 + 同一档模糊。
+   注意浓度按「整块画布」取，不按面板取：面板是浮在背景上的卡片（34%~74% 都行），
+   播放页本身就是背景，照面板那档盖上去会压成一块实色，背景配色等于没用。
+   所以这里统一取薄纱档（30%~40%），既留住了各档的手感，也让背景透得出来。 */
 body[data-profile="mica"] .np,
 body[data-profile="translucent"] .np,
 body[data-profile="acrylic"] .np,
 body[data-profile="custom"] .np {
-  background: color-mix(in oklab, var(--theme-surface) 82%, transparent);
+  background: color-mix(in oklab, var(--theme-panel, var(--theme-surface, var(--surface))) 34%, transparent);
 }
+body[data-profile="translucent"] .np { background: color-mix(in oklab, var(--theme-panel, var(--theme-surface, var(--surface))) 30%, transparent); }
 body[data-profile="acrylic"] .np,
 body[data-profile="custom"] .np {
+  background: color-mix(in oklab, var(--theme-panel, var(--theme-surface, var(--surface))) 40%, transparent);
   backdrop-filter: blur(var(--glass-px, 12px)) saturate(128%);
   -webkit-backdrop-filter: blur(var(--glass-px, 12px)) saturate(128%);
 }
