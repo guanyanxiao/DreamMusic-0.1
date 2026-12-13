@@ -32,3 +32,5 @@ tools/TagWriter/audit.json
 
 # 原型预览图（渲染截图，不是工程资源）
 prototype/fluid/preview.png
+
+tools/TagWriter/report.json
