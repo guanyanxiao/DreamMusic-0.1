@@ -316,6 +316,13 @@
     }).join('');
   }
 
+  /* 字体提示：台数和字体数都是拿本机真实字体表现算的，换台电脑显示的就是那台电脑的情况，
+     没收到字体表时只说规则、不报数字，免得留一排死字。 */
+  function fontHint() {
+    return '字体取自本机已装的字体，留空就用主题默认。' +
+      (sysFonts.length ? '共 ' + sysFonts.length + ' 款，输入两三个字就能筛。' : '');
+  }
+
   /* 宿主把本机字体表发过来一次，够用就存着 */
   try {
     if (window.chrome && chrome.webview) {
@@ -326,7 +333,7 @@
         var dl = document.getElementById('npFontList');
         if (dl) dl.innerHTML = fontOptions();
         var hint = document.getElementById('npFontHint');
-        if (hint) hint.textContent = '已读到本机 ' + sysFonts.length + ' 个字体，输入几个字就能筛。';
+        if (hint) hint.textContent = fontHint();
       });
       /* 页面脚本加载得比宿主 ready 早，先问可能被丢掉，所以每隔一会儿再问，拿到就停 */
       var fontTry = 0;
@@ -556,9 +563,8 @@
       '<datalist id="npFontList">' + fontOptions() + '</datalist>' +
       '<button class="btn btn--ghost" data-act="npfontclear">清空</button>' +
       '</div>' +
-      '<p class="snote" id="npFontHint">字体取自你这台电脑已装的字体，不写就用主题默认。' +
-      (sysFonts.length ? '已读到本机 ' + sysFonts.length + ' 个字体，输入几个字就能筛。' : '') + '</p>' +
-      '<p class="snote">对齐和特效只管播放页的大字歌词（沉浸、光斑、歌词、封面的两行预览一起跟）；跳动是当前行上下弹一下，变色是当前行文字沿着色带流动。</p>' +
+      '<p class="snote" id="npFontHint">' + fontHint() + '</p>' +
+      '<p class="snote">对齐和特效只作用于播放页的大字歌词，四种形态一起跟。</p>' +
 
       '<div class="ssub">封面形状</div>' +
       '<div class="disc-grid">' +

@@ -3522,7 +3522,7 @@ function viewSettings() {
 
     <section class="sgroup" data-sg="about">
       <h2>运行时与第三方</h2>
-      <p class="snote">全部第三方均为 MIT、微软允许再分发的运行时或 SIL OFL 字体，没有一处 copyleft，程序本体可以直接闭源商用。前两项是运行必需，本机没装的话点右边按钮去官网装，本程序不会自动下载或静默安装。</p>
+      <p class="snote">全部第三方均为 MIT、微软允许再分发的运行时或 SIL OFL 字体。前两项是运行必需，本机没装的话点右边按钮去官网装，本程序不会自动下载或静默安装。</p>
       <div class="srow"><span>.NET 8 桌面运行时</span>
         <span class="sdimb">MIT · 没装就打不开程序</span>
         <button class="btn" data-act="open-ext" data-url="https://dotnet.microsoft.com/download/dotnet/8.0">官方下载</button>
