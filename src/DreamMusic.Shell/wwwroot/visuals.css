@@ -1974,3 +1974,18 @@ body:has(#nowPlaying:not([hidden])) .app-container {
   max-width: 46vw;
 }
 #nowPlaying[data-npmode="blob"] .np__row > .np__dock { justify-self: start; margin: 0; }
+/* 空态占位：以前靠 padding-top:40%（按宽度算）顶到偏下，现在老老实实居中 */
+.np__lyric-empty {
+  padding-top: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#nowPlaying[data-stage="split"] .np__lyric-empty { padding-top: 0; }
+/* 光斑形态直接不放空态文字，免得糊在大光团背后 */
+#nowPlaying[data-npmode="blob"] .np__lyric-empty { display: none; }
+/* 歌词压在光团上时给一点背衬阴影，避免发糊 */
+.npl { text-shadow: 0 2px 14px rgba(0,0,0,.62), 0 0 2px rgba(0,0,0,.45); }
+#nowPlaying[data-npmode="blob"] .npl.is-cur,
+#nowPlaying[data-npmode="immersive"] .npl.is-cur { text-shadow: 0 3px 18px rgba(0,0,0,.7), 0 0 3px rgba(0,0,0,.5); }

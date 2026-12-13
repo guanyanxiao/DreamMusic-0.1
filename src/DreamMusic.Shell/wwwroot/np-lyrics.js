@@ -52,6 +52,7 @@
       try { localStorage.setItem(KEY, mode); } catch (e) {}
     }
     if (LYR_MODES[mode] || drawerOpen()) { lastKey = ''; paint(); }
+    refitLyric();
     if (mode === 'poster') { posterTxt = ''; paint(); }
     var closeBtn = document.getElementById('npClose');
     if (closeBtn) closeBtn.title = (mode === 'immersive') ? '退出沉浸，回到播放页' : '收起（Esc）';
@@ -302,6 +303,13 @@
       b.classList.toggle('is-on', on);
     }
     if (persist) lsSet(FOCUS_KEY, on ? 'on' : 'off');
+    refitLyric();
+  }
+
+  /* 换形态 / 开关专注 / 改字号之后，布局要重新量一遍再对中；
+     容器尺寸变化有一帧的延迟，所以补几次，避免「正在唱的那句」卡在偏低的位置 */
+  function refitLyric() {
+    [40, 160, 380, 720].forEach(function (t) { setTimeout(recenter, t); });
   }
   var focusBtn = document.getElementById('npFocusBtn');
   if (focusBtn) focusBtn.addEventListener('click', function () {
@@ -311,6 +319,17 @@
     paint();
   });
   applyFocus(false);
+
+  /* 歌词容器的尺寸一变（换形态、开关专注、窗口缩放）就立刻重新对中，
+     不然会停在按旧尺寸算出来的位置上，看着就是「唱到的那句偏下」 */
+  try {
+    if (window.ResizeObserver) {
+      var ro = new ResizeObserver(function () { recenter(); });
+      var ly = document.getElementById('npLyric');
+      if (ly) ro.observe(ly);
+      ro.observe(view);
+    }
+  } catch (e) {}
 
   /* 封面形状这五个小键：挂在 document 捕获阶段，不依赖外层元素是否吃得到指针 */
   document.addEventListener('click', function (e) {
@@ -442,6 +461,10 @@
       if (!lines.length) {
         list.innerHTML = '<div class="np__lyric-empty">暂无歌词</div>';
         list.style.transform = 'translateY(0)';
+        list.style.height = '100%';
+        list.style.paddingTop = '';
+        list.style.paddingBottom = '';
+        list.dataset.pad = '0';
         if (dwTrack) { dwTrack.innerHTML = '<div class="np__dq-empty">这一首没有歌词</div>'; }
         return;
       }
@@ -453,6 +476,7 @@
         html += '<div class="' + cls + '" data-i="' + k + '">' + esc(lines[k].text) + '</div>';
       }
       list.innerHTML = html;
+      list.style.height = '';
       if (dwTrack) dwTrack.innerHTML = html;
     }
 
@@ -467,14 +491,46 @@
     if (!box || !track) return;
     var c = track.querySelector('.npl.is-cur');
     if (!c) return;
-    var add = (track === list) ? userOff : 0;
-    var y = box.clientHeight / 2 - (c.offsetTop + c.offsetHeight / 2) + add;
-    var min = Math.min(0, box.clientHeight - track.scrollHeight);
-    if (y > 0) y = 0;
-    if (y < min) y = min;
+
+    /* 先按容器高度补上下留白：没有留白时，开头和结尾的那几句根本滚不到中间 */
+    var pad = Math.round((box.clientHeight / 2 + 40) / (scaleOf(track) || 1));
+    if (track.dataset.pad !== String(pad)) {
+      track.style.paddingTop = pad + 'px';
+      track.style.paddingBottom = pad + 'px';
+      track.dataset.pad = String(pad);
+    }
+
+    var br = box.getBoundingClientRect();
+    var scale = scaleOf(track);
+
+    /* 目标位置：默认容器正中；光斑 / 沉浸 / 专注模式是全屏歌词，对准窗口正中 */
+    var targetY = br.top + br.height / 2;
+    var np = document.getElementById('nowPlaying');
+    if (np && (np.dataset.npmode === 'blob' || np.dataset.npmode === 'immersive' || np.dataset.focus === 'on')) {
+      var hr = np.getBoundingClientRect();
+      targetY = hr.top + hr.height / 2;
+      if (targetY < br.top) targetY = br.top;
+      if (targetY > br.bottom) targetY = br.bottom;
+    }
+
+    var extra = (track === list) ? userOff : 0;
+    /* 用 offsetTop（布局坐标，不受过渡动画影响）算绝对落点，别拿正在动的
+       getBoundingClientRect 做增量，否则切换形态那一瞬间会算歪并卡住 */
+    var y = (targetY - br.top) / scale - (c.offsetTop + c.offsetHeight / 2) + extra;
+    /* 不再做上下钳制：容器已经按「半个容器高」补了空白，
+       再钳就会被 scrollHeight 和 zoom 的单位差卡住，最后几句只能停在底部 */
+    track.dataset.ty = y.toFixed(1);
     track.style.transform = 'translateY(' + y.toFixed(1) + 'px)';
   }
-  try { window.__dmCenterBox = centerBox; } catch (e) {}
+
+  /* 播放页字号倍率是 zoom 实现的，里面的 offsetTop 是「缩放前」的坐标，
+     而 translateY 也会被 zoom 一起放大，所以位移要按实际缩放比换算 */
+  function scaleOf(track) {
+    var el = track.querySelector('.npl');
+    if (!el || !el.offsetHeight) return 1;
+    var s = el.getBoundingClientRect().height / el.offsetHeight;
+    return (s > 0 && isFinite(s)) ? s : 1;
+  }  try { window.__dmCenterBox = centerBox; } catch (e) {}
 
   /* ==================================================================
      歌词可点可滚：点哪一行就跳到那一行，滚轮 / 拖动能上下翻看
