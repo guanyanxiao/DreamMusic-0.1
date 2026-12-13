@@ -19,3 +19,16 @@ dist/
 installer/redist/
 installer/output/
 publish/
+
+# 依赖与运行日志
+node_modules/
+*.log
+*.bak
+
+# 工具在本机跑出来的个人数据（曲库扫描、标签审计、覆盖率报告），不进仓库
+tools/wordlrc/library.json
+tools/wordlrc/report.json
+tools/TagWriter/audit.json
+
+# 原型预览图（渲染截图，不是工程资源）
+prototype/fluid/preview.png
