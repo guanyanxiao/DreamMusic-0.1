@@ -2427,8 +2427,8 @@ private Size? _miniSize;
     }
 
     /// <summary>
-    /// 逐字歌词的落地位置：%APPDATA%\DreamMusic\wordlrc\&lt;sha1(小写路径) 前16位&gt;.lrc
-    /// 键必须和 tools/wordlrc/fetch.js 里算的一致，否则两边对不上。
+    /// 逐字歌词的缓存位置：%APPDATA%\DreamMusic\wordlrc\&lt;sha1(小写路径) 前16位&gt;.lrc
+    /// 只按这个规则去找现成的增强 LRC，没有就退回同目录 .spl / 内嵌标签。
     /// </summary>
     private static string WordLyricFile(string audioPath)
     {

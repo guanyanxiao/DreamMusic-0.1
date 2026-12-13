@@ -3533,8 +3533,6 @@ function viewSettings() {
       </div>
       <div class="srow"><span>NAudio 2.2.1</span><span class="sdimb">MIT · 音频解码与输出 · 已内置</span></div>
       <div class="srow"><span>DM Sans / Playfair Display</span><span class="sdimb">SIL OFL 1.1 · 界面字体 · 已内置</span></div>
-      <div class="srow"><span>歌词工具</span><span class="sdimb">自写 · 零第三方 · 不进安装包</span></div>
-      <p class="snote">逐字歌词抓取与写标签的小工具放在仓库 tools 目录，不随安装包分发。</p>
     </section>
       </div>
     </div>`;
