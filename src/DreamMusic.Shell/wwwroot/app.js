@@ -3818,14 +3818,16 @@ $('#viewRoot').addEventListener('click', (e) => {
     savePl(pls);
     return paintView('playlists');
   }
-  if (a === 'theme:light') return setLight(true), paintView('settings');
-  if (a === 'theme:dark') return setLight(false), paintView('settings');
+  /* 设置页里的重画一律走 DMRepaintSettings：它会把 #pageOther 的滚动位置原样放回。
+   直接 paintView('settings') 会强制 scrollTop = 0，点一下色卡就跳回顶部。 */
+  if (a === 'theme:light') { setLight(true); return window.DMRepaintSettings(); }
+  if (a === 'theme:dark') { setLight(false); return window.DMRepaintSettings(); }
   if (a.startsWith('theme-set:')) {
     if (window.DMTheme) window.DMTheme.apply(a.slice(10), true);
-    return paintView('settings');
+    return window.DMRepaintSettings();
   }
-  if (a === 'rail:show') return setRail(false), paintView('settings');
-  if (a === 'rail:hide') return setRail(true), paintView('settings');
+  if (a === 'rail:show') { setRail(false); return window.DMRepaintSettings(); }
+  if (a === 'rail:hide') { setRail(true); return window.DMRepaintSettings(); }
   if (a === 'nick-reset') {
     setHelloName(HELLO_DEFAULT);
     const page = $('#pageOther');
