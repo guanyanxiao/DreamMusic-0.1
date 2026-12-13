@@ -188,12 +188,13 @@ body[data-theme="ocean-light"],
 
 /* ================================================================
    四、把主题色相接到全局 --accent
-   主题只出"颜料"，材质层决定揉多少。
+   主题只出"颜料"；这里直通，不再挂没人赋值的混色旋钮
+   （原来那三个 --sk-accent-* 全工程没有一处赋值，等于永远 100%，已删）
    ================================================================ */
 html body {
-  --accent: color-mix(in srgb, var(--theme-accent) var(--sk-accent-mix, 100%), var(--sk-accent-tint, #000));
+  --accent: var(--theme-accent);
   --accent-strong: var(--theme-accent-strong);
-  --accent-ink: var(--sk-accent-ink, var(--theme-accent-ink));
+  --accent-ink: var(--theme-accent-ink);
 }
 
 /* ================================================================

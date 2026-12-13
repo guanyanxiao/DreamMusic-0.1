@@ -41,7 +41,8 @@ body {
   --card-shadow: none;
   --card-shadow-hover: none;
   --blur-amount: 30px;
-  --app-bg-image: none;
+  /* 这里千万别再声明 --app-bg-image：它在 body 上写死会盖掉 <html> 上的内联值，
+     自定义背景图永远是 none（旧版本就是这么废的）。没图时不声明，走 var() 的兜底渐变。 */
 
   /* 原始字色快照：全透明档拿它当默认字色。
      不能写成 var(--ink)，那会和 clear 段里的 --ink 互相引用成循环，两个变量一起失效。 */

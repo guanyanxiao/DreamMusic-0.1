@@ -83,10 +83,14 @@
 
     if (p.bgSource === 'image' && bg) {
       document.documentElement.style.setProperty('--app-bg-image', 'url("' + bg + '")');
+      /* 标记「用户自己的图已经在铺」：背景四态在 visuals.css 里让位，
+         不然会被高特异性的渐变/纯色规则顶掉，导入的图永远看不见 */
+      document.body.dataset.bgimg = '1';
       autoLight(bg);
     } else {
       // 没选图时不给图，交给 CSS 用主题色兜底（这样深浅主题都不会撞色）
       document.documentElement.style.removeProperty('--app-bg-image');
+      delete document.body.dataset.bgimg;
     }
 
     /* 全透明档的壁纸是可选叠加：不给就是纯透明，给了才铺图 */

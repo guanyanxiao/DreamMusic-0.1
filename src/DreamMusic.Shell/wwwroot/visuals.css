@@ -25,33 +25,33 @@ body.light {
 }
 
 /* ---------------- 1. 背景四态 ---------------- */
-body:not([data-profile="clear"])[data-bgmode="gradient"] .app-bg {
+body:not([data-profile="clear"]):not([data-bgimg="1"])[data-bgmode="gradient"] .app-bg {
   background-image: linear-gradient(135deg, var(--bg1), var(--bg2));
   background-color: transparent;
 }
 
-body:not([data-profile="clear"])[data-bgmode="solid"] .app-bg {
+body:not([data-profile="clear"]):not([data-bgimg="1"])[data-bgmode="solid"] .app-bg {
   background-image: none;
   background-color: var(--bg1);
 }
 
-body:not([data-profile="clear"])[data-bgmode="blur"] .app-bg {
+body:not([data-profile="clear"]):not([data-bgimg="1"])[data-bgmode="blur"] .app-bg {
   background-image: none;
 }
 
 /* 有封面才铺，没封面退回渐变，避免开局一片死黑 */
-body:not([data-profile="clear"])[data-bgmode="blur"][data-bgcover="1"] .app-bg {
+body:not([data-profile="clear"]):not([data-bgimg="1"])[data-bgmode="blur"][data-bgcover="1"] .app-bg {
   background-image: var(--bg-cover, none);
   background-size: cover;
   background-position: center;
   filter: blur(46px) saturate(1.35) brightness(0.92);
   transform: scale(1.16);
 }
-body.light:not([data-profile="clear"])[data-bgmode="blur"][data-bgcover="1"] .app-bg {
+body.light:not([data-profile="clear"]):not([data-bgimg="1"])[data-bgmode="blur"][data-bgcover="1"] .app-bg {
   filter: blur(46px) saturate(1.2) brightness(1.06);
 }
 
-body:not([data-profile="clear"])[data-bgmode="aurora"] .app-bg {
+body:not([data-profile="clear"]):not([data-bgimg="1"])[data-bgmode="aurora"] .app-bg {
   background-image: linear-gradient(160deg, var(--bg1), var(--bg2));
   background-color: transparent;
 }

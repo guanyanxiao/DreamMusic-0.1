@@ -305,6 +305,10 @@
   function render() {
     var modeName = '';
     MODES.forEach(function (m) { if (m.id === st.bg) modeName = m.desc; });
+    /* 半透明材质按设计禁用一切 backdrop-filter，这一格对它无效，直接置灰讲清楚 */
+    var glassOff = document.body.dataset.profile === 'translucent';
+    /* 自定义背景图已导入时，背景四态在 CSS 里让位，这里同步说明 */
+    var imgOwns = document.body.dataset.bgimg === '1';
 
     var cards = '<button class="pal-card' + (st.pal ? '' : ' is-on') + '" data-act="palette:" data-pal-id="">' +
       '<span class="pal-card__sw" style="background:linear-gradient(135deg,var(--theme-accent),var(--theme-surface-2))"></span>' +
@@ -330,16 +334,19 @@
         return '<button class="seg__btn' + (st.bg === m.id ? ' is-on' : '') + '" data-act="bgmode:' + m.id + '" title="' + m.desc + '">' + m.name + '</button>';
       }).join('') +
       '</div></div>' +
-      '<p class="snote">当前：<b>' + modeName + '</b>。封面模糊在 clear 档（真窗口透明）下不生效，那一档的壁纸是你自己导入的图。</p>' +
+      '<p class="snote">当前：<b>' + modeName + '</b>。封面模糊在 clear 档（真窗口透明）下不生效，那一档的壁纸是你自己导入的图。' +
+      (imgOwns ? '现在材质是「自定义背景图」并且已导入图片，图优先铺满，这四档暂时不起作用；想按背景模式走，把材质换回别的。' : '') + '</p>' +
 
       '<div class="ssub">配色预设</div>' +
       '<div class="pal-grid">' + cards + '</div>' +
 
       '<div class="ssub">质感</div>' +
       '<div class="srow"><span>毛玻璃</span>' +
-      '<input type="range" min="0" max="40" step="1" value="' + st.glass + '" id="vGlass" class="srange" />' +
+      '<input type="range" min="0" max="40" step="1" value="' + st.glass + '" id="vGlass" class="srange"' + (glassOff ? ' disabled' : '') + ' />' +
       '<b class="tnum" id="vGlassNum">' + st.glass + 'px</b></div>' +
-      '<p class="snote">0 就是关掉；越大越糊，面板也越透。侧栏、播放条、设置卡片和播放页一起跟着走。</p>' +
+      '<p class="snote">' + (glassOff
+        ? '当前材质是「半透明」，它按设计全程不碰 backdrop-filter（最省性能），这一格对它无效；想要模糊，就把材质换成「磨砂 Acrylic」。'
+        : '0 就是关掉；越大越糊，面板也越透。侧栏、播放条、设置卡片和播放页一起跟着走。') + '</p>' +
 
       '<div class="srow"><span>歌词字号</span>' +
       '<input type="range" min="0.8" max="1.7" step="0.05" value="' + st.lyr + '" id="vLyr" class="srange" />' +
@@ -442,6 +449,12 @@
       write(K.pal, st.pal);
       applyPalette();
       markCards();
+      /* 预设属于"主题层"：选了预设，强调色来源就回「跟随主题」。
+         不回来的话会出现「跟随专辑封面」和某个预设同时选中、实际只听预设的鬼状态。 */
+      if (st.pal && typeof setAccentFrom === 'function') {
+        setAccentFrom('theme');
+        if (window.DMRepaintSettings) window.DMRepaintSettings();
+      }
     } else if (act.indexOf('ripple:') === 0) {
       var on = act.slice(7) === '1';
       write('dm.ripple', on ? '1' : '0');

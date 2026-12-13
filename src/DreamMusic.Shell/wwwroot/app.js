@@ -376,11 +376,19 @@ function applyCoverAccent() {
   st.setProperty('--theme-accent-ink', light ? '#ffffff' : '#08120f');
 }
 
+/* 强调色来源和配色预设只能有一个主人：谁被点名，另一个当场让位。
+   不让位就会两处同时显示"选中"，点了却一点不变。 */
+function yieldPaletteToAccent() {
+  if (window.DMVisual && DMVisual.state && DMVisual.state.pal) DMVisual.setPalette('');
+}
+
 function setAccentFrom(v) {
   if (v !== 'theme' && v !== 'cover' && v !== 'custom') return;
   if (v === accentFrom) return;
   accentFrom = v;
   try { localStorage.setItem(ACCENT_FROM_KEY, v); } catch {}
+  /* 要听封面/自定义，就把配色预设撤掉，否则预设一直压着，点了等于没点 */
+  if (v !== 'theme') yieldPaletteToAccent();
   /* 刚切过来时封面主色可能还没算过，现算一次 */
   if (v === 'cover' && !coverAccent && lastCover) extractAccent(lastCover);
   applyCoverAccent();
@@ -394,7 +402,12 @@ function setCustomAccent(h, s) {
     s: Math.max(0, Math.min(1, s))
   };
   try { localStorage.setItem(ACCENT_CUSTOM_KEY, `${customAccent.h},${customAccent.s.toFixed(2)}`); } catch {}
-  if (accentFrom !== 'custom') { accentFrom = 'custom'; try { localStorage.setItem(ACCENT_FROM_KEY, 'custom'); } catch {} }
+  if (accentFrom !== 'custom') {
+    accentFrom = 'custom';
+    try { localStorage.setItem(ACCENT_FROM_KEY, 'custom'); } catch {}
+    /* 第一次拖滑杆就等于选定了"自定义"，同样要把配色预设撤掉 */
+    yieldPaletteToAccent();
+  }
   applyCoverAccent();
   /* 让面板上的预览点和滑杆跟着走 */
   const dot = document.getElementById('acDot');
@@ -1382,11 +1395,11 @@ try { if (localStorage.getItem('dm.rail') === '1') setRail(true); } catch {}
 /* ---------- 明暗主题 ---------- */
 const btnTheme = $('#btnTheme');
 const setLight = (on) => {
-  document.body.classList.toggle('light', on);
-  try { localStorage.setItem('dm.light', on ? '1' : '0'); } catch {}
-  // 明暗不是独立开关：它要带着主题一起去配对的那一档，
-  // 否则会出现"深色主题 + 浅色骨架"这种半截状态。
+  // 明暗类只由主题层写：主题层会顺带重算强调色，并广播 dm:theme 让配色预设让位。
+  // 自己在这里 toggle 会跟主题层唱两台戏，切出「深色骨架 + 浅色预设」的半截状态。
   if (window.DMTheme) window.DMTheme.followMode(on);
+  else document.body.classList.toggle('light', on);
+  try { localStorage.setItem('dm.light', on ? '1' : '0'); } catch {}
   drawWave(); drawNpWave();
 };
 btnTheme.addEventListener('click', () => setLight(!document.body.classList.contains('light')));
@@ -3236,7 +3249,7 @@ function viewSettings() {
 
     <section class="sgroup" data-sg="look">
       <h2>外观</h2>
-      <p class="snote">六套材质方案，和下面的配色正交。外观管背景来源、模糊开关、遮罩强度、浮起高度；配色只管色相。</p>
+      <p class="snote">六套材质方案，和下面的配色正交。外观管背景来源、模糊开关、遮罩强度、浮起高度；配色管主题底色、强调色和配色预设。</p>
       ${window.DMProfile ? window.DMProfile.render() : ''}
       <div class="srow"><span>明暗</span>
         <div class="seg">
@@ -3286,7 +3299,7 @@ function viewSettings() {
           <button class="seg__btn ${accentFrom === 'custom' ? 'is-on' : ''}" data-act="accent-from:custom">自定义</button>
         </div>
       </div>
-      <p class="snote">强调色决定按钮、进度条、当前行歌词、选中的字。「跟随专辑封面」从当前曲目封面取主色，换歌就跟着换；「自定义」自己拖一个颜色，跟封面无关。这两档下色卡会锁住，想按色卡挑色先切回「跟随主题」。</p>
+      <p class="snote">强调色决定按钮、进度条、当前行歌词、选中的字。「跟随专辑封面」从当前曲目封面取主色，换歌就跟着换；「自定义」自己拖一个颜色，跟封面无关。主题色卡和强调色互不干扰：换主题只换底色与明暗，强调色仍按这里的档位走；下面「配色预设」和这里只能有一个生效，选预设会自动回到「跟随主题」。</p>
       <div class="accent-custom" id="accentCustom"${accentFrom === 'custom' ? '' : ' hidden'}>
         <div class="accent-custom__row">
           <span class="accent-custom__lab">色相</span>
@@ -3300,7 +3313,7 @@ function viewSettings() {
             .map(([h, s, name]) => `<button class="accent-sw" title="${name}" data-act="accent-pick:${h}:${s}" style="background:hsl(${h} ${Math.round(s * 100)}% 58%)"></button>`).join('')}
         </div>
       </div>
-      <div class="theme-grid-wrap${accentFrom === 'theme' ? '' : ' is-locked'}">${window.DMTheme ? window.DMTheme.render() : ''}</div>
+      <div class="theme-grid-wrap">${window.DMTheme ? window.DMTheme.render() : ''}</div>
       <p class="snote">14 套主题只管颜色。材质 token（面板、描边、阴影、模糊、遮罩）保持中性灰。封面太黑或太灰时会把饱和度和亮度抬到能用的区间；没封面、或者封面还没读出来时，自动退回主题色。</p>
     </section>
 

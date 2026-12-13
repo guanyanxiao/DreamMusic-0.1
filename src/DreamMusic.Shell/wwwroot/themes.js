@@ -78,14 +78,16 @@
     } catch (e) {}
   }
 
-  /** 顶栏太阳/月亮或设置页深浅段位：切到同色系的另一明暗档 */
+  /** 顶栏太阳/月亮或设置页深浅段位：切到同色系的另一明暗档。
+      不管主题明暗本来对不对，都走一遍 apply —— 明暗类的唯一来源就是主题层，
+      而且必须广播 dm:theme，让配色预设让位；早退会留下「深色骨架 + 浅色预设」的半截状态。 */
   function followMode(onLight) {
     var t = byId(current);
-    if (!t) return;
-    if ((t.mode === 'light') === !!onLight) return; // 已经对了
-    var next = PAIR[t.id];
+    var next;
+    if (!t) next = onLight ? 'default' : 'default-dark';
+    else if ((t.mode === 'light') === !!onLight) next = t.id;
     // oled / neon 没有浅色对应，退回默认档
-    if (!next) next = onLight ? 'default' : 'default-dark';
+    else next = PAIR[t.id] || (onLight ? 'default' : 'default-dark');
     apply(next, true);
   }
 

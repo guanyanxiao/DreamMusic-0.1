@@ -1813,8 +1813,6 @@ body[data-seekfx="wave"] .np__snake { display: block; }
   background: var(--tone-3);
   box-shadow: inset 0 0 0 1px var(--hairline);
 }
-.sgroup h2 {
-}
 /* 分组标题那一行：左边是标题，右边直接坐一个开关（配色那个"跟随专辑封面"就住这儿） */
 .sgroup__head {
   display: flex;
@@ -1824,13 +1822,7 @@ body[data-seekfx="wave"] .np__snake { display: block; }
   margin-bottom: 10px;
 }
 .sgroup__head h2 { margin: 0; }
-/* 跟随封面时色卡整体锁住：看得见、点不动，省得以为点了没反应 */
-.theme-grid-wrap.is-locked {
-  opacity: 0.38;
-  filter: grayscale(0.55);
-  pointer-events: none;
-  user-select: none;
-}
+/* 主题卡不跟着强调色来源锁死：主题管的是底色与明暗，强调色另有主人 */
 
 /* ---------- 配色：自定义强调色 ---------- */
 .accent-custom {
