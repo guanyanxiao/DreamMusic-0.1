@@ -1867,3 +1867,25 @@ body:has(#nowPlaying:not([hidden])) .app-container {
   padding: 0 clamp(22px, 4vw, 56px);
 }
 #nowPlaying[data-npmode="lyric"] .np__title { margin-top: 6px; }
+/* =============================================================
+   播放页底部行：左边原本光秃秃空着一大块，
+   现在放「桌面歌词 / 迷你播放条」这一小撮外挂键，贴着中控那组。
+   —— 只在分栏舞台里出现；别的形态底行是 display:contents，
+      多塞一个格子会把主网格拆坏，所以那边保持隐藏。
+   ============================================================= */
+.np__dock { display: none; }
+.np__dock .iconbtn { width: 32px; height: 32px; }
+.np__dock .iconbtn svg { width: 19px; height: 19px; }
+.np__dock .iconbtn.is-on { color: var(--theme-accent); }
+
+#nowPlaying[data-stage="split"] .np__row > #npLike { grid-column: 1; justify-self: start; }
+#nowPlaying[data-stage="split"] .np__row > .np__dock {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  grid-column: 1;
+  justify-self: end;
+  margin-right: 6px;
+}
+#nowPlaying[data-stage="split"] .np__row > .np__controls { grid-column: 2; justify-self: center; }
+#nowPlaying[data-stage="split"] .np__row > .np__foot { grid-column: 3; justify-self: end; }

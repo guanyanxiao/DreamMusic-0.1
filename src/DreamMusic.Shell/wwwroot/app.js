@@ -2248,6 +2248,16 @@ btnMiniBarEl?.addEventListener('click', () => {
   btnMiniBarEl.setAttribute('aria-pressed', String(on));
   send('mini-bar', { action: on ? 'show' : 'hide' });
 });
+/* 播放页底行那两个外挂键：跟主页同一套动作 */
+document.getElementById('npMiniBar')?.addEventListener('click', () => {
+  const on = btnMiniBarEl ? btnMiniBarEl.getAttribute('aria-pressed') !== 'true' : true;
+  btnMiniBarEl?.setAttribute('aria-pressed', String(on));
+  send('mini-bar', { action: on ? 'show' : 'hide' });
+});
+document.getElementById('npDesktopLyric')?.addEventListener('click', (e) => {
+  e.preventDefault();
+  try { if (window.chrome && chrome.webview) chrome.webview.postMessage({ cmd: 'desktop-lyric' }); } catch (err) {}
+});
 
 /* 迷你播放器：窗口缩成紧凑一块，顺便收掉侧栏和首页那几行歌词 */
 const btnMiniEl = document.getElementById('btnMini');

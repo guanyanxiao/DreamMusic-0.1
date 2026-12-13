@@ -290,9 +290,10 @@
   // 播放条上的「桌面歌词」按钮：单击开/关桌面歌词，双击才进歌词页
   function ensureButton() {
     if (document.getElementById('lyricOpenBtn')) return;
+    /* 中控组现在只有「上一 / 播放 / 下一」三个键，桌面歌词键归到右边工具区去 */
     var host =
-      document.querySelector('.player__controls') ||
       document.querySelector('.player__right') ||
+      document.querySelector('.player__controls') ||
       document.querySelector('.player');
     if (!host) return;
 
@@ -324,7 +325,9 @@
       isOpen ? close() : open();
     });
 
-    host.appendChild(btn);
+    /* 插到工具区最前面，别跑到音量后面去 */
+    if (host.firstElementChild) host.insertBefore(btn, host.firstElementChild);
+    else host.appendChild(btn);
     els = els || {};
     els.btn = btn;
   }

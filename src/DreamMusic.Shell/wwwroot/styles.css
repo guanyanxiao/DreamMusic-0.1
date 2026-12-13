@@ -824,16 +824,33 @@ body[data-seekfx="wave"] .player__seek.is-drag { cursor: grabbing; }
 .player__time--now { left: -24px; }
 .player__time--end { right: -24px; }
 
+/* 三列网格：左（曲名+口味键）· 中（上一/播放/下一）· 右（工具+音量）。
+   以前中控是 position:absolute 钉在 50%，右边一多键就叠到图标上，
+   改成网格后三块各占一格，物理上不可能再重叠。 */
 .player__body {
   height: 100px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
+  padding: 0 26px 0 30px;
+}
+.player__left {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 26px 0 36px;
-  position: relative;   /* 中间那组按钮靠它做绝对居中 */
+  min-width: 0;
 }
+.player__aside {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+.player__aside .iconbtn { width: 34px; height: 34px; color: var(--ink-2); }
+.player__aside .iconbtn svg { width: 20px; height: 20px; }
 
-.player__now { display: flex; align-items: center; gap: 18px; min-width: 0; flex: 0 0 auto; max-width: calc(50% - 265px); }
+.player__now { display: flex; align-items: center; gap: 16px; min-width: 0; flex: 1 1 auto; max-width: none; }
 .player__cover { width: 84px; height: 84px; border-radius: 21px; flex: 0 0 auto; }
 .player__meta { display: flex; flex-direction: column; gap: 5px; min-width: 0; width: 200px; max-width: 220px; }
 .player__title {
@@ -852,16 +869,15 @@ body[data-seekfx="wave"] .player__seek.is-drag { cursor: grabbing; }
 .iconbtn--like.is-on { color: var(--accent); }
 .iconbtn--like.is-on svg { fill: color-mix(in srgb, var(--accent) 22%, transparent); }
 
-/* 随机/上一首/播放/下一首/循环：钉死在播放条正中间，曲名长短、歌词切换都不影响它的位置 */
+/* 中控组（上一/播放/下一）：曲名长短都不影响它落在整条的正中 */
 .player__controls {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
+  position: static;
+  transform: none;
+  justify-self: center;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 20px;
+  gap: 18px;
   flex: none;
   z-index: 2;
   pointer-events: none;   /* 只有按钮自己吃点击，中间的空当不挡左右内容 */
@@ -871,7 +887,7 @@ body[data-seekfx="wave"] .player__seek.is-drag { cursor: grabbing; }
 .player__controls .iconbtn svg { width: 22px; height: 22px; }
 
 .playbtn {
-  width: 62px; height: 62px;
+  width: 52px; height: 52px;
   display: grid; place-items: center;
   border-radius: 50%;
   background: var(--accent);
@@ -881,7 +897,7 @@ body[data-seekfx="wave"] .player__seek.is-drag { cursor: grabbing; }
 }
 .playbtn:hover { transform: translateY(-1px) scale(1.02); filter: brightness(1.06); }
 .playbtn:active { transform: scale(0.98); }
-.playbtn svg { width: 26px; height: 26px; stroke: none; fill: currentColor; }
+.playbtn svg { width: 22px; height: 22px; stroke: none; fill: currentColor; }
 .playbtn__pause { display: none; }
 body.is-playing .playbtn__play { display: none; }
 body.is-playing .playbtn__pause { display: block; stroke: currentColor; stroke-width: 2.4; fill: none; }
@@ -891,7 +907,7 @@ body.is-playing .playbtn__pause { display: block; stroke: currentColor; stroke-w
   align-items: center;
   gap: 4px;
   flex: 0 0 auto;
-  margin-left: auto;   /* 中间那组已脱离文档流，右侧靠这个顶到最右 */
+  justify-self: end;
   position: relative;
   z-index: 3;
 }
@@ -1290,8 +1306,8 @@ body[data-seekfx="wave"] .np__snake { display: block; }
 }
 .iconbtn--lg { width: 46px; height: 46px; }
 .iconbtn--lg svg { width: 25px; height: 25px; }
-.playbtn--lg { width: 74px; height: 74px; }
-.playbtn--lg svg { width: 30px; height: 30px; }
+.playbtn--lg { width: 62px; height: 62px; }
+.playbtn--lg svg { width: 26px; height: 26px; }
 
 .np__foot { display: flex; align-items: center; gap: 16px; }
 .volume--np .volume__bar { width: 150px; }
@@ -1958,7 +1974,7 @@ body.light .player { box-shadow: 0 -1px 0 var(--hairline); }
 /* 窄窗口：左右两侧收紧，保证中间这组按钮不压到曲名和右侧图标 */
 @media (max-width: 1180px) {
 .player__meta { max-width: 220px; width: 178px; }
-.player__now { max-width: calc(50% - 240px); }
+.player__now { max-width: none; }
 .player__cover { width: 72px; height: 72px; border-radius: 18px; }
 .player__controls { gap: 12px; }
 .player__controls .iconbtn { width: 38px; }
@@ -1997,8 +2013,8 @@ body.light .player { box-shadow: 0 -1px 0 var(--hairline); }
   .player__controls { position: static; transform: none; margin: 0 2px; gap: 8px; }
   .player__controls .iconbtn { width: 36px; height: 36px; }
   .player__controls .iconbtn svg { width: 20px; height: 20px; }
-  .playbtn { width: 54px; height: 54px; }
-  .playbtn svg { width: 22px; height: 22px; }
+  .playbtn { width: 46px; height: 46px; }
+  .playbtn svg { width: 20px; height: 20px; }
   .player__now { flex: 1 1 auto; overflow: hidden; gap: 12px; max-width: none; }
   .player__meta { max-width: none; }
   .player__right { margin-left: 0; gap: 0; }
