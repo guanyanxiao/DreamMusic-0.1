@@ -1727,7 +1727,8 @@ body:has(#nowPlaying:not([hidden])) .app-container {
 
 /* 歌词页（形态=歌词）：标题/进度条别贴着窗口边，留出和舞台一致的内边距 */
 #nowPlaying[data-npmode="lyric"] .np__side {
-  padding: 0 clamp(22px, 4vw, 56px);
+  /* 底部 16px 是给播放键的：62px 的大圆原来正好压在窗口底沿，圆底被边框切掉一圈 */
+  padding: 0 clamp(22px, 4vw, 56px) 16px;
 }
 #nowPlaying[data-npmode="lyric"] .np__title { margin-top: 6px; }
 /* =============================================================
