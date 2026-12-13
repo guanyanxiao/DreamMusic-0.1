@@ -3517,7 +3517,7 @@ function viewSettings() {
     <section class="sgroup" data-sg="about">
       <h2>关于</h2>
       <div class="srow"><span>版本</span><b>梦之音乐 1.0 · 内核 NAudio + WebView2</b></div>
-      <div class="srow"><span>界面参考</span><span class="sdimb">一款第三方播放器（GPL-3.0）— 仅对齐布局与交互，未复制其源码</span></div>
+      <div class="srow"><span>界面参考</span><span class="sdimb">界面交互与样式我参照过第三方应用，未参考复制源码</span></div>
     </section>
 
     <section class="sgroup" data-sg="about">
