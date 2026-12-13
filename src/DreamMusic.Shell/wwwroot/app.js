@@ -450,6 +450,14 @@ function setAccentFrom(v) {
   if (v === accentFrom) return;
   accentFrom = v;
   try { localStorage.setItem(ACCENT_FROM_KEY, v); } catch {}
+  /* 切回主题这支时，先把上一档写在 body 上的内联强调色撤掉，
+     不然内联值会一直压着 themes.css，卡换了色按钮还纹丝不动。 */
+  if (v === 'theme') {
+    const el = document.body.style;
+    el.removeProperty('--theme-accent');
+    el.removeProperty('--theme-accent-strong');
+    el.removeProperty('--theme-accent-ink');
+  }
   /* 刚切过来时封面主色可能还没算过，现算一次 */
   if (v === 'cover' && !coverAccent && lastCover) extractAccent(lastCover);
   applyCoverAccent();
@@ -3889,6 +3897,12 @@ $('#viewRoot').addEventListener('click', (e) => {
     /* 点主题卡 = 明确要这套主题的明暗，手动覆盖当场作废；
        但背景还是预设色板的话，明暗仍归色板，不会跟着主题乱翻。 */
     try { if (window.DMVisual && DMVisual.clearLightOverride) DMVisual.clearLightOverride(); } catch {}
+    /* 色卡同时挂在「强调色来源」和「背景配色来源」两个父级下面：
+       已经有父级认领它（按钮跟着主题，或者背景跟着主题）就不动，
+       一个父级都没认领，才让当前这一栏的父级跳到「跟随主题」。 */
+    var bgHoldsTheme = false;
+    try { bgHoldsTheme = !!(window.DMVisual && DMVisual.state && DMVisual.state.src === 'theme'); } catch {}
+    if (accentFrom !== 'theme' && !bgHoldsTheme) setAccentFrom('theme');
     if (window.DMTheme) window.DMTheme.apply(a.slice(10), true);
     return window.DMRepaintSettings();
   }
