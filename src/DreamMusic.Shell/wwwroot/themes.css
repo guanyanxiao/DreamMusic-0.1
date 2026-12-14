@@ -32,7 +32,10 @@ body {
   --tint-panel: 8%;
 
   --theme-accent: oklch(0.696 0.17 162.48);
-  --theme-accent-strong: oklch(0.596 0.145 163.225);
+  /* 加深档不再逐套手写：从强调色自身 L 减 0.1、色相彩度不动现算。
+     这样每套主题只剩「一支强调色 + 一个染色浓度」两个数。
+     WebView2 159 / Chromium 159 支持相对颜色语法。 */
+  --theme-accent-strong: oklch(from var(--theme-accent) calc(l - 0.1) c h);
   --theme-accent-ink: #0a0b0f;
 
   /* 底色三档 = 强调色 × 中性基色 */
@@ -67,14 +70,13 @@ body.light {
 }
 
 /* ================================================================
-   二、深色 8 套 · 只给色相与浓度
+   二、深色 14 套 · 只给色相与浓度
    ================================================================ */
 
 /* 翡翠 */
 body[data-theme="default-dark"],
 .theme-card[data-theme-id="default-dark"] {
   --theme-accent: oklch(0.696 0.17 162.48);
-  --theme-accent-strong: oklch(0.596 0.145 163.225);
   --tint-bg: 9%;
 }
 
@@ -82,7 +84,6 @@ body[data-theme="default-dark"],
 body[data-theme="oled"],
 .theme-card[data-theme-id="oled"] {
   --theme-accent: oklch(0.696 0.17 162.48);
-  --theme-accent-strong: oklch(0.596 0.145 163.225);
 }
 body[data-theme="oled"] {
   --theme-bg: #000;
@@ -97,7 +98,6 @@ body[data-theme="oled"] {
 body[data-theme="midnight"],
 .theme-card[data-theme-id="midnight"] {
   --theme-accent: oklch(0.585 0.233 277.117);
-  --theme-accent-strong: oklch(0.511 0.262 276.966);
   --tint-bg: 12%;
 }
 
@@ -105,7 +105,6 @@ body[data-theme="midnight"],
 body[data-theme="sunset"],
 .theme-card[data-theme-id="sunset"] {
   --theme-accent: oklch(0.769 0.188 70.08);
-  --theme-accent-strong: oklch(0.666 0.179 58.318);
   --tint-bg: 13%;
 }
 
@@ -113,7 +112,6 @@ body[data-theme="sunset"],
 body[data-theme="lavender"],
 .theme-card[data-theme-id="lavender"] {
   --theme-accent: oklch(0.606 0.25 292.717);
-  --theme-accent-strong: oklch(0.541 0.281 293.009);
   --tint-bg: 12%;
 }
 
@@ -121,7 +119,6 @@ body[data-theme="lavender"],
 body[data-theme="crimson"],
 .theme-card[data-theme-id="crimson"] {
   --theme-accent: oklch(0.645 0.246 16.439);
-  --theme-accent-strong: oklch(0.586 0.253 17.585);
   --tint-bg: 11%;
 }
 
@@ -129,7 +126,6 @@ body[data-theme="crimson"],
 body[data-theme="ocean"],
 .theme-card[data-theme-id="ocean"] {
   --theme-accent: oklch(0.685 0.169 237.323);
-  --theme-accent-strong: oklch(0.588 0.158 241.966);
   --tint-bg: 11%;
 }
 
@@ -137,53 +133,125 @@ body[data-theme="ocean"],
 body[data-theme="neon"],
 .theme-card[data-theme-id="neon"] {
   --theme-accent: oklch(0.667 0.295 322.15);
-  --theme-accent-strong: oklch(0.591 0.293 322.896);
   --tint-bg: 14%;
 }
 
+/* 森林 · 深松绿（visuals.js 里也有一套叫「森林」的背景预设，id 空间互相独立） */
+body[data-theme="forest"],
+.theme-card[data-theme-id="forest"] {
+  --theme-accent: oklch(0.72 0.15 155);
+  --tint-bg: 11%;
+}
+
+/* 玫瑰 · 粉调，和绯红刻意拉开：更亮、彩度更低、色相偏粉 */
+body[data-theme="rose"],
+.theme-card[data-theme-id="rose"] {
+  --theme-accent: oklch(0.70 0.15 5);
+  --tint-bg: 11%;
+}
+
+/* 极光 · 冰青。一支色表达不了青→紫的渐变，取偏青那端做近似 */
+body[data-theme="aurora"],
+.theme-card[data-theme-id="aurora"] {
+  --theme-accent: oklch(0.80 0.13 190);
+  --tint-bg: 12%;
+}
+
+/* 摩卡 · 棕（与背景预设「摩卡」同名） */
+body[data-theme="mocha"],
+.theme-card[data-theme-id="mocha"] {
+  --theme-accent: oklch(0.66 0.08 60);
+  --tint-bg: 12%;
+}
+
+/* 石墨 · 近乎中性，彩度和浓度都压到最低，底色几乎是纯灰 */
+body[data-theme="graphite"],
+.theme-card[data-theme-id="graphite"] {
+  --theme-accent: oklch(0.70 0.012 250);
+  --tint-bg: 7%;
+}
+
+/* 北欧 · 雾蓝，和石墨的区别只在这 0.08 的彩度与浓度 */
+body[data-theme="nordic"],
+.theme-card[data-theme-id="nordic"] {
+  --theme-accent: oklch(0.68 0.08 235);
+  --tint-bg: 10%;
+}
+
 /* ================================================================
-   三、浅色 6 套 · 同一批色相，换浓度
+   三、浅色 12 套 · 同一批色相，换浓度
    ================================================================ */
 
 body[data-theme="default"],
 .theme-card[data-theme-id="default"] {
   --theme-accent: oklch(0.696 0.17 162.48);
-  --theme-accent-strong: oklch(0.508 0.118 165.612);
   --tint-bg: 4%;
 }
 
 body[data-theme="midnight-light"],
 .theme-card[data-theme-id="midnight-light"] {
   --theme-accent: oklch(0.585 0.233 277.117);
-  --theme-accent-strong: oklch(0.457 0.24 277.023);
   --tint-bg: 12%;
 }
 
 body[data-theme="sunset-light"],
 .theme-card[data-theme-id="sunset-light"] {
   --theme-accent: oklch(0.769 0.188 70.08);
-  --theme-accent-strong: oklch(0.555 0.163 48.998);
   --tint-bg: 15%;
 }
 
 body[data-theme="lavender-light"],
 .theme-card[data-theme-id="lavender-light"] {
   --theme-accent: oklch(0.606 0.25 292.717);
-  --theme-accent-strong: oklch(0.491 0.27 292.581);
   --tint-bg: 12%;
 }
 
 body[data-theme="crimson-light"],
 .theme-card[data-theme-id="crimson-light"] {
   --theme-accent: oklch(0.645 0.246 16.439);
-  --theme-accent-strong: oklch(0.514 0.222 16.935);
   --tint-bg: 12%;
 }
 
 body[data-theme="ocean-light"],
 .theme-card[data-theme-id="ocean-light"] {
   --theme-accent: oklch(0.685 0.169 237.323);
-  --theme-accent-strong: oklch(0.5 0.134 242.749);
+  --tint-bg: 12%;
+}
+
+/* 以下六套是新增的浅色档：色相与深色档同一支，只把浓度提一档 */
+body[data-theme="forest-light"],
+.theme-card[data-theme-id="forest-light"] {
+  --theme-accent: oklch(0.72 0.15 155);
+  --tint-bg: 13%;
+}
+
+body[data-theme="rose-light"],
+.theme-card[data-theme-id="rose-light"] {
+  --theme-accent: oklch(0.70 0.15 5);
+  --tint-bg: 13%;
+}
+
+body[data-theme="aurora-light"],
+.theme-card[data-theme-id="aurora-light"] {
+  --theme-accent: oklch(0.80 0.13 190);
+  --tint-bg: 14%;
+}
+
+body[data-theme="mocha-light"],
+.theme-card[data-theme-id="mocha-light"] {
+  --theme-accent: oklch(0.66 0.08 60);
+  --tint-bg: 14%;
+}
+
+body[data-theme="graphite-light"],
+.theme-card[data-theme-id="graphite-light"] {
+  --theme-accent: oklch(0.70 0.012 250);
+  --tint-bg: 8%;
+}
+
+body[data-theme="nordic-light"],
+.theme-card[data-theme-id="nordic-light"] {
+  --theme-accent: oklch(0.68 0.08 235);
   --tint-bg: 12%;
 }
 

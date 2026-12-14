@@ -1,7 +1,7 @@
 /* ==================================================================
    梦之音乐 · 主题选择器（themes.js）
    ------------------------------------------------------------------
-   14 套主题，浅色 6 / 深色 8，色相与明暗一并定义在 themes.css。
+   26 套主题，浅色 12 / 深色 14，色相与明暗一并定义在 themes.css。
    这个文件只做三件事：
      1) 把 id 写到 <body data-theme>，并把明暗类切对；
      2) 记住用户选择（localStorage）；
@@ -25,6 +25,12 @@
     { id: 'lavender-light', name: '薰衣草', tag: '浅色', mode: 'light' },
     { id: 'crimson-light', name: '绯红', tag: '浅色', mode: 'light' },
     { id: 'ocean-light', name: '海洋', tag: '浅色', mode: 'light' },
+    { id: 'forest-light', name: '森林', tag: '浅色', mode: 'light' },
+    { id: 'rose-light', name: '玫瑰', tag: '浅色', mode: 'light' },
+    { id: 'aurora-light', name: '极光', tag: '浅色', mode: 'light' },
+    { id: 'mocha-light', name: '摩卡', tag: '浅色', mode: 'light' },
+    { id: 'graphite-light', name: '石墨', tag: '浅色', mode: 'light' },
+    { id: 'nordic-light', name: '北欧', tag: '浅色', mode: 'light' },
     // ── 深色 ──
     { id: 'default-dark', name: '翡翠', tag: '深色', mode: 'dark' },
     { id: 'oled', name: '纯黑', tag: '深色', mode: 'dark' },
@@ -33,7 +39,13 @@
     { id: 'lavender', name: '薰衣草', tag: '深色', mode: 'dark' },
     { id: 'crimson', name: '绯红', tag: '深色', mode: 'dark' },
     { id: 'ocean', name: '海洋', tag: '深色', mode: 'dark' },
-    { id: 'neon', name: '霓虹', tag: '深色', mode: 'dark' }
+    { id: 'neon', name: '霓虹', tag: '深色', mode: 'dark' },
+    { id: 'forest', name: '森林', tag: '深色', mode: 'dark' },
+    { id: 'rose', name: '玫瑰', tag: '深色', mode: 'dark' },
+    { id: 'aurora', name: '极光', tag: '深色', mode: 'dark' },
+    { id: 'mocha', name: '摩卡', tag: '深色', mode: 'dark' },
+    { id: 'graphite', name: '石墨', tag: '深色', mode: 'dark' },
+    { id: 'nordic', name: '北欧', tag: '深色', mode: 'dark' }
   ];
 
   // 明暗成对关系（对齐原版 sun/moon 的对翻逻辑）
@@ -43,7 +55,13 @@
     'sunset-light': 'sunset', 'sunset': 'sunset-light',
     'lavender-light': 'lavender', 'lavender': 'lavender-light',
     'crimson-light': 'crimson', 'crimson': 'crimson-light',
-    'ocean-light': 'ocean', 'ocean': 'ocean-light'
+    'ocean-light': 'ocean', 'ocean': 'ocean-light',
+    'forest-light': 'forest', 'forest': 'forest-light',
+    'rose-light': 'rose', 'rose': 'rose-light',
+    'aurora-light': 'aurora', 'aurora': 'aurora-light',
+    'mocha-light': 'mocha', 'mocha': 'mocha-light',
+    'graphite-light': 'graphite', 'graphite': 'graphite-light',
+    'nordic-light': 'nordic', 'nordic': 'nordic-light'
   };
 
   var DEFAULT_ID = 'default-dark';

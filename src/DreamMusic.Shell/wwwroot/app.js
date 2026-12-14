@@ -3621,7 +3621,7 @@ function viewSettings() {
           <button class="seg__btn ${accentFrom === 'custom' ? 'is-on' : ''}" data-act="accent-from:custom">自定义强调色</button>
         </div>
       </div>
-      <p class="snote">这一节只管<b>按钮主题色</b>：按钮、进度条、当前行歌词、选中描边、输入框聚焦环，全都吃这一支色。<b>「跟随背景」</b>是默认档——背景是预设色板就直接用那套配好的按钮色，背景是封面/自定义就照着那支色算，你换背景它自己跟着换，不用来回点。「跟随主题」读 14 套色卡自带的强调色，「自定义强调色」只跟滑杆有关、与封面背景都无关。</p>
+      <p class="snote">这一节只管<b>按钮主题色</b>：按钮、进度条、当前行歌词、选中描边、输入框聚焦环，全都吃这一支色。<b>「跟随背景」</b>是默认档——背景是预设色板就直接用那套配好的按钮色，背景是封面/自定义就照着那支色算，你换背景它自己跟着换，不用来回点。「跟随主题」读 ${window.DMTheme ? window.DMTheme.list.length : 0} 套色卡自带的强调色，「自定义强调色」只跟滑杆有关、与封面背景都无关。</p>
       <div class="accent-custom" id="accentCustom"${accentFrom === 'custom' ? '' : ' hidden'}>
         <div class="accent-custom__row">
           <span class="accent-custom__lab">色相</span>
@@ -3637,9 +3637,9 @@ function viewSettings() {
       </div>
 
       <div class="ssub">主题色卡</div>
-      <p class="snote">14 套主题 = 一套中性底色 + 一支主题强调色 + 明暗。上面两条轨选「跟随主题」时读的就是它们的色。</p>
+      <p class="snote">${window.DMTheme ? window.DMTheme.list.length : 0} 套主题 = 一套中性底色 + 一支主题强调色 + 明暗。上面两条轨选「跟随主题」时读的就是它们的色。</p>
       <div class="theme-grid-wrap">${window.DMTheme ? window.DMTheme.render() : ''}</div>
-      <p class="snote">14 套主题只管颜色。材质 token（面板、描边、阴影、模糊、遮罩）保持中性灰。封面太黑或太灰时会把饱和度和亮度抬到能用的区间；没封面、或者封面还没读出来时，自动退回主题色。</p>
+      <p class="snote">${window.DMTheme ? window.DMTheme.list.length : 0} 套主题只管颜色。材质 token（面板、描边、阴影、模糊、遮罩）保持中性灰。封面太黑或太灰时会把饱和度和亮度抬到能用的区间；没封面、或者封面还没读出来时，自动退回主题色。</p>
     </section>
 
     <div class="ssetblock" data-sg="look">${window.DMVisual ? window.DMVisual.render() : ''}</div>
