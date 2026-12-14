@@ -1569,11 +1569,11 @@ body[data-seekfx="wave"] .np__snake { display: block; }
 /* ---------------- 曲目详情面板 ---------------- */
 .dpanel {
   position: fixed;
-  top: 10px;
+  top: calc(var(--titlebar-h) + 6px);   /* 贴着标题栏下沿，别留一条空黑带 */
   right: 10px;
   bottom: 152px;   /* 停在浮起的播放条上方，不压住音量那些按钮 */
   width: 352px;
-  padding-top: 34px;
+  padding-top: 0;
   display: flex;
   flex-direction: column;
   background: var(--surface);
@@ -1590,7 +1590,7 @@ body[data-seekfx="wave"] .np__snake { display: block; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 16px 10px;
+  padding: 10px 16px 6px;
 }
 .dpanel__head h3 {
   margin: 0;
@@ -1602,7 +1602,7 @@ body[data-seekfx="wave"] .np__snake { display: block; }
 .dpanel__body {
   flex: 1;
   overflow-y: auto;
-  padding: 4px 12px 20px 16px;
+  padding: 0 12px 20px 16px;
   /* 细滚动条，别用系统那条粗灰杠 */
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--ink-3) 42%, transparent) transparent;
@@ -1617,7 +1617,8 @@ body[data-seekfx="wave"] .np__snake { display: block; }
   background: color-mix(in srgb, var(--ink-3) 62%, transparent);
 }
 .dp__cover {
-  height: 156px;
+  aspect-ratio: 1 / 1;   /* 音频封面都是方的，别压成 324×156 的横幅 */
+  width: 100%;
   border-radius: var(--sk-card-r, 14px);
   display: grid;
   place-items: center;

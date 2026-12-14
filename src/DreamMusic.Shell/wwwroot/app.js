@@ -1282,7 +1282,14 @@ if (host) {
           const key = m.size >= 256 ? ckeyBig(m.index) : (m.lib ? ckeyL(m.index) : ckeyQ(m.index));
           if (m.cover) putCover(key, m.cover);
           coverPendingAt.delete(key);
-          if (key[0] === 'B') applyRecCover(m.index);
+          if (key[0] === 'B') {
+            applyRecCover(m.index);
+            /* 详情面板的封面是异步要回来的：到了就地贴上去，别整块重绘（滚动位置会跳） */
+            if (m.cover && !dPanel.hidden && m.index === dpIndex) {
+              const box = dBody.querySelector('.dp__cover');
+              if (box) { box.classList.remove('dp__cover--ph'); box.innerHTML = `<img src="${m.cover}" alt="" />`; }
+            }
+          }
           else applyRowCover(key);
         }
         break;
@@ -2702,7 +2709,6 @@ function closeDetail() {
 }
 
 if (dPanel) {
-  $('#dpClose').addEventListener('click', closeDetail);
   /* 点到面板以外的地方就收起来（刚打开那一下不算，否则触发的按钮会反手把它关掉） */
   document.addEventListener('click', (e) => {
     if (dPanel.hidden) return;
