@@ -135,6 +135,15 @@ begin
   Sleep(800);
 end;
 
+{ 判断旧版本是不是还开着：程序启动时持有单实例互斥体，
+   只要它还在跑（包括收进托盘、主窗口关掉但进程没退）这个互斥体就在。 }
+function IsAppRunning: Boolean;
+begin
+  Result := CheckForMutexes('Local\DreamMusic.Shell.SingleInstance');
+  if not Result then
+    Result := CheckForMutexes('DreamMusic.Shell.SingleInstance');
+end;
+
 { 复制文件之前先清场：这一步决定“覆盖安装”能不能当修复用 }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
@@ -240,9 +249,21 @@ var
   Missing: String;
 begin
   Result := True;
-  { 一进安装器就先清场。Inno 的“检测到程序正在运行”检查在更早的步骤里，
-     等到复制文件之前再杀就已经晚了——用户会先看到那句“请先关闭程序”。 }
-  KillApp;
+  { 旧版本还开着就先问一句：点“确定”自动结束进程继续装，点“取消”退出。
+     放在最前面，是因为 Inno 自带的“检测到程序正在运行”检查比复制文件更早，
+     等它弹出来就只能让用户自己去关窗口了。 }
+  if IsAppRunning then
+  begin
+    if MsgBox('检测到「{#MyAppName}」正在运行。' + #13#10 + #13#10 +
+        '点击“确定”，安装程序会自动结束正在运行的程序，然后继续安装（覆盖修复，不会丢数据）。' + #13#10 +
+        '点击“取消”退出安装。', mbConfirmation, MB_OKCANCEL) = IDOK then
+      KillApp
+    else
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
   NeedDotNet := not IsDotNet8DesktopInstalled;
   NeedWebView2 := not IsWebView2Installed;
 
