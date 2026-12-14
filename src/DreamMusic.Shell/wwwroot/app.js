@@ -26,6 +26,26 @@ const state = {
   cover: null,
   /* 听歌统计：宿主 stats.json 的一份快照，进「听歌统计」和首页那行字都用它 */
   stats: null,
+  rate: 1,
+  posAt: 0,
+};
+
+/* 当前播放位置：两次宿主推送（120ms 一次）之间按墙钟和倍速往前推，
+   否则歌词永远停在上一帧，唱得快的地方就慢出好几个字。
+   暂停、拖动时用宿主给的这一帧，不做推算。 */
+window.DMPosMs = function () {
+  var s = (typeof state === 'object' && state) ? state : null;
+  if (!s) return 0;
+  var base = (typeof s.positionMs === 'number' && s.positionMs > 0) ? s.positionMs : 0;
+  if (dragging || npDragging) return base;   // 手指在进度条上：跟手，不推算
+  if (!s.playing || typeof s.posAt !== 'number' || !s.posAt) return base;
+  var now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  var rate = (typeof s.rate === 'number' && s.rate > 0.01) ? s.rate : 1;
+  var t = base + (now - s.posAt) * rate;
+  var dur = (typeof s.durationMs === 'number' && s.durationMs > 0) ? s.durationMs : 0;
+  if (t < 0) t = 0;
+  if (dur && t > dur) t = dur;
+  return t;
 };
 
 const el = {
@@ -1171,8 +1191,12 @@ if (host) {
         /* 正在拖进度条时，别用宿主回推的位置盖掉手指的位置——一盖歌词就"跳回去"，
            看着像跟不上。松手后自然接管。 */
         state.durationMs = m.durationMs;
+        if (typeof m.rate === 'number') state.rate = m.rate;
         if (!dragging) {
           state.positionMs = m.positionMs;
+          /* 记下这一帧的时刻：两次推送之间（120ms 一次）按墙钟往前推，
+             否则播放位置永远停在上一帧，快的地方就慢出好几个字 */
+          state.posAt = (typeof performance !== 'undefined' ? performance.now() : Date.now());
           renderProgress();
         }
         break;
@@ -1240,6 +1264,9 @@ const seekTo = (clientX, immediate) => {
   const r = el.seek.getBoundingClientRect();
   const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
   state.positionMs = ratio * state.durationMs;
+  /* 位置被我们改写了，插值的锚点也必须跟着改成"现在"，
+     否则下一次按墙钟外推会用跳转前的旧锚点，歌词先朝旧位置跑一截。 */
+  state.posAt = performance.now();
   snake?.setHead(ratio);   // 拖动时浪头跟手，不等宿主回推
   npSnake?.setHead(ratio);
   renderProgress();
@@ -1248,7 +1275,10 @@ const seekTo = (clientX, immediate) => {
   seekPending = Math.round(state.positionMs);
   if (immediate) {
     if (seekTimer) { clearTimeout(seekTimer); seekTimer = 0; }
-    send('seek', { value: seekPending });
+    /* flush：松手/单击这一下是"最终落点"，让宿主把缓冲里跳转前的旧声音扔掉再重建输出，
+       不然声音会先照旧唱一段才跳，跳完就声画错位。 */
+    send('seek', { value: seekPending, flush: true });
+    seekPending = -1;
     return;
   }
   if (!seekTimer) {
@@ -1272,9 +1302,10 @@ const endSeekDrag = () => {
   el.seek.classList.remove('is-drag');
   snake?.setHead(null);
   npSnake?.setHead(null);
-  /* 松手补一次终值：节流窗口里最后那一下不能丢 */
+  /* 松手补一次终值：节流窗口里最后那一下不能丢，而且这一下要重建输出链 */
   if (seekTimer) { clearTimeout(seekTimer); seekTimer = 0; }
-  if (seekPending >= 0) send('seek', { value: seekPending });
+  if (seekPending >= 0) send('seek', { value: seekPending, flush: true });
+  seekPending = -1;
 };
 el.seek.addEventListener('pointerup', endSeekDrag);
 el.seek.addEventListener('pointercancel', endSeekDrag);
@@ -2388,23 +2419,46 @@ $('#npNext').addEventListener('click', () => send('next'));
 /* NowPlaying 进度条拖动 */
 const npSeek = $('#npSeek');
 let npDragging = false;
-const npSeekTo = (clientX) => {
+let npSeekTimer = 0;
+let npSeekPending = -1;
+const npSeekTo = (clientX, immediate) => {
   if (!state.durationMs) return;
   const r = npSeek.getBoundingClientRect();
   const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
   state.positionMs = ratio * state.durationMs;
+  state.posAt = performance.now();
   npSnake?.setHead(ratio);   // 现在播放页拖进度时浪头跟手
   syncNowPlaying();
-  send('seek', { value: Math.round(state.positionMs) });
+  /* 和主进度条同一套节流：拖动中 90ms 发一条，松手补终值并重建输出链 */
+  npSeekPending = Math.round(state.positionMs);
+  if (immediate) {
+    if (npSeekTimer) { clearTimeout(npSeekTimer); npSeekTimer = 0; }
+    send('seek', { value: npSeekPending, flush: true });
+    npSeekPending = -1;
+    return;
+  }
+  if (!npSeekTimer) {
+    npSeekTimer = setTimeout(() => {
+      npSeekTimer = 0;
+      if (npSeekPending >= 0) send('seek', { value: npSeekPending });
+    }, 90);
+  }
 };
 npSeek.addEventListener('pointerdown', (e) => {
   npDragging = true;
   npSeek.setPointerCapture(e.pointerId);
-  npSeekTo(e.clientX);
+  npSeekTo(e.clientX, true);
 });
 npSeek.addEventListener('pointermove', (e) => { if (npDragging) npSeekTo(e.clientX); });
-npSeek.addEventListener('pointerup', () => { npDragging = false; npSnake?.setHead(null); });
-npSeek.addEventListener('pointercancel', () => { npDragging = false; npSnake?.setHead(null); });
+const npEndSeek = () => {
+  npDragging = false;
+  npSnake?.setHead(null);
+  if (npSeekTimer) { clearTimeout(npSeekTimer); npSeekTimer = 0; }
+  if (npSeekPending >= 0) send('seek', { value: npSeekPending, flush: true });
+  npSeekPending = -1;
+};
+npSeek.addEventListener('pointerup', npEndSeek);
+npSeek.addEventListener('pointercancel', npEndSeek);
 
 /* ---------- 队列抽屉 ---------- */
 /* ---------- 曲目详情面板 ---------- */

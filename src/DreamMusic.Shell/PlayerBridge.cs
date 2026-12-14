@@ -414,7 +414,9 @@ public sealed class PlayerBridge : IDisposable
                     SetPlayMode((int)ReadNumber(root, "mode"));
                     break;
                 case "seek":
-                    _player.Seek(TimeSpan.FromMilliseconds(ReadNumber(root, "value")));
+                    _player.Seek(
+                        TimeSpan.FromMilliseconds(ReadNumber(root, "value")),
+                        root.TryGetProperty("flush", out var fl) && fl.ValueKind == JsonValueKind.True);
                     PushState();
                     break;
                 case "volume":
@@ -2154,6 +2156,7 @@ private Size? _miniSize;
             playing = _player.IsPlaying,
             positionMs = (long)_player.Position.TotalMilliseconds,
             durationMs = (long)_player.Duration.TotalMilliseconds,
+            rate = _player.Rate,
             volume = (int)Math.Round(_volume * 100),
             index = _index,
             count = _items.Count,

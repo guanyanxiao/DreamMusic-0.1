@@ -386,7 +386,12 @@
     try { return state.track || null; } catch (e) { return null; }
   }
   function posMs() {
-    try { return typeof state.positionMs === 'number' ? state.positionMs : 0; } catch (e) { return 0; }
+    try {
+      if (typeof state.positionMs === 'number') {
+        return (typeof window.DMPosMs === 'function') ? window.DMPosMs() : state.positionMs;
+      }
+      return 0;
+    } catch (e) { return 0; }
   }
   function isPlaying() {
     try { return !!state.playing; } catch (e) { return false; }
@@ -626,7 +631,7 @@
     }, true);
   })();
 
-  setInterval(paint, 120);
+  setInterval(paint, 60);
 
   /* 播放页自己的字体下拉：宿主发来过一次字体表就填上 */
   try {

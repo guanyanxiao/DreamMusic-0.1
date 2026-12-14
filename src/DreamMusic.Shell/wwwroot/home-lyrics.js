@@ -17,7 +17,9 @@
     try {
       if (typeof state === 'object' && state) {
         var p = state.positionMs;
-        if (typeof p === 'number' && p >= 0) return p;
+        if (typeof p === 'number' && p >= 0) {
+          return (typeof window.DMPosMs === 'function') ? window.DMPosMs() : p;
+        }
       }
     } catch (e) {}
     return 0;
@@ -163,7 +165,7 @@
     list = document.getElementById('hlyricList');
     if (!box || !list) return;
 
-    setInterval(paint, 120);
+    setInterval(paint, 60);
     paint();
 
     /* 窗口改宽改窄、切换歌词对齐，可用宽度都变了，要重新量一遍字号 */

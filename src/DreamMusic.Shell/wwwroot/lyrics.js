@@ -109,7 +109,12 @@
     var s0 = line.t;
     var s1 = nextT || s0 + 5000;
     var sp = Math.max(600, s1 - s0);
-    var pp = (ms - s0) / sp;
+    /* 没有逐字戳就只剩估算：整行铺满到下一行开始是最老的做法，碰上「斗一场 2.3 秒」
+       这种短句带长尾的，扫光会比人声慢出一大截。这里改成按字数推：
+       每秒约 3.4 个字扫完，最长不超过到下一行的距离，扫完就停住等人声唱完。 */
+    var chars = (line.text || '').replace(/\s+/g, '').length;
+    var est = chars ? Math.min(sp, Math.max(420, chars / 3.4 * 1000)) : sp;
+    var pp = (ms - s0) / est;
     if (!isFinite(pp)) pp = 0;
     return { p: Math.max(0, Math.min(1, pp)), span: sp, exact: false };
   }
@@ -370,7 +375,8 @@
       if (typeof state === 'object' && state) {
         var p = state.positionMs != null ? state.positionMs : (state.posMs != null ? state.posMs : state.pos);
         if (typeof p === 'number' && p >= 0) {
-          return p;
+          /* 宿主每 120ms 推一次，中间按墙钟往前推，免得逐字高亮总落后一截 */
+          return (typeof window.DMPosMs === 'function') ? window.DMPosMs() : p;
         }
       }
     } catch (e) {}
@@ -548,7 +554,7 @@
       var playing = false;
       try { playing = !!(typeof state === 'object' && state && (state.playing || state.isPlaying)); } catch (e) {}
       els.root.classList.toggle('is-playing', playing);
-    }, 120);
+    }, 60);
   }
 
   function close() {

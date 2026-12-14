@@ -149,6 +149,9 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
         if (playing) _out.Play();
     }
 
+    /// <summary>当前倍速，页面拿它把位置往前推算（两次状态推送之间不卡）</summary>
+    public float Rate => _rate;
+
     /// <summary>0.5 ~ 2.0 倍速。改动会重建输出链（约一次 100ms 的接缝）。</summary>
     public void SetPlaybackRate(float rate)
     {
@@ -269,12 +272,29 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
 
     public void Pause() => _out?.Pause();
 
-    public void Seek(TimeSpan position)
+    /// <summary>接口版本：不重建输出链，够用于普通跳转。</summary>
+    public void Seek(TimeSpan position) => Seek(position, false);
+
+    /// <summary>
+    /// 跳到指定位置。<paramref name="flush"/> = true 时把设备里还没播完的旧声音整条扔掉、
+    /// 原地重建输出链：不这么做的话，WaveOut 的缓冲队列里还压着上百毫秒"跳转前"的
+    /// 音频，声音会先照旧唱一段再跳，而位置已经报成新值——跳过去就"声画对不上"。
+    /// 拖动中间的连续跳转不必每次重建（会碎），只发 flush 的那一下（松手/单击）。
+    /// </summary>
+    public void Seek(TimeSpan position, bool flush)
     {
         if (_reader == null) return;
         if (position < TimeSpan.Zero) position = TimeSpan.Zero;
         if (position > _reader.TotalTime) position = _reader.TotalTime;
         _reader.CurrentTime = position;
+
+        if (flush && _out != null)
+        {
+            var playing = _out.PlaybackState == PlaybackState.Playing;
+            BuildOutput(restore: false);   // 旧设备连同队列一起丢弃，新设备从新位置开始灌
+            if (playing) _out?.Play();
+        }
+
         ResetPositionBase(position);
     }
 
