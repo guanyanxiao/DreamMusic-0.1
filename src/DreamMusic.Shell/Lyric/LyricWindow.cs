@@ -278,7 +278,7 @@ public sealed class LyricWindow : Form
     {
         var lines = _bridge.Lyrics;
         if (lines.Count == 0) return -1;
-        var ms = _bridge.PositionMs + 80;
+        var ms = _bridge.PositionMs + 80 + _bridge.LyricOffsetMs;
         var idx = -1;
         for (var i = 0; i < lines.Count; i++)
         {

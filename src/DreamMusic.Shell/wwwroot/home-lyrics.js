@@ -18,6 +18,7 @@
       if (typeof state === 'object' && state) {
         var p = state.positionMs;
         if (typeof p === 'number' && p >= 0) {
+          if (typeof window.DMLyricMs === 'function') return window.DMLyricMs();
           return (typeof window.DMPosMs === 'function') ? window.DMPosMs() : p;
         }
       }

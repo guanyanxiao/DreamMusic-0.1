@@ -82,6 +82,74 @@ window.DMPosMs = function () {
   return t;
 };
 
+/* 歌词偏移校准：全局一份，单曲可按文件路径覆盖；正数延后、负数提前。
+   存 localStorage，三个歌词面板与设置页都读这里；每次改动同步给宿主，
+   桌面歌词窗口（C# 独立窗口）加同一份偏移。 */
+const LYRIC_OFF_KEY = 'dm.lyricoff';
+const LYRIC_OFF_MAP_KEY = 'dm.lyricoff.map';
+const LYRIC_OFF_MIN = -500;
+const LYRIC_OFF_MAX = 500;
+const LYRIC_OFF_STEP = 50;
+
+function lyricTrackPath() {
+  var t = state.track;
+  return (t && (t.path || t.file)) || '';
+}
+function lyricGlobalOff() {
+  return Number(localStorage.getItem(LYRIC_OFF_KEY)) || 0;
+}
+function readOffMap() {
+  try { return JSON.parse(localStorage.getItem(LYRIC_OFF_MAP_KEY) || '{}'); }
+  catch { return {}; }
+}
+window.DMLyricOffValue = function () {
+  var path = lyricTrackPath();
+  if (path) {
+    var map = readOffMap();
+    if (map[path] !== undefined) return Number(map[path]) || 0;
+  }
+  return lyricGlobalOff();
+};
+window.DMLyricMs = function () { return window.DMPosMs() + window.DMLyricOffValue(); };
+
+function syncLyricOffset() {
+  send('lyricOffset', { value: window.DMLyricOffValue() });
+}
+window.DMLyricOff = {
+  step: LYRIC_OFF_STEP,
+  values: function () {
+    var path = lyricTrackPath();
+    var track = 0, hasTrack = false;
+    if (path) {
+      var map = readOffMap();
+      if (map[path] !== undefined) { track = Number(map[path]) || 0; hasTrack = true; }
+    }
+    return { global: lyricGlobalOff(), track: track, hasTrack: hasTrack, path: path };
+  },
+  addGlobal: function (d) {
+    localStorage.setItem(LYRIC_OFF_KEY, String(
+      Math.max(LYRIC_OFF_MIN, Math.min(LYRIC_OFF_MAX, lyricGlobalOff() + d))));
+    syncLyricOffset();
+  },
+  addTrack: function (d) {
+    var path = lyricTrackPath();
+    if (!path) return;
+    var map = readOffMap();
+    var cur = map[path] !== undefined ? Number(map[path]) || 0 : 0;
+    map[path] = Math.max(LYRIC_OFF_MIN, Math.min(LYRIC_OFF_MAX, cur + d));
+    localStorage.setItem(LYRIC_OFF_MAP_KEY, JSON.stringify(map));
+    syncLyricOffset();
+  },
+  resetTrack: function () {
+    var path = lyricTrackPath();
+    if (!path) return;
+    var map = readOffMap();
+    delete map[path];
+    localStorage.setItem(LYRIC_OFF_MAP_KEY, JSON.stringify(map));
+    syncLyricOffset();
+  }
+};
+
 const el = {
   body: document.body,
   heroTitle: $('#heroTitle'),
@@ -1202,11 +1270,12 @@ if (host) {
       }
       case 'track':
         state.index = m.index;
-        state.track = { title: m.title, artist: m.artist, album: m.album };
+        state.track = { title: m.title, artist: m.artist, album: m.album, path: m.path };
         applyCoverArt(m.cover);
         renderTrack();
         renderProgress();
         notePlayed(state.track);
+        syncLyricOffset();
         break;
       case 'state':
         state.playing = !!m.playing;

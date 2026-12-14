@@ -105,6 +105,8 @@ public sealed class PlayerBridge : IDisposable
 
     public int PositionMs => (int)_player.Position.TotalMilliseconds;
 
+    public int LyricOffsetMs => _lyricOffset;
+
     public IReadOnlyList<LrcLine> Lyrics => _lyrics;
 
     public string NowTitle =>
@@ -166,6 +168,9 @@ public sealed class PlayerBridge : IDisposable
 
     /// <summary>主窗口是否处于「收起省电」状态。页面晚于宿主就绪时，靠它补推一次。</summary>
     private bool _lite;
+
+    /// <summary>页面校准的歌词偏移（含单曲覆盖后的有效值），桌面歌词窗口加同一份。</summary>
+    private int _lyricOffset;
 
     /// <summary>
     /// 省电档开关：主窗口最小化/收进托盘时打开，恢复时关掉。
@@ -509,6 +514,9 @@ public sealed class PlayerBridge : IDisposable
                     break;
                 case "lyric-order":
                     SetLyricOrder(root);
+                    break;
+                case "lyricOffset":
+                    _lyricOffset = (int)ReadNumber(root, "value");
                     break;
                 case "lyric-custom":
                     // 页面上的自定义歌词源找到了内容（或明确没有），交回宿主走同一条出口

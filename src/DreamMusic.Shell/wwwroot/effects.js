@@ -202,7 +202,11 @@
       '<p class="snote">缩放整个界面，快捷键 Ctrl+= / Ctrl+- / Ctrl+0 同样有效。文字和间距一起变，不是只放大字号。</p>';
   }
 
-  /* ---- 歌词：全屏居中 / 卡拉OK / 长音动画 / 行颜色 ---- */
+  function offText(v) {
+    return (v > 0 ? '+' : '') + v + ' ms';
+  }
+
+  /* ---- 歌词：全屏居中 / 卡拉OK / 长音动画 / 偏移校准 / 行颜色 ---- */
   function lyricRows() {
     var colors = [
       ['auto', '跟随强调色'], ['white', '白'], ['pink', '粉'], ['orange', '橙'], ['yellow', '黄'],
@@ -217,10 +221,30 @@
         '" data-act="exp:lyrColor:' + name + '" style="background:' + bg + '"></button>';
     }).join('');
 
+    var off = window.DMLyricOff.values();
+    var trackShown = off.hasTrack ? off.track : off.global;
+
     return '' +
       swRow('exp:center', s.lyrCenter, '全屏歌词居中', '沉浸式视图里的同步歌词行居中排，不跟首页那条对齐设置走') +
       swRow('exp:karaoke', s.karaoke, '估算的逐词卡拉OK', '按一行的时间跨度把高亮从左扫到右；只是显示，不改歌词文件') +
       swRow('exp:longnote', s.longNote, '长音动画', '超过 4 秒的行会走得更慢，并加一层呼吸光') +
+      '<div class="srow srow--top"><span>歌词整体偏移</span>' +
+        '<div class="stepper">' +
+          '<button class="stepper__btn" data-act="exp:lyricOff:g:-" aria-label="减少">−</button>' +
+          '<span class="stepper__val tnum">' + offText(off.global) + '</span>' +
+          '<button class="stepper__btn" data-act="exp:lyricOff:g:+" aria-label="增加">+</button>' +
+        '</div></div>' +
+      '<p class="snote">正数歌词延后、负数提前，所有歌生效，范围 ±500ms。</p>' +
+      '<div class="srow"><span>本歌偏移</span>' +
+        '<div class="stepper">' +
+          '<button class="stepper__btn" data-act="exp:lyricOff:t:-" aria-label="减少">−</button>' +
+          '<span class="stepper__val tnum">' + offText(trackShown) + '</span>' +
+          '<button class="stepper__btn" data-act="exp:lyricOff:t:+" aria-label="增加">+</button>' +
+        '</div></div>' +
+      '<p class="snote">只覆盖当前这首歌，是绝对值；未单独调时显示的是整体偏移。</p>' +
+      '<div class="swrow"><div class="swrow__txt"><b>本歌恢复默认</b>' +
+        '<span>删掉这首歌的单独偏移，回到整体值</span></div>' +
+        '<button class="btn btn--ghost" data-act="exp:lyricOff:reset">恢复</button></div>' +
       '<div class="swrow swrow--col"><div class="swrow__txt"><b>正在演唱的歌词行颜色</b>' +
         '<span>首页那几行和全屏歌词都算；「跟随强调色」就是现在的配色逻辑</span></div>' +
         '<div class="lpicks">' + dots + '</div></div>';
@@ -306,7 +330,16 @@
     else if (key === 'karaoke') s.karaoke = !s.karaoke;
     else if (key === 'longnote') s.longNote = !s.longNote;
     else if (key === 'ignoreArt') s.ignoreArt = !s.ignoreArt;
-    else if (key === 'rainbow') s.waveRainbow = !s.waveRainbow;
+    else if (key === 'lyricOff') {
+      var lo = val.split(':');
+      if (lo[0] === 'reset') window.DMLyricOff.resetTrack();
+      else {
+        var d = window.DMLyricOff.step * (lo[1] === '+' ? 1 : -1);
+        if (lo[0] === 'g') window.DMLyricOff.addGlobal(d);
+        else window.DMLyricOff.addTrack(d);
+      }
+      return;
+    } else if (key === 'rainbow') s.waveRainbow = !s.waveRainbow;
     else if (key === 'scanOnStart') {
       var on = !(window.__prefs && window.__prefs.scanOnStart === false);
       try {

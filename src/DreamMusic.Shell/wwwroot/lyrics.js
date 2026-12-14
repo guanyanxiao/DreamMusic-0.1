@@ -399,7 +399,9 @@
       if (typeof state === 'object' && state) {
         var p = state.positionMs != null ? state.positionMs : (state.posMs != null ? state.posMs : state.pos);
         if (typeof p === 'number' && p >= 0) {
-          /* 宿主每 120ms 推一次，中间按墙钟往前推，免得逐字高亮总落后一截 */
+          /* 宿主每 120ms 推一次，中间按墙钟往前推，免得逐字高亮总落后一截；
+             DMLyricMs 还含用户校准的歌词偏移 */
+          if (typeof window.DMLyricMs === 'function') return window.DMLyricMs();
           return (typeof window.DMPosMs === 'function') ? window.DMPosMs() : p;
         }
       }

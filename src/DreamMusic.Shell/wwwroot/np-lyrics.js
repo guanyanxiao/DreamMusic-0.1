@@ -389,6 +389,7 @@
   function posMs() {
     try {
       if (typeof state.positionMs === 'number') {
+        if (typeof window.DMLyricMs === 'function') return window.DMLyricMs();
         return (typeof window.DMPosMs === 'function') ? window.DMPosMs() : state.positionMs;
       }
       return 0;
