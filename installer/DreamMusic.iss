@@ -7,7 +7,7 @@
 
 #define MyAppName "梦之音乐"
 #define MyAppNameEn "DreamMusic"
-#define MyAppVersion "0.1.2"
+#define MyAppVersion "0.1.3"
 #define MyAppPublisher "guanyanxiao"
 #define MyAppURL "https://github.com/guanyanxiao/DreamMusic-0.1"
 #define MyAppExeName "梦之音乐.exe"
@@ -24,11 +24,11 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
-VersionInfoVersion=0.1.2.0
+VersionInfoVersion=0.1.3.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} 安装程序
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=0.1.2.0
+VersionInfoProductVersion=0.1.3.0
 
 ; 默认装到 Program Files\DreamMusic，向导里用户可自由改路径
 DefaultDirName={autopf}\{#MyAppNameEn}
@@ -307,7 +307,7 @@ end;
 function UserDataExists: Boolean;
 begin
   Result := DirExists(ExpandConstant('{userappdata}\DreamMusic')) or
-            DirExists(ExpandConstant('{userlocalappdata}\DreamMusicShell'));
+            DirExists(ExpandConstant('{localappdata}\DreamMusicShell'));
 end;
 
 function InitializeUninstall: Boolean;
@@ -374,6 +374,6 @@ begin
   if (CurUninstallStep = usPostUninstall) and DeleteUserData then
   begin
     DelTree(ExpandConstant('{userappdata}\DreamMusic'), True, True, True);
-    DelTree(ExpandConstant('{userlocalappdata}\DreamMusicShell'), True, True, True);
+    DelTree(ExpandConstant('{localappdata}\DreamMusicShell'), True, True, True);
   end;
 end;
