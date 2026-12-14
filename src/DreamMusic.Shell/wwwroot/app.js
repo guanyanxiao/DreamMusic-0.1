@@ -1168,9 +1168,13 @@ if (host) {
         renderProgress();
         break;
       case 'pos':
-        state.positionMs = m.positionMs;
+        /* 正在拖进度条时，别用宿主回推的位置盖掉手指的位置——一盖歌词就"跳回去"，
+           看着像跟不上。松手后自然接管。 */
         state.durationMs = m.durationMs;
-        renderProgress();
+        if (!dragging) {
+          state.positionMs = m.positionMs;
+          renderProgress();
+        }
         break;
       case 'error':
         el.npTitle.textContent = '播放失败';
@@ -1230,21 +1234,36 @@ el.heroTiles.addEventListener('click', (e) => {
 });
 
 let dragging = false;
-const seekTo = (clientX) => {
+let seekTimer = 0;
+let seekPending = -1;
+const seekTo = (clientX, immediate) => {
   const r = el.seek.getBoundingClientRect();
   const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
   state.positionMs = ratio * state.durationMs;
   snake?.setHead(ratio);   // 拖动时浪头跟手，不等宿主回推
   npSnake?.setHead(ratio);
   renderProgress();
-  send('seek', { value: Math.round(state.positionMs) });
+  /* 拖动时 pointermove 每秒几十次，全都发给宿主的话，宿主每收一条就 Seek 一次并回推位置，
+     消息堆成山，播放位置和歌词就乱了。这里只留最后一个值，90ms 发一次，松手再补一发。 */
+  seekPending = Math.round(state.positionMs);
+  if (immediate) {
+    if (seekTimer) { clearTimeout(seekTimer); seekTimer = 0; }
+    send('seek', { value: seekPending });
+    return;
+  }
+  if (!seekTimer) {
+    seekTimer = setTimeout(() => {
+      seekTimer = 0;
+      if (seekPending >= 0) send('seek', { value: seekPending });
+    }, 90);
+  }
 };
 el.seek.addEventListener('pointerdown', (e) => {
   if (!state.durationMs) return;
   dragging = true;
   el.seek.classList.add('is-drag');
   el.seek.setPointerCapture(e.pointerId);
-  seekTo(e.clientX);
+  seekTo(e.clientX, true);
 });
 el.seek.addEventListener('pointermove', (e) => { if (dragging) seekTo(e.clientX); });
 const endSeekDrag = () => {
@@ -1253,6 +1272,9 @@ const endSeekDrag = () => {
   el.seek.classList.remove('is-drag');
   snake?.setHead(null);
   npSnake?.setHead(null);
+  /* 松手补一次终值：节流窗口里最后那一下不能丢 */
+  if (seekTimer) { clearTimeout(seekTimer); seekTimer = 0; }
+  if (seekPending >= 0) send('seek', { value: seekPending });
 };
 el.seek.addEventListener('pointerup', endSeekDrag);
 el.seek.addEventListener('pointercancel', endSeekDrag);
@@ -3518,11 +3540,11 @@ function viewSettings() {
       </div>
       <div class="srow"><span>登记与默认</span>
         <div class="seg">
-          <button class="seg__btn seg__btn--accent" data-act="win-assoc">登记并去设置</button>
+          <button class="seg__btn seg__btn--accent" data-act="win-assoc">设为默认播放器</button>
           <button class="seg__btn" data-act="win-unassoc">取消登记</button>
         </div>
       </div>
-      <p class="snote">Win10 起系统不允许程序自己抢默认应用，必须你本人在设置里点一下确认——上面那个按钮会直接把「默认应用」翻到梦之音乐。</p>
+      <p class="snote">Win10 起系统不允许程序自己抢默认应用，必须你本人在设置里点一下，所以这个按钮只做两件事：把音频格式登记进「打开方式」，然后把系统「默认应用」直接翻到梦之音乐那一页。<b>翻过去以后还要点「设置默认值」→ 勾上 mp3、flac、wav 这些 → 保存</b>，那一下必须你亲手点，程序替不了。做完回来看「音频文件关联」会变成「N 种已是默认」。</p>
       <div class="srow"><span>默认应用页</span>
         <button class="btn btn--ghost" data-act="win-defaults">打开设置</button>
       </div>
@@ -3978,7 +4000,7 @@ $('#viewRoot').addEventListener('click', (e) => {
     return;
   }
   if (a === 'rescan') { send('rescan'); return modeToast('正在重新扫描音乐库…'); }
-  if (a === 'win-assoc') { send('win-assoc', { action: 'register' }); return modeToast('正在登记音频格式…'); }
+  if (a === 'win-assoc') { send('win-assoc', { action: 'register' }); return modeToast('已打开默认应用页：点「设置默认值」→ 勾选音频格式 → 保存'); }
   if (a === 'win-unassoc') { send('win-assoc', { action: 'remove' }); return; }
   if (a === 'win-defaults') { send('win-open-defaults'); return; }
   if (a === 'dupes') { send('dupes'); return modeToast('正在比对重复文件…'); }

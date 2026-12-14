@@ -548,7 +548,7 @@
       var playing = false;
       try { playing = !!(typeof state === 'object' && state && (state.playing || state.isPlaying)); } catch (e) {}
       els.root.classList.toggle('is-playing', playing);
-    }, 250);
+    }, 120);
   }
 
   function close() {

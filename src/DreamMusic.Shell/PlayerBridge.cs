@@ -40,7 +40,7 @@ public sealed class PlayerBridge : IDisposable
     private readonly string[] _startupArgs;
     private readonly WebView2 _web = new() { Dock = DockStyle.Fill };
     private readonly NAudioPlayer _player = new();
-    private readonly System.Windows.Forms.Timer _tick = new() { Interval = 200 };
+    private readonly System.Windows.Forms.Timer _tick = new() { Interval = 120 };
     private readonly SynchronizationContext _ui;
 
     private readonly List<Item> _items = [];
@@ -179,7 +179,7 @@ public sealed class PlayerBridge : IDisposable
 
         /* 收起来时真正省电的几件事：频谱不再每 45ms 算一次、位置回推从 200ms 放到 1s。
            桌面歌词窗口有自己的计时器（70ms 直读播放位置），所以歌词不会跟着变慢。 */
-        _tick.Interval = on ? 1000 : 200;
+        _tick.Interval = on ? 1000 : 120;
         if (on)
         {
             if (_specOn) { _specOn = false; _player.SetSpectrumEnabled(false); }

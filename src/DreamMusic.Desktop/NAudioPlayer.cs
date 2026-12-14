@@ -135,6 +135,8 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
         _out = new WaveOutEvent { DesiredLatency = LatencyMs, Volume = _volume };
         _out.Init(_spectrumTap);
         _out.PlaybackStopped += OnPlaybackStopped;
+        // 新设备的位置计数从 0 起，基准跟着重设（restore 时下面会按恢复点再校准一次）
+        ResetPositionBase(TimeSpan.Zero);
 
         if (!restore) return;
 
@@ -143,6 +145,7 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
             _reader.CurrentTime = pos > _reader.TotalTime ? TimeSpan.Zero : pos;
         }
         catch { }
+        ResetPositionBase(_reader.CurrentTime);
         if (playing) _out.Play();
     }
 
@@ -151,6 +154,7 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
     {
         rate = Math.Clamp(rate, 0.5f, 2f);
         if (Math.Abs(rate - _rate) < 0.0005f) return;
+        var cur = Position;      // 用旧倍速算出来的当前位置，改完倍速要接着它往下走
         _rate = rate;
 
         // 拉伸级还在：改参数就行，不用重搭链、听不到断点
@@ -158,6 +162,7 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
         {
             _stretch.Stretch = StretchFor();
             if (_speed != null) _speed.Rate = (float)ResampleFor();
+            ResetPositionBase(cur);
             return;
         }
 
@@ -165,6 +170,7 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
         if (_speed != null)
         {
             _speed.Rate = (float)ResampleFor();
+            ResetPositionBase(cur);
             return;
         }
 
@@ -269,17 +275,57 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
         if (position < TimeSpan.Zero) position = TimeSpan.Zero;
         if (position > _reader.TotalTime) position = _reader.TotalTime;
         _reader.CurrentTime = position;
+        ResetPositionBase(position);
     }
 
-    // 音频缓冲会提前读取一小段，减去延迟让歌词与听到的声音对齐
+    // ---------------- 播放位置 ----------------
+    //
+    // 以前是「_reader.CurrentTime - 120ms 常数」。CurrentTime 只是"文件读到哪了"，
+    // 而 WaveOut 的缓冲里还压着上百毫秒没出声的数据，两者差多少取决于缓冲和驱动，
+    // 拍一个 120ms 的常数必然对不上——歌词要么一直超前一点，要么一直落后一点，
+    // 变速时这个差值还会被放大。所以改成问设备自己要：waveOutGetPosition 报的是
+    // "已经真正播出去的字节数"，拿它除以输出字节率就是实实在在放出去的时长，
+    // 再乘上播放倍速换回源时间，跟声音严丝合缝。
+    private long _posBaseBytes;
+    private TimeSpan _posBaseTime;
+    private bool _posBaseValid;
+
+    private long DeviceBytes()
+    {
+        try { return _out?.GetPosition() ?? 0L; }
+        catch { return 0L; }
+    }
+
+    private void ResetPositionBase(TimeSpan t)
+    {
+        _posBaseBytes = DeviceBytes();
+        _posBaseTime = t < TimeSpan.Zero ? TimeSpan.Zero : t;
+        _posBaseValid = _out != null;
+    }
+
     public TimeSpan Position
     {
         get
         {
             if (_reader == null) return TimeSpan.Zero;
-            var t = _reader.CurrentTime - TimeSpan.FromMilliseconds(LatencyMs);
-            return t < TimeSpan.Zero ? TimeSpan.Zero : t;
+
+            var fmt = _out?.OutputWaveFormat;
+            if (_out == null || fmt == null || fmt.AverageBytesPerSecond <= 0 || !_posBaseValid)
+                return Clamp(_reader.CurrentTime - TimeSpan.FromMilliseconds(LatencyMs));
+
+            var outSec = (DeviceBytes() - _posBaseBytes) / (double)fmt.AverageBytesPerSecond;
+            if (outSec < 0) outSec = 0;
+
+            // 输出时长 × 倍速 = 源时间（时间拉伸和移调都不改变这个关系）
+            return Clamp(_posBaseTime + TimeSpan.FromSeconds(outSec * _rate));
         }
+    }
+
+    private TimeSpan Clamp(TimeSpan t)
+    {
+        if (t < TimeSpan.Zero) return TimeSpan.Zero;
+        var dur = _reader?.TotalTime ?? TimeSpan.Zero;
+        return t > dur ? dur : t;
     }
 
     public TimeSpan Duration => _reader?.TotalTime ?? TimeSpan.Zero;
