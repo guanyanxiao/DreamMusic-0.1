@@ -40,6 +40,10 @@ AllowNoIcons=yes
 ; 路径是用户自己选过的，直接铺文件当修复用。
 DirExistsWarning=no
 
+; 安装前必须同意的许可协议与免责声明（UTF-8 带 BOM 的纯文本，
+; 相对本文件所在目录）。用户必须选“我接受本协议”，否则装不下去。
+LicenseFile=协议与声明.txt
+
 ; 输出
 OutputDir=output
 OutputBaseFilename={#MyAppNameEn}-Setup-{#MyAppVersion}
@@ -240,6 +244,19 @@ end;
 function InstallWebView2: Boolean;
 begin
   Result := NeedWebView2;
+end;
+
+{ ---------- 许可协议页：必须用户自己勾选同意 ---------- }
+{ Inno 默认会把“我同意”预先选上，等于没问。
+   这里进页面时两项都不选、下一步置灰，用户点了「我同意此协议」才放行。 }
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = wpLicense then
+  begin
+    WizardForm.LicenseAcceptedRadio.Checked := False;
+    WizardForm.LicenseNotAcceptedRadio.Checked := False;
+    WizardForm.NextButton.Enabled := False;
+  end;
 end;
 
 { ---------- 安装前：缺环境就提醒 ---------- }
