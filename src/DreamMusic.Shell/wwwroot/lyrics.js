@@ -56,6 +56,8 @@
      有它就用真时间戳刷高亮，没有就还按整行时长估算 */
   var WORD_TAG_RE = /<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>/g;
   var WORD_TAG_ONCE = /<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/;
+  /* 末字长音上限：下一行太远或没有下一行时，最后一个逐字戳最多再延 2 秒 */
+  var WORD_SUSTAIN_CAP = 2000;
 
   function tagMs(min, sec, frac) {
     var ms = 0;
@@ -101,7 +103,7 @@
     return { w: parts, text: plain };
   }
 
-  /* 一行唱到 ms 时该刷到百分之几：有逐字戳就按字数加权，没有就按整行线性 */
+  /* 一行唱到 ms 时该刷到百分之几：有逐字戳就按标记插值，没有就按本行实际时长线性推 */
   function lineProgress(line, nextT, ms) {
     if (!line) return { p: 0, span: 5000 };
     var w = line.w;
@@ -111,36 +113,34 @@
       if (total > 0) {
         var t0 = w[0].t;
         var tEnd = w[w.length - 1].t;
-        var span = Math.max(600, (nextT || tEnd + 900) - t0);
-        var p = 1, acc = 0;
-        if (ms <= t0) p = 0;
-        else {
+        /* 行结束 = 下一行开始与「末字戳+长音上限」取小，避免长尾把末字无限拉长 */
+        var lineEnd = nextT ? Math.min(nextT, tEnd + WORD_SUSTAIN_CAP) : tEnd + WORD_SUSTAIN_CAP;
+        var span = Math.max(600, lineEnd - t0);
+        var p = 0, acc = 0;
+        if (ms >= lineEnd) p = 1;
+        else if (ms > t0) {
           for (i = 0; i < w.length; i++) {
             var cur = w[i], nx = w[i + 1];
+            var segEnd = nx ? nx.t : lineEnd;
             if (ms < cur.t) { p = acc / total; break; }
-            if (!nx) { p = (acc + cur.s.length) / total; break; }
-            if (ms < nx.t) {
-              var frac = Math.max(0, Math.min(1, (ms - cur.t) / Math.max(1, nx.t - cur.t)));
+            if (ms < segEnd) {
+              var frac = Math.max(0, Math.min(1, (ms - cur.t) / Math.max(1, segEnd - cur.t)));
               p = (acc + cur.s.length * frac) / total;
               break;
             }
             acc += cur.s.length;
           }
         }
-        return { p: Math.max(0, Math.min(1, p)), span: span, exact: true };
+        return { p: Math.max(0, Math.min(1, p)), span: span };
       }
     }
     var s0 = line.t;
     var s1 = nextT || s0 + 5000;
     var sp = Math.max(600, s1 - s0);
-    /* 没有逐字戳就只剩估算：整行铺满到下一行开始是最老的做法，碰上「斗一场 2.3 秒」
-       这种短句带长尾的，扫光会比人声慢出一大截。这里改成按字数推：
-       每秒约 3.4 个字扫完，最长不超过到下一行的距离，扫完就停住等人声唱完。 */
-    var chars = (line.text || '').replace(/\s+/g, '').length;
-    var est = chars ? Math.min(sp, Math.max(420, chars / 3.4 * 1000)) : sp;
-    var pp = (ms - s0) / est;
+    /* 无逐字戳：按本行实际时长 ÷ 字数定每字速度，扫光在下一行开始时正好落完 */
+    var pp = (ms - s0) / sp;
     if (!isFinite(pp)) pp = 0;
-    return { p: Math.max(0, Math.min(1, pp)), span: sp, exact: false };
+    return { p: Math.max(0, Math.min(1, pp)), span: sp };
   }
 
   window.DMLyricProgress = lineProgress;
@@ -474,7 +474,8 @@
       var nextT = LYRICS[idx + 1] ? LYRICS[idx + 1].t : 0;
       var pr = lineProgress(LYRICS[idx], nextT, ms);
       curLi.style.setProperty('--p', pr.p.toFixed(3));
-      if (pr.span >= 4000) curLi.classList.add('is-long');
+      /* 行时长 ≥4 秒且扫光已落到末字，辉光才开始呼吸，扫的过程中不抢戏 */
+      if (pr.span >= 4000 && pr.p >= 1) curLi.classList.add('is-long');
       else curLi.classList.remove('is-long');
     }
 
