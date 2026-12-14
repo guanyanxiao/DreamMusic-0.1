@@ -814,12 +814,17 @@ body[data-seekfx="wave"] .player__seek.is-drag { cursor: grabbing; }
 }
 .player__time {
   position: absolute;
-  top: -2px;
+  /* 垂直对齐轨道中心：轨道在 22px 高的盒子中央，用 50% 抵消字号行高带来的偏移 */
+  top: 50%;
+  transform: translateY(-50%);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
   font-size: 12px;
   color: var(--ink-3);
 }
-.player__time--now { left: -24px; }
-.player__time--end { right: -24px; }
+/* 时间标签放到轨道两侧的留白里，和轨道留 6px 空隙，不再压住进度条两端 */
+.player__time--now { left: auto; right: calc(100% + 6px); text-align: right; }
+.player__time--end { right: auto; left: calc(100% + 6px); text-align: left; }
 
 /* 三列网格：左（曲名+口味键）· 中（上一/播放/下一）· 右（工具+音量）。
    以前中控是 position:absolute 钉在 50%，右边一多键就叠到图标上，
@@ -830,7 +835,8 @@ body[data-seekfx="wave"] .player__seek.is-drag { cursor: grabbing; }
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: 14px;
-  padding: 0 26px 0 30px;
+  /* 左右同宽：左边封面、右边最后一枚工具键才能和上下两条轨道真正对齐 */
+  padding: 0 34px;
 }
 .player__left {
   display: flex;
@@ -1182,7 +1188,14 @@ body.light .titlebar { background: var(--bg); }
   padding: 0 14px;
 }
 .np__crumbs {
-  flex: 1;
+  /* 以整条顶栏的中线居中：留在 flex 流里只会被左右工具组的宽度推着偏左。
+     两侧各让出最宽那一组（右侧工具组约 438px）的位置，超出就省略号 */
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  max-width: max(140px, calc(100% - 876px));
+  pointer-events: none;
   text-align: center;
   font-size: 12.5px;
   letter-spacing: 0.04em;
@@ -1993,7 +2006,8 @@ body.light .player { box-shadow: 0 -1px 0 var(--hairline); }
   .player__now { flex: 1 1 auto; overflow: hidden; gap: 12px; max-width: none; }
   .player__meta { max-width: none; }
   .player__right { margin-left: 0; gap: 0; }
-  .player__body { padding: 0 14px 0 16px; gap: 6px; }
+  /* 窄屏只收紧列间距，左右留白沿用 34px：时间标签要站在留白里，留白一窄就出框 */
+  .player__body { gap: 6px; }
 }
 
 @media (max-width: 820px) {
