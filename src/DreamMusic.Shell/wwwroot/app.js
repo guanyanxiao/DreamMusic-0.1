@@ -3704,7 +3704,6 @@ function viewSettings() {
     <section class="sgroup" data-sg="about">
       <h2>关于</h2>
       <div class="srow"><span>版本</span><b>${appVersion ? `梦之音乐 v${appVersion}` : '梦之音乐'} · 内核 NAudio + WebView2</b></div>
-      <div class="srow"><span>界面参考</span><span class="sdimb">界面交互与样式参照过第三方应用，未参考复制源码</span></div>
     </section>
 
     <section class="sgroup" data-sg="about">
@@ -3721,11 +3720,9 @@ function viewSettings() {
       <div class="srow"><span>NAudio 2.2.1</span><span class="sdimb">MIT · 音频解码与输出 · 已内置</span></div>
       <div class="srow"><span>TagLibSharp 2.3.0</span><span class="sdimb">LGPL-2.1 · 读标签与内嵌封面 · 已内置，可用官方 DLL 替换</span></div>
       <div class="srow"><span>DM Sans / Playfair Display</span><span class="sdimb">SIL OFL 1.1 · 界面字体 · 已内置</span></div>
-      <div class="srow"><span>许可全文</span>
-        <span class="sdimb">安装目录 THIRD-PARTY-NOTICES.txt</span>
-        <button class="btn" data-act="open-notices">查看</button>
-      </div>
     </section>
+
+    <p class="snote"><button class="textlink" data-act="open-notices">声明</button></p>
       </div>
     </div>`;
 }
