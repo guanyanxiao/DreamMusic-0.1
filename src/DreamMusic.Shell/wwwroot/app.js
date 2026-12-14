@@ -28,6 +28,7 @@ const state = {
   stats: null,
   rate: 1,
   posAt: 0,
+  clockGate: 0,
 };
 
 /* 当前播放位置：两次宿主推送（120ms 一次）之间按墙钟和倍速往前推，
@@ -40,6 +41,9 @@ window.DMPosMs = function () {
   if (dragging || npDragging) return base;   // 手指在进度条上：跟手，不推算
   if (!s.playing || typeof s.posAt !== 'number' || !s.posAt) return base;
   var now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  /* 刚跳完的那两百多毫秒：宿主还在重建输出链，声音会断一下再回来。
+     这段时间按墙钟推，歌词就跑到声音前面去了；干脆只认宿主报的位置。 */
+  if (s.clockGate && now < s.clockGate) return base;
   var rate = (typeof s.rate === 'number' && s.rate > 0.01) ? s.rate : 1;
   var t = base + (now - s.posAt) * rate;
   var dur = (typeof s.durationMs === 'number' && s.durationMs > 0) ? s.durationMs : 0;
@@ -1177,6 +1181,9 @@ if (host) {
       case 'state':
         state.playing = !!m.playing;
         state.positionMs = m.positionMs || 0;
+        /* state 里也带位置，锚点一样要跟着刷新，不然插值会拿旧锚点算，位置忽前忽后 */
+        state.posAt = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+        if (typeof m.rate === 'number') state.rate = m.rate;
         state.durationMs = m.durationMs || 0;
         state.volume = m.volume ?? state.volume;
         state.index = m.index ?? state.index;
@@ -1192,9 +1199,11 @@ if (host) {
            看着像跟不上。松手后自然接管。 */
         state.durationMs = m.durationMs;
         if (typeof m.rate === 'number') state.rate = m.rate;
-        if (!dragging) {
+        if (!dragging && !npDragging) {
           state.positionMs = m.positionMs;
-          /* 记下这一帧的时刻：两次推送之间（120ms 一次）按墙钟往前推，
+          if (m.playing === false) state.playing = false;
+          else if (m.playing === true) state.playing = true;
+          /* 记下这一帧的时刻：两次推送之间（50ms 一次）按墙钟往前推，
              否则播放位置永远停在上一帧，快的地方就慢出好几个字 */
           state.posAt = (typeof performance !== 'undefined' ? performance.now() : Date.now());
           renderProgress();
@@ -1267,6 +1276,8 @@ const seekTo = (clientX, immediate) => {
   /* 位置被我们改写了，插值的锚点也必须跟着改成"现在"，
      否则下一次按墙钟外推会用跳转前的旧锚点，歌词先朝旧位置跑一截。 */
   state.posAt = performance.now();
+  /* 宿主重建输出链要一两百毫秒，这期间不推算，等它把真实位置报回来 */
+  state.clockGate = performance.now() + 240;
   snake?.setHead(ratio);   // 拖动时浪头跟手，不等宿主回推
   npSnake?.setHead(ratio);
   renderProgress();
@@ -2427,6 +2438,7 @@ const npSeekTo = (clientX, immediate) => {
   const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
   state.positionMs = ratio * state.durationMs;
   state.posAt = performance.now();
+  state.clockGate = performance.now() + 240;
   npSnake?.setHead(ratio);   // 现在播放页拖进度时浪头跟手
   syncNowPlaying();
   /* 和主进度条同一套节流：拖动中 90ms 发一条，松手补终值并重建输出链 */

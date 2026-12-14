@@ -152,6 +152,12 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
     /// <summary>当前倍速，页面拿它把位置往前推算（两次状态推送之间不卡）</summary>
     public float Rate => _rate;
 
+    /// <summary>调试用：文件读指针位置（比真正放出来的声音超前一个缓冲）。</summary>
+    public int DebugReadMs => (int)(_reader?.CurrentTime.TotalMilliseconds ?? 0);
+
+    /// <summary>调试用：声卡已经播出去的字节数。</summary>
+    public long DebugDeviceBytes => DeviceBytes();
+
     /// <summary>0.5 ~ 2.0 倍速。改动会重建输出链（约一次 100ms 的接缝）。</summary>
     public void SetPlaybackRate(float rate)
     {
@@ -292,7 +298,12 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
         {
             var playing = _out.PlaybackState == PlaybackState.Playing;
             BuildOutput(restore: false);   // 旧设备连同队列一起丢弃，新设备从新位置开始灌
+            /* 顺序不能反：先钉基准（此刻设备一帧都还没播，字节数≈0），再放声。
+               反过来先 Play 再取基准，Play 之后已经吐出去的那几十毫秒会被当成起点
+               减掉，位置就永远比声音少那几十毫秒——听着就是跳完之后歌词一直慢半拍。 */
+            ResetPositionBase(position);
             if (playing) _out?.Play();
+            return;
         }
 
         ResetPositionBase(position);

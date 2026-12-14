@@ -33,6 +33,7 @@
   function drawerOpen() { return view.classList.contains('has-drawer'); }
 
   var lastKey = '';
+  var lastIdx = -1;
   var askedPath = '';
   var off = 0;          /* 歌词层已经上移多少像素 */
   var userOff = 0;      /* 用户手动滚动叠加的位移 */
@@ -461,6 +462,10 @@
     }
 
     var key = lines.length + '|' + idx + '|' + (lines.length ? lines[0].text + '#' + lines[lines.length - 1].text : '');
+    /* 一次跨两行以上＝跳转（拖进度条、点歌词）。这种时候不能让列表慢慢滑过去：
+       动画那半秒画面上还是旧的那几句，听着就是"歌词跟不上"。 */
+    var jumped = lastIdx >= 0 && Math.abs(idx - lastIdx) > 1;
+    lastIdx = idx;
     if (key !== lastKey) {
       lastKey = key;
       if (!lines.length) {
@@ -488,11 +493,11 @@
     /* 滚到当前行居中：用 offsetTop（布局位置，与 transform 无关）算绝对目标，
        往上推（负值）；第一行之前不外露，所以封顶 0。
        用户手动滚过之后（userOff），在原来的位置上叠加，松手 4 秒后慢慢跟回当前行。 */
-    centerBox(list.parentElement, list);
-    if (dwTrack) centerBox(dwRail, dwTrack);
+    centerBox(list.parentElement, list, jumped);
+    if (dwTrack) centerBox(dwRail, dwTrack, jumped);
   }
 
-  function centerBox(box, track) {
+  function centerBox(box, track, instant) {
     if (!box || !track) return;
     var c = track.querySelector('.npl.is-cur');
     if (!c) return;
@@ -525,7 +530,16 @@
     /* 不再做上下钳制：容器已经按「半个容器高」补了空白，
        再钳就会被 scrollHeight 和 zoom 的单位差卡住，最后几句只能停在底部 */
     track.dataset.ty = y.toFixed(1);
-    track.style.transform = 'translateY(' + y.toFixed(1) + 'px)';
+    if (instant) {
+      /* 跳转：把过渡临时关掉，一步到位，下一帧再还回 CSS 里的动画 */
+      var keep = track.style.transition;
+      track.style.transition = 'none';
+      track.style.transform = 'translateY(' + y.toFixed(1) + 'px)';
+      void track.offsetHeight;
+      track.style.transition = keep || '';
+    } else {
+      track.style.transform = 'translateY(' + y.toFixed(1) + 'px)';
+    }
   }
 
   /* 播放页字号倍率是 zoom 实现的，里面的 offsetTop 是「缩放前」的坐标，

@@ -455,6 +455,7 @@
     }
 
     if (idx === curIdx && !force) return;
+    var prevIdx = curIdx;
     curIdx = idx;
 
     var items = els.list.children;
@@ -471,7 +472,19 @@
     if (on && els.clip) {
       var y = on.offsetTop + on.offsetHeight / 2 - els.clip.clientHeight / 2;
       var ty = 'translate3d(0,' + (-Math.max(0, y)) + 'px,0)';
-      if (ty !== lastTy) { lastTy = ty; els.list.style.transform = ty; }
+      if (ty !== lastTy) {
+        /* 一次跨两行以上就是跳转（拖进度条、点歌词），不要走那 520ms 的滑动动画：
+           动画期间画面上还是旧位置那几句，听着就是"歌词跟不上"，等它滑完已经过了一两句。
+           正常逐行推进照旧用动画，滑起来才顺。 */
+        var jump = prevIdx < 0 || Math.abs(idx - prevIdx) > 1;
+        if (jump) els.list.style.transition = 'none';
+        lastTy = ty;
+        els.list.style.transform = ty;
+        if (jump) {
+          void els.list.offsetHeight;   // 强制重排，让这一步位移立刻落地
+          els.list.style.transition = '';
+        }
+      }
     }
   }
 
