@@ -492,6 +492,8 @@ body[data-profile="custom"] .search {
 }
 
 .profile-card__top { display: flex; align-items: center; gap: 8px; }
+/* 卡里的说明文字不许再吃 .snote 的负边距：那样会贴到小样下边框上，悬停才勉强让开 */
+.profile-card > .snote { margin: 2px 0 0; }
 .profile-card__name { font-size: 13px; font-weight: 600; letter-spacing: -0.01em; }
 .profile-card__pipe {
   margin-left: auto;

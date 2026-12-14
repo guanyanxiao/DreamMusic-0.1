@@ -290,14 +290,14 @@ body.is-dragging-win .titlebar { opacity: 1 !important; transition-delay: 0s !im
   gap: 10px;
   padding: 0 8px 0 16px;
   border-radius: 999px;
-  /* 薄纱档：只用一点前景色提亮/压暗，底下的背景原样透上来。
-     换成不透明面板色以后，亮背景上会变成一块黑板，割裂感很重。 */
-  background: color-mix(in oklab, var(--ink) 5%, transparent);
+  /* 面板色只取背景这一支（--bg1），不另立一套来源：
+     背景换成什么色调，这块就跟着变什么色调。 */
+  background: color-mix(in srgb, var(--bg1) 55%, transparent);
   box-shadow: inset 0 0 0 1px var(--hairline);
   transition: box-shadow 180ms var(--ease), background 180ms var(--ease);
 }
 .search:focus-within {
-  background: color-mix(in oklab, var(--ink) 8%, transparent);
+  background: color-mix(in srgb, var(--bg1) 70%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 .search__icon { width: 19px; height: 19px; color: var(--ink-3); flex: 0 0 auto; }
@@ -2165,8 +2165,8 @@ body.light .hlyric__row.is-cur {
   margin: 0 0 18px;
   padding: 18px 20px;
   border-radius: 18px;
-  /* 跟搜索框同一档薄纱：背景就在底下透上来，别做成一整块黑 */
-  background: color-mix(in oklab, var(--ink) 6%, transparent);
+  /* 与搜索框同一条来源：只取背景色，背景变它就变 */
+  background: color-mix(in srgb, var(--bg1) 45%, transparent);
   border: 1px solid var(--hairline);
 }
 .sgroup h2 {
@@ -3477,7 +3477,7 @@ body.is-mini .topbar { height: 56px; }
   gap: 6px;
   padding: 16px 18px;
   border-radius: 18px;
-  background: color-mix(in oklab, var(--ink) 6%, transparent);
+  background: color-mix(in srgb, var(--bg1) 45%, transparent);
   border: 1px solid var(--hairline);
 }
 .statcard__num {

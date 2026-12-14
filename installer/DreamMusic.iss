@@ -33,9 +33,12 @@ VersionInfoProductVersion=0.1.0.0
 ; 默认装到 Program Files\DreamMusic，向导里用户可自由改路径
 DefaultDirName={autopf}\{#MyAppNameEn}
 DefaultGroupName={#MyAppName}
-DisableDirPage=no
+DisableDirPage=auto
 DisableProgramGroupPage=yes
 AllowNoIcons=yes
+; 重装、覆盖安装时不再问“文件夹已存在，是否仍安装到该文件夹”：
+; 路径是用户自己选过的，直接铺文件当修复用。
+DirExistsWarning=no
 
 ; 输出
 OutputDir=output
@@ -59,11 +62,11 @@ MinVersion=10.0.17763
 PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=dialog
 
-; 安装/卸载前自动结束正在运行的旧版本（含 WebView2 子进程）
-CloseApplications=yes
+; 安装/卸载前自动结束正在运行的旧版本（含 WebView2 子进程）。
+; force：叫不动就直接结束，不再弹“请先关闭程序”，也不把替换动作推到重启。
+CloseApplications=force
 CloseApplicationsFilter=*.exe
 RestartApplications=no
-AppMutex=Local\DreamMusic.Shell.SingleInstance
 
 [Languages]
 ; 默认即简体中文；中文语言文件由 workflow 下载到 Inno 的 Languages 目录
@@ -116,6 +119,28 @@ var
   DeleteUserData: Boolean;
   NeedDotNet: Boolean;
   NeedWebView2: Boolean;
+
+{ ---------- 结束正在运行的旧程序 ---------- }
+{ 本程序点×是收进托盘、进程不退出，Windows 那句“请关闭”对它无效。
+   这里直接结束进程树（含 WebView2 子进程）：文件锁放开之后，
+   安装器才能原地覆盖文件，而不是把替换动作推给“下次重启”。 }
+procedure KillApp;
+var
+  R: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM "{#MyAppExeName}"', '',
+       SW_HIDE, ewWaitUntilTerminated, R);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM "DreamMusic.exe"', '',
+       SW_HIDE, ewWaitUntilTerminated, R);
+  Sleep(800);
+end;
+
+{ 复制文件之前先清场：这一步决定“覆盖安装”能不能当修复用 }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  KillApp;
+  Result := '';
+end;
 
 { ---------- 运行环境检测 ---------- }
 
@@ -292,6 +317,8 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
+    { 卸载器起手先清场：进程不退，文件就删不掉，卸完会留一个活的尾巴 }
+    KillApp;
     CleanAssociations;
     TempDir := ExpandConstant('{%TEMP}');
     DeleteFile(TempDir + '\dm-shell.log');
