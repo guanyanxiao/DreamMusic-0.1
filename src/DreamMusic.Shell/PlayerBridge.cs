@@ -96,8 +96,8 @@ public sealed class PlayerBridge : IDisposable
     // 系统媒体控制（SMTC）：把播放状态播报给 Windows，接收系统侧的按键
     private readonly MediaSession _media;
 
-    // 歌词来源顺序，页面可以整条重排。默认：内嵌歌词 → 逐字歌词(SPL) → LRC 文件 → 网络 → 自定义源
-    private List<string> _lyricOrder = ["embed", "spl", "lrc", "web", "custom"];
+    // 歌词来源顺序，页面可以整条重排。默认：内嵌歌词 → 同目录 LRC → 逐字歌词(SPL) → 网络 → 自定义源
+    private List<string> _lyricOrder = ["embed", "lrc", "spl", "web", "custom"];
     private string _customAsked = "";
     private List<string> _lyricResume = [];
 
@@ -2175,7 +2175,7 @@ private Size? _miniSize;
         _media.SetPlayback(_player.IsPlaying,
             (int)_player.Position.TotalMilliseconds,
             (int)_player.Duration.TotalMilliseconds, force: true);
-        ShellIntegration.UpdateThumbPlay(_form.Handle, _player.IsPlaying);
+        ShellIntegration.UpdateThumbPlay(_form.Handle, _player.IsPlaying);
     }
 
     /// <summary>
@@ -2282,8 +2282,8 @@ private Size? _miniSize;
     // ---------------- 歌词 ----------------
 
     /// <summary>
-    /// 找同目录同名的 .lrc（也认 .txt），按 UTF-8 读；读不出来再按 GB18030 试一次。
-    /// 找不到就回空串，让页面安静显示「还没有歌词」。
+    /// 给当前这首上歌词：内嵌 → 同目录 LRC → 逐字 SPL → 网络 → 自定义源，按用户排的顺序一级一级试。
+    /// 传进来的路径不是当前曲目就整条忽略，免得把别的歌的歌词挂到这一首身上。
     /// </summary>
     private void PushLyric(string? audioPath)
     {
@@ -2293,6 +2293,9 @@ private Size? _miniSize;
         var item = (_index >= 0 && _index < _items.Count) ? _items[_index] : null;
         var isCur = item != null && !string.IsNullOrWhiteSpace(audioPath)
                     && string.Equals(item.Path, audioPath, StringComparison.OrdinalIgnoreCase);
+
+        // 不是当前这首：直接不理，别把上一次的歌词留在页面上
+        if (!string.IsNullOrWhiteSpace(audioPath) && !isCur) return;
 
         if (!string.IsNullOrWhiteSpace(audioPath))
         {
