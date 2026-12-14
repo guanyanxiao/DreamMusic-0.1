@@ -278,7 +278,8 @@ public sealed class LyricWindow : Form
     {
         var lines = _bridge.Lyrics;
         if (lines.Count == 0) return -1;
-        var ms = _bridge.PositionMs + 80 + _bridge.LyricOffsetMs;
+        /* 提前量和前端保持同一个 60ms：两边不一致的话，桌面歌词和主界面会差一拍 */
+        var ms = _bridge.PositionMs + 60 + _bridge.LyricOffsetMs;
         var idx = -1;
         for (var i = 0; i < lines.Count; i++)
         {

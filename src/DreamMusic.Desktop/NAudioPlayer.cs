@@ -293,6 +293,9 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
         if (position < TimeSpan.Zero) position = TimeSpan.Zero;
         if (position > _reader.TotalTime) position = _reader.TotalTime;
         _reader.CurrentTime = position;
+        /* 用解码器真正落到的时间做基准：VBR MP3 会被对齐到帧边界，
+           拿请求值当基准，位置就和声音差几十毫秒。 */
+        var actual = _reader.CurrentTime;
 
         if (flush && _out != null)
         {
@@ -301,12 +304,12 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
             /* 顺序不能反：先钉基准（此刻设备一帧都还没播，字节数≈0），再放声。
                反过来先 Play 再取基准，Play 之后已经吐出去的那几十毫秒会被当成起点
                减掉，位置就永远比声音少那几十毫秒——听着就是跳完之后歌词一直慢半拍。 */
-            ResetPositionBase(position);
+            ResetPositionBase(actual);
             if (playing) _out?.Play();
             return;
         }
 
-        ResetPositionBase(position);
+        ResetPositionBase(actual);
     }
 
     // ---------------- 播放位置 ----------------
