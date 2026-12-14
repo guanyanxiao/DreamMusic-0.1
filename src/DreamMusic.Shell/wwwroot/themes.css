@@ -206,7 +206,13 @@ html body {
   grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
   gap: 10px;
   margin-top: 2px;
+  /* 网格下面紧跟着说明文字，卡片本身还有阴影和 1px 上浮；
+     这里留出空隙，别让文字顶到卡片下边框上。 */
+  margin-bottom: 12px;
 }
+/* 说明段落自带 -4px 负边距，紧跟在网格后面时会被拉回去压住卡片 */
+.theme-grid + .snote,
+.theme-grid-wrap + .snote { margin-top: 0; }
 
 .theme-card {
   position: relative;

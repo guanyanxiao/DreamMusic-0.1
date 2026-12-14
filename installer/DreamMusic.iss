@@ -240,6 +240,9 @@ var
   Missing: String;
 begin
   Result := True;
+  { 一进安装器就先清场。Inno 的“检测到程序正在运行”检查在更早的步骤里，
+     等到复制文件之前再杀就已经晚了——用户会先看到那句“请先关闭程序”。 }
+  KillApp;
   NeedDotNet := not IsDotNet8DesktopInstalled;
   NeedWebView2 := not IsWebView2Installed;
 
@@ -272,6 +275,8 @@ end;
 function InitializeUninstall: Boolean;
 begin
   Result := True;
+  { 卸载器同样是“一进来就清场”，否则卸载程序自己也会先弹“请先关闭程序” }
+  KillApp;
   DeleteUserData := True;   { 默认清理；静默卸载同样按默认处理 }
 
   if UninstallSilent or (not UserDataExists) then Exit;
