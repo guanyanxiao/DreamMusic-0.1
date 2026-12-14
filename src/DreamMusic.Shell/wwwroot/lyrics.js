@@ -339,13 +339,10 @@
       if (!li) return;
       var i = parseInt(li.dataset.i, 10);
       if (isNaN(i) || !LYRICS[i]) return;
-      var sec = LYRICS[i].t / 1000;
-      try {
-        if (window.chrome && chrome.webview) {
-          chrome.webview.postMessage({ cmd: 'seek', value: LYRICS[i].t });
-        }
-      } catch (err) {}
-      sync(LYRICS[i].t, true);
+      /* 落点要扣掉歌词偏移：显示用的是"位置 + 偏移"，照 ln.t 跳会落到相邻行 */
+      var t = Math.max(0, LYRICS[i].t - window.DMLyricOffValue());
+      window.DMSeekMs(t, true);
+      sync(t, true);
     });
 
     return els;

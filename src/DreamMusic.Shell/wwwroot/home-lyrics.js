@@ -185,8 +185,8 @@
         var all = (L && typeof L.lines === 'function') ? (L.lines() || []) : [];
         var ln = all[parseInt(row.getAttribute('data-i'), 10)];
         if (ln && typeof ln.t === 'number') {
-          try { if (window.chrome && chrome.webview) chrome.webview.postMessage({ cmd: 'seek', value: ln.t }); } catch (err) {}
-          try { if (typeof state !== 'undefined' && state) state.positionMs = ln.t; } catch (err) {}
+          /* 扣掉歌词偏移再跳，并让宿主重建输出链（flush），否则声音会先照旧唱一段 */
+          window.DMSeekMs(Math.max(0, ln.t - window.DMLyricOffValue()), true);
           return;
         }
       }

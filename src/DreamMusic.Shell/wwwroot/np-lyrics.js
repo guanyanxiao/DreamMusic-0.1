@@ -589,10 +589,8 @@
     var lines = (L && typeof L.lines === 'function') ? (L.lines() || []) : [];
     var ln = lines[i];
     if (!ln || typeof ln.t !== 'number') return;
-    try {
-      if (window.chrome && chrome.webview) chrome.webview.postMessage({ cmd: 'seek', value: ln.t });
-    } catch (e) {}
-    try { if (typeof state !== 'undefined' && state) state.positionMs = ln.t; } catch (e) {}
+    /* 扣掉歌词偏移再跳，并让宿主重建输出链（flush） */
+    window.DMSeekMs(Math.max(0, ln.t - window.DMLyricOffValue()), true);
     userOff = 0;
     userUntil = 0;
     lastKey = '';

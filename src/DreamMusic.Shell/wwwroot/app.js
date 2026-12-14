@@ -35,6 +35,10 @@ const state = {
   clockSlewAt: 0,
   clockSlewDur: 0,
   clockGate: 0,
+  /* 跳转守卫：落点位置 + 守卫截止时刻。宿主要在跳转后重建输出链（100~400ms），
+     这段时间里到达的位置都是"跳转前"发出来的，不能拿它重锚。 */
+  seekTarget: 0,
+  seekUntil: 0,
 };
 
 /* 当前播放位置：两次宿主推送之间按墙钟和倍速往前推，否则歌词永远停在上一帧。
@@ -72,7 +76,9 @@ window.DMPosMs = function () {
     var k = Math.min(1, (now - s.clockSlewAt) / s.clockSlewDur);
     t += s.clockSlew * k;
     if (k >= 1) {
-      s.clockBase += s.clockSlew;
+      /* 用算出来的位置回写锚点：以前只把 slew 加进 base、把 clockAt 拨到 now，
+         等于把"上次锚定到现在"这段流逝的时间扔掉了，平滑结束那一下歌词会倒退。 */
+      s.clockBase = t;
       s.clockAt = now;
       s.clockSlew = 0;
     }
@@ -80,6 +86,29 @@ window.DMPosMs = function () {
   if (t < 0) t = 0;
   if (s.durationMs && t > s.durationMs) t = s.durationMs;
   return t;
+};
+
+/* 跳转后的统一锚定：时钟钉在落点，并开 1.5 秒守卫。守卫期内宿主排队发出来的
+   "跳转前位置"一律丢弃——不丢的话 DMClockApply 会把它当成真实位置重锚，
+   歌词先弹回旧位置再跳回来，看着就是点了进度条歌词跟不上声音。 */
+function armSeek(ms) {
+  var s = state;
+  var now = performance.now();
+  s.positionMs = ms;
+  s.clockBase = ms;
+  s.clockAt = now;
+  s.clockSlew = 0;
+  s.clockGate = now + 240;   // 宿主重建输出链期间不按墙钟推算，只认它报回来的位置
+  s.seekTarget = ms;
+  s.seekUntil = now + 1500;
+}
+
+/* 统一跳转入口：两条进度条和三处歌词行点击都走这里。
+   flush = true 让宿主扔掉缓冲里跳转前的旧声音、重建输出链。 */
+window.DMSeekMs = function (ms, flush) {
+  if (!(ms >= 0)) return;
+  armSeek(ms);
+  send('seek', { value: Math.round(ms), flush: !!flush });
 };
 
 /* 歌词偏移校准：全局一份，单曲可按文件路径覆盖；正数延后、负数提前。
@@ -1329,6 +1358,11 @@ if (host) {
         renderProgress();
         break;
       case 'pos':
+        /* 守卫期内，和落点差 400ms 以上的位置是跳转前排队的旧消息，丢掉；
+           贴近落点的位置一到就正常接管（守卫提前失效也不用等满 1.5 秒）。 */
+        if (state.seekUntil && performance.now() < state.seekUntil
+            && Math.abs(m.positionMs - state.seekTarget) > 400) break;
+        state.seekUntil = 0;
         /* 正在拖进度条时，别用宿主回推的位置盖掉手指的位置——一盖歌词就"跳回去"，
            看着像跟不上。松手后自然接管。 */
         state.durationMs = m.durationMs;
@@ -1404,14 +1438,7 @@ let seekPending = -1;
 const seekTo = (clientX, immediate) => {
   const r = el.seek.getBoundingClientRect();
   const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
-  state.positionMs = ratio * state.durationMs;
-  /* 位置被我们改写了，音频时钟锚点也必须跟着改成"现在"，
-     否则下一次按墙钟外推会用跳转前的旧锚点，歌词先朝旧位置跑一截。 */
-  state.clockBase = state.positionMs;
-  state.clockAt = performance.now();
-  state.clockSlew = 0;
-  /* 宿主重建输出链要一两百毫秒，这期间不推算，等它把真实位置报回来 */
-  state.clockGate = performance.now() + 240;
+  armSeek(ratio * state.durationMs);
   snake?.setHead(ratio);   // 拖动时浪头跟手，不等宿主回推
   npSnake?.setHead(ratio);
   renderProgress();
@@ -2570,11 +2597,7 @@ const npSeekTo = (clientX, immediate) => {
   if (!state.durationMs) return;
   const r = npSeek.getBoundingClientRect();
   const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
-  state.positionMs = ratio * state.durationMs;
-  state.clockBase = state.positionMs;
-  state.clockAt = performance.now();
-  state.clockSlew = 0;
-  state.clockGate = performance.now() + 240;
+  armSeek(ratio * state.durationMs);
   npSnake?.setHead(ratio);   // 现在播放页拖进度时浪头跟手
   syncNowPlaying();
   /* 和主进度条同一套节流：拖动中 90ms 发一条，松手补终值并重建输出链 */
