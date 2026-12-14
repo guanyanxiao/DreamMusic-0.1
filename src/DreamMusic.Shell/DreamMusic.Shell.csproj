@@ -51,6 +51,11 @@
     <Compile Include="..\DreamMusic.Desktop\NAudioAudioDiagnosticsAnalyzer.cs" Link="Audio\NAudioAudioDiagnosticsAnalyzer.cs" />
   </ItemGroup>
 
+  <!-- 第三方许可声明：随程序进输出目录，安装器会一起打包到安装目录 -->
+  <ItemGroup>
+    <None Include="..\..\THIRD-PARTY-NOTICES.txt" Link="THIRD-PARTY-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <None Update="wwwroot\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

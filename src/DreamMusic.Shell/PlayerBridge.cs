@@ -548,6 +548,10 @@ public sealed class PlayerBridge : IDisposable
                 case "open-url":
                     OpenUrl(root.TryGetProperty("url", out var ou) ? ou.GetString() : null);
                     break;
+                case "open-notices":
+                    // 关于页「查看」：打开安装目录里的第三方许可声明
+                    OpenNotices();
+                    break;
                 case "prefs":
                     SetPrefs(root);
                     break;
@@ -807,6 +811,21 @@ private Size? _miniSize;
         catch (Exception ex)
         {
             Log("open-url: " + ex.Message);
+        }
+    }
+
+    /// <summary>打开安装目录里的第三方许可声明（关于页「查看」）。文件不在就什么也不做。</summary>
+    private void OpenNotices()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "THIRD-PARTY-NOTICES.txt");
+        if (!File.Exists(path)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Log("open-notices: " + ex.Message);
         }
     }
 

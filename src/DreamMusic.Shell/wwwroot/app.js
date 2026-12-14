@@ -3709,7 +3709,7 @@ function viewSettings() {
 
     <section class="sgroup" data-sg="about">
       <h2>运行时与第三方</h2>
-      <p class="snote">全部第三方均为 MIT、微软允许再分发的运行时或 SIL OFL 字体。前两项是运行必需，本机没装的话点右边按钮去官网装，本程序不会自动下载或静默安装。</p>
+      <p class="snote">全部第三方均为 MIT、LGPL-2.1、微软允许再分发的运行时或 SIL OFL 字体。前两项是运行必需，本机没装的话点右边按钮去官网装，本程序不会自动下载或静默安装。</p>
       <div class="srow"><span>.NET 8 桌面运行时</span>
         <span class="sdimb">MIT · 没装就打不开程序</span>
         <button class="btn" data-act="open-ext" data-url="https://dotnet.microsoft.com/download/dotnet/8.0">官方下载</button>
@@ -3719,7 +3719,12 @@ function viewSettings() {
         <button class="btn" data-act="open-ext" data-url="https://developer.microsoft.com/microsoft-edge/webview2/">官方下载</button>
       </div>
       <div class="srow"><span>NAudio 2.2.1</span><span class="sdimb">MIT · 音频解码与输出 · 已内置</span></div>
+      <div class="srow"><span>TagLibSharp 2.3.0</span><span class="sdimb">LGPL-2.1 · 读标签与内嵌封面 · 已内置，可用官方 DLL 替换</span></div>
       <div class="srow"><span>DM Sans / Playfair Display</span><span class="sdimb">SIL OFL 1.1 · 界面字体 · 已内置</span></div>
+      <div class="srow"><span>许可全文</span>
+        <span class="sdimb">安装目录 THIRD-PARTY-NOTICES.txt</span>
+        <button class="btn" data-act="open-notices">查看</button>
+      </div>
     </section>
       </div>
     </div>`;
@@ -4154,6 +4159,7 @@ $('#viewRoot').addEventListener('click', (e) => {
   if (a === 'win-assoc') { send('win-assoc', { action: 'register' }); return modeToast('已打开默认应用页：点「设置默认值」→ 勾选音频格式 → 保存'); }
   if (a === 'win-unassoc') { send('win-assoc', { action: 'remove' }); return; }
   if (a === 'win-defaults') { send('win-open-defaults'); return; }
+  if (a === 'open-notices') { send('open-notices'); return; }
   if (a === 'dupes') { send('dupes'); return modeToast('正在比对重复文件…'); }
   if (a === 'go-stats') { return goView('stats'); }
   if (a === 'preset-export') {
