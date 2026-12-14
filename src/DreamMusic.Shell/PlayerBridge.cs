@@ -908,7 +908,8 @@ private Size? _miniSize;
                     return;
                 }
             }
-            PlayAt(0);
+            // 刚装好、第一次扫出曲库时不要自己出声：把第一首摆上播放条，等用户按播放
+            PlayAt(0, autoplay: false);
         }
         else
             PushState();
@@ -991,12 +992,12 @@ private Size? _miniSize;
         }
     }
 
-    private void PlayAt(int index, bool fromHistory = false)
+    private void PlayAt(int index, bool fromHistory = false, bool autoplay = true)
     {
         if (index < 0 || index >= _items.Count) return;
         if (index == _index && _player.Duration > TimeSpan.Zero)
         {
-            if (!_player.IsPlaying) _player.Play();
+            if (autoplay && !_player.IsPlaying) _player.Play();
             SyncTick();
             PushState();
             return;
@@ -1012,7 +1013,7 @@ private Size? _miniSize;
         try
         {
             _player.Load(item.Path);
-            _player.Play();
+            if (autoplay) _player.Play();
         }
         catch (Exception ex)
         {
@@ -1034,7 +1035,7 @@ private Size? _miniSize;
 
         SetVolume(_volume);
         _badStreak = 0;           // 这首放出来了，连续失败计数归零
-        _stats.Touch(item.Path, item.Info.Title, item.Info.Artist);   // 听歌统计：这首开播一次
+        if (autoplay) _stats.Touch(item.Path, item.Info.Title, item.Info.Artist);   // 听歌统计：真出声了才算听过
         _lastTickUtc = DateTime.UtcNow;                                // 切歌那一拍别把间隔算进时长
         _lyrics.Clear();          // 先清掉上一首的，免得桌面歌词条闪一下旧词
         if (_abA >= 0 || _abB >= 0) { _abA = -1; _abB = -1; PushFx(); }   // A-B 是按当前这首记的，换歌即作废
