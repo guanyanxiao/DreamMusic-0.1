@@ -885,6 +885,11 @@ body.light:not([data-profile="clear"]) #nowPlaying[data-lyreffect="both"] .npl.i
 
 /* 歌词面板（图2 那种右侧歌词栏）：独立侧栏，主舞台整体左让 */
 #nowPlaying .np__main { position: relative; }
+
+/* 底部安全边：盘/海报这些模式里 .np__side 会被压到和容器底部严丝合缝，
+   而 .np__main 是 overflow:hidden，最下面那排控制键的绿色圆按钮底边
+   正好压在裁切线上被削掉一两个像素。留一道底边距，谁也别再贴边。 */
+#nowPlaying .np__main { padding-bottom: clamp(10px, 2vh, 18px) !important; }
 .np__drawer {
   position: absolute;
   right: 0;
