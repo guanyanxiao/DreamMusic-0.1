@@ -25,6 +25,30 @@
   var lastKey = '';
   var lastTy = '';
 
+  /* 共用帧循环：三个歌词面板都挂这里，可见时按屏幕刷新率跑，
+     最小化/隐藏时 rAF 自动停（只解析音频，不做渲染），回来再续上。
+     省电档降到 20fps。返回注销函数，面板关闭时摘掉。 */
+  var frameFns = [];
+  var frameOn = false;
+  function frameRun() {
+    if (document.hidden || !frameFns.length) { frameOn = false; return; }
+    for (var i = 0; i < frameFns.length; i++) frameFns[i]();
+    if (document.body.classList.contains('perf-lite')) setTimeout(frameRun, 50);
+    else requestAnimationFrame(frameRun);
+  }
+  function frameStart() {
+    if (!frameOn && !document.hidden && frameFns.length) { frameOn = true; requestAnimationFrame(frameRun); }
+  }
+  window.DMFrameLoop = function (fn) {
+    frameFns.push(fn);
+    frameStart();
+    return function () {
+      var i = frameFns.indexOf(fn);
+      if (i >= 0) frameFns.splice(i, 1);
+    };
+  };
+  document.addEventListener('visibilitychange', frameStart);
+
   /* ------------------------------------------------------------------
      LRC 解析
      ------------------------------------------------------------------ */
@@ -555,19 +579,18 @@
     }
     sync(posMs(), true);
 
-    if (timer) clearInterval(timer);
-    timer = setInterval(function () {
+    if (timer) timer();
+    timer = window.DMFrameLoop(function () {
       if (!isOpen) return;
-      /* 省电档：主窗口收起来了，全屏歌词跟着停刷，回来时这道定时器还在，自然恢复 */
+      /* 省电档：主窗口收起来了，全屏歌词跟着停刷，回来时帧循环还在，自然恢复 */
       if (document.body.classList.contains('perf-lite')) return;
       var tt = track();
       setHeader(tt);
-      var p = posMs();
-      sync(p);
+      sync(posMs());
       var playing = false;
       try { playing = !!(typeof state === 'object' && state && (state.playing || state.isPlaying)); } catch (e) {}
       els.root.classList.toggle('is-playing', playing);
-    }, 60);
+    });
   }
 
   function close() {
@@ -575,7 +598,7 @@
     isOpen = false;
     els.root.classList.remove('is-open');
     document.body.style.overflow = '';
-    if (timer) { clearInterval(timer); timer = null; }
+    if (timer) { timer(); timer = null; }
   }
 
   /* ------------------------------------------------------------------

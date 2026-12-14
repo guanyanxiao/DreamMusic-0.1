@@ -645,7 +645,7 @@
     }, true);
   })();
 
-  setInterval(paint, 60);
+  window.DMFrameLoop(paint);
 
   /* 播放页自己的字体下拉：宿主发来过一次字体表就填上 */
   try {

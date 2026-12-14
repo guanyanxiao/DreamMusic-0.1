@@ -165,7 +165,7 @@
     list = document.getElementById('hlyricList');
     if (!box || !list) return;
 
-    setInterval(paint, 60);
+    window.DMFrameLoop(paint);
     paint();
 
     /* 窗口改宽改窄、切换歌词对齐，可用宽度都变了，要重新量一遍字号 */
