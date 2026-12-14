@@ -3722,7 +3722,7 @@ function viewSettings() {
       <div class="srow"><span>DM Sans / Playfair Display</span><span class="sdimb">SIL OFL 1.1 · 界面字体 · 已内置</span></div>
     </section>
 
-    <p class="snote"><button class="textlink" data-act="open-notices">声明</button></p>
+    <p class="snote snote--center" data-sg="about"><button class="textlink" data-act="open-notices">声明</button></p>
       </div>
     </div>`;
 }

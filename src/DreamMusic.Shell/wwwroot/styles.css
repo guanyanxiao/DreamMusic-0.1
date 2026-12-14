@@ -1798,6 +1798,8 @@ body[data-seekfx="wave"] .np__snake { display: block; }
   color: var(--ink-3);
   max-width: 640px;
 }
+/* 卡片下方单独的居中文字入口（关于页的「声明」） */
+.snote--center { margin-top: 18px; max-width: none; text-align: center; }
 .skeys {
   display: flex;
   align-items: center;
