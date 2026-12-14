@@ -36,6 +36,9 @@ public sealed class PlayerBridge : IDisposable
     private static readonly string[] SupportedExtensions =
         [".mp3", ".flac", ".wav", ".m4a", ".aac", ".wma", ".aiff"];
 
+    /// <summary>程序集里的版本号，源头是 csproj 的 &lt;Version&gt;，界面「关于」直接显示它。</summary>
+    private static readonly string AppVersion = Application.ProductVersion;
+
     private readonly ShellWindow _form;
     private readonly string[] _startupArgs;
     private readonly WebView2 _web = new() { Dock = DockStyle.Fill };
@@ -382,6 +385,7 @@ public sealed class PlayerBridge : IDisposable
                     PushFonts();
                     var tFonts = swReady.ElapsedMilliseconds;
                     PushWinState();
+                    Post(new { type = "ver", v = AppVersion });
                     Log($"ready: PushAll={tPushAll} prefs={tPrefs - tPushAll} fonts={tFonts - tPrefs} win={swReady.ElapsedMilliseconds - tFonts}");
                     LoadStartupArgs();
                     MaybeAutoRegister();

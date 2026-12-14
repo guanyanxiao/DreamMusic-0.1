@@ -1258,6 +1258,10 @@ if (host) {
         if (currentView === 'stats') renderView('stats');
         refreshMetaStats();
         break;
+      case 'ver':
+        /* 版本号由宿主从程序集读出来，界面不再手抄一份 */
+        appVersion = m.v || '';
+        break;
       case 'winstate':
         winState = m;
         {
@@ -2245,6 +2249,8 @@ let prefs = { closeToTray: true, preventSleep: true, autoStart: false, scanOnSta
 
 /* Windows 集成现状：宿主推上来的（关联了几种格式、系统媒体控制通不通） */
 let winState = null;
+/* 版本号占位，ready 时由宿主推上来 */
+let appVersion = '';
 // 宿主推过来的设置/集成状态，内容没变就不重绘设置页（重绘会打断侧栏拖拽）
 let lastPrefsSig = '';
 let lastWinSig = '';
@@ -3776,7 +3782,7 @@ function viewSettings() {
 
     <section class="sgroup" data-sg="about">
       <h2>关于</h2>
-      <div class="srow"><span>版本</span><b>梦之音乐 1.0 · 内核 NAudio + WebView2</b></div>
+      <div class="srow"><span>版本</span><b>${appVersion ? `梦之音乐 v${appVersion}` : '梦之音乐'} · 内核 NAudio + WebView2</b></div>
       <div class="srow"><span>界面参考</span><span class="sdimb">界面交互与样式参照过第三方应用，未参考复制源码</span></div>
     </section>
 
