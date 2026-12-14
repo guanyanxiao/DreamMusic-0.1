@@ -176,10 +176,16 @@
     ctx.stroke();
   }
 
+  var specSkip = false;
   function frame() {
     /* 省电档：主窗口收起来了，频谱没人看，彻底停掉 rAF，回来时 start() 会重新拉起来 */
     if (document.body.classList.contains('perf-lite')) { raf = 0; return; }
     raf = requestAnimationFrame(frame);
+    /* 自动降档/省电分级：隔帧画，频谱帧率减半 */
+    if (document.body.classList.contains('perf-down') || document.body.classList.contains('perf-eco')) {
+      specSkip = !specSkip;
+      if (specSkip) return;
+    }
     if (!W || !H) return;
 
     var acc = accent();

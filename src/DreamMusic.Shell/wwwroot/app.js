@@ -150,6 +150,35 @@ window.DMLyricOff = {
   }
 };
 
+/* 漂移自检：每 5 秒比一次本地外推与宿主真实位置。
+   斜率偏离 >0.5% 连续两次（持续 10 秒的真漂移），或绝对偏移 >150ms 就重锚，
+   单发的斜率抖动不重锚，避免健康时钟被反复打断。 */
+let driftLast = null;
+let slopeStreak = 0;
+setInterval(function () {
+  if (dragging || npDragging || !state.playing) return;
+  var now = performance.now();
+  var local = window.DMPosMs();
+  var host = state.positionMs;
+  var slopeBad = false;
+  if (driftLast) {
+    var dl = local - driftLast.local, dh = host - driftLast.host;
+    if (dh > 500 && Math.abs(dl - dh) / dh > 0.005) slopeBad = true;
+  }
+  driftLast = { local: local, host: host };
+  if (slopeBad) slopeStreak++;
+  else slopeStreak = 0;
+  var off = local - host;
+  if (slopeStreak >= 2 || Math.abs(off) > 150) {
+    var wasSlope = slopeStreak >= 2;
+    state.clockBase = host;
+    state.clockAt = now;
+    state.clockSlew = 0;
+    slopeStreak = 0;
+    send('log', { msg: 'lyric clock re-anchor off=' + Math.round(off) + 'ms slopeBad=' + wasSlope });
+  }
+}, 5000);
+
 const el = {
   body: document.body,
   heroTitle: $('#heroTitle'),

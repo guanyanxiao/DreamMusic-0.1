@@ -3683,3 +3683,35 @@ body.perf-lite .panel,
 body.perf-lite .player {
   box-shadow: none !important;
 }
+
+/* ---------------- 自动降档 / 省电分级（body.perf-down, body.perf-eco） ----------------
+   跟 perf-lite 的区别：应用还在前台，只撤合成阶段最贵的模糊/阴影，不冻结动画。 */
+body.perf-down *,
+body.perf-down *::before,
+body.perf-down *::after,
+body.perf-eco *,
+body.perf-eco *::before,
+body.perf-eco *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+body.perf-down *,
+body.perf-down *::before,
+body.perf-down *::after,
+body.perf-eco *,
+body.perf-eco *::before,
+body.perf-eco *::after {
+  filter: none !important;
+}
+body.perf-down .hero-cover__art,
+body.perf-down .hero-cover .mini,
+body.perf-down .card,
+body.perf-down .panel,
+body.perf-down .player,
+body.perf-eco .hero-cover__art,
+body.perf-eco .hero-cover .mini,
+body.perf-eco .card,
+body.perf-eco .panel,
+body.perf-eco .player {
+  box-shadow: none !important;
+}

@@ -27,13 +27,48 @@
 
   /* 共用帧循环：三个歌词面板都挂这里，可见时按屏幕刷新率跑，
      最小化/隐藏时 rAF 自动停（只解析音频，不做渲染），回来再续上。
-     省电档降到 20fps。返回注销函数，面板关闭时摘掉。 */
+     省电档/省电分级降到 20fps。返回注销函数，面板关闭时摘掉。 */
   var frameFns = [];
   var frameOn = false;
-  function frameRun() {
-    if (document.hidden || !frameFns.length) { frameOn = false; return; }
+  var frameLast = 0;
+  var frameDts = [];        // 最近 60 帧耗时
+  var downSince = 0, upSince = 0;
+
+  function frameP90() {
+    var a = frameDts.slice().sort(function (x, y) { return x - y; });
+    return a[Math.floor(a.length * 0.9)];
+  }
+
+  /* 自动分级：p90 帧耗时 >24ms 持续 2 秒降档，恢复到 <17ms 持续 2 秒升回 */
+  function frameWatch(dt) {
+    if (dt > 200) return;                  // 调试器/断点造成的长帧不参与
+    frameDts.push(dt);
+    if (frameDts.length < 60) return;
+    var b = document.body;
+    var now = performance.now();
+    var p90 = frameP90();
+    if (b.classList.contains('perf-down')) {
+      if (p90 < 17) {
+        if (!upSince) upSince = now;
+        else if (now - upSince > 2000) { b.classList.remove('perf-down'); upSince = 0; downSince = 0; }
+      } else upSince = 0;
+    } else if (b.dataset.perf === 'auto') {
+      if (p90 > 24) {
+        if (!downSince) downSince = now;
+        else if (now - downSince > 2000) { b.classList.add('perf-down'); downSince = 0; upSince = 0; }
+      } else downSince = 0;
+    }
+    frameDts.length = 0;
+  }
+
+  function frameRun(ts) {
+    if (document.hidden || !frameFns.length) { frameOn = false; frameLast = 0; return; }
+    var dt = frameLast ? ts - frameLast : 16;
+    frameLast = ts;
     for (var i = 0; i < frameFns.length; i++) frameFns[i]();
-    if (document.body.classList.contains('perf-lite')) setTimeout(frameRun, 50);
+    frameWatch(dt);
+    var b = document.body;
+    if (b.classList.contains('perf-lite') || b.classList.contains('perf-eco')) setTimeout(frameRun, 50);
     else requestAnimationFrame(frameRun);
   }
   function frameStart() {

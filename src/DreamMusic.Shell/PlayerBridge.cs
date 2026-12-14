@@ -518,6 +518,9 @@ public sealed class PlayerBridge : IDisposable
                 case "lyricOffset":
                     _lyricOffset = (int)ReadNumber(root, "value");
                     break;
+                case "log":
+                    if (root.TryGetProperty("msg", out var lm)) Log(lm.GetString() ?? "");
+                    break;
                 case "lyric-custom":
                     // 页面上的自定义歌词源找到了内容（或明确没有），交回宿主走同一条出口
                     OnCustomLyric(root);

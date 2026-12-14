@@ -16,6 +16,7 @@
   var DEFAULTS = {
     contrast: 'auto',      /* auto | normal | high */
     vfx: 'auto',           /* auto | full | reduced */
+    perf: 'auto',          /* auto | high | eco 性能分级 */
     scale: 100,            /* 70 ~ 150 */
     seek: 'none',          /* none | wave | shake | flow | glow | flowshake */
     waveRainbow: true,     /* 蛇形波浪是否走七彩流光 */
@@ -114,6 +115,10 @@
     b.dataset.contrast = s.contrast;
     b.dataset.vfx = v;
     b.dataset.vfxUser = s.vfx;
+    b.dataset.perf = s.perf;
+    b.classList.toggle('perf-eco', s.perf === 'eco');
+    /* 手动选档后自动降档标记先摘掉，auto 档由帧循环自己再判 */
+    if (s.perf !== 'auto') b.classList.remove('perf-down');
     b.dataset.seekfx = s.seek;
     b.dataset.seekrainbow = s.waveRainbow ? 'on' : 'off';
     b.dataset.karaoke = s.karaoke ? 'on' : 'off';
@@ -192,6 +197,12 @@
           segAct('exp:vfx', 'reduced', '精简', s.vfx === 'reduced') + '</div></div>' +
       '<p class="snote">完整＝模糊、玻璃、光晕和氛围动画全开；精简＝每个表面都按平面画，不模糊也不发光。' +
         '自动的真假取决于这台机器给不给背景模糊，现在判成「' + (resolvedVfx() === 'full' ? '完整' : '精简') + '」。</p>' +
+
+      '<div class="srow srow--top"><span>性能分级</span>' +
+        '<div class="seg">' + segAct('exp:perf', 'auto', '自动', s.perf === 'auto') +
+          segAct('exp:perf', 'high', '高画质', s.perf === 'high') +
+          segAct('exp:perf', 'eco', '省电', s.perf === 'eco') + '</div></div>' +
+      '<p class="snote">自动＝实测帧耗时，连续掉帧就关模糊阴影、频谱降帧；高画质不自动降级；省电＝20fps 并停掉模糊阴影。</p>' +
 
       '<div class="srow"><span>界面缩放</span>' +
         '<div class="stepper">' +
@@ -315,7 +326,7 @@
 
   function set(key, val) {
     if (key === 'lyrcolor') key = 'lyrColor';
-    if (key === 'contrast' || key === 'vfx' || key === 'seek' || key === 'cover' || key === 'lyrColor') {
+    if (key === 'contrast' || key === 'vfx' || key === 'perf' || key === 'seek' || key === 'cover' || key === 'lyrColor') {
       s[key] = val;
     } else if (key === 'scale') {
       if (val === '+' || val === '-') {
