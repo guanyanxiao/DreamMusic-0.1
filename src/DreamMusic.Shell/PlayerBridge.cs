@@ -3077,13 +3077,15 @@ private Size? _miniSize;
         // 先跟系统断开，免得退出后媒体卡片上还挂着一首永远播不完的歌
         _media.Dispose();
 
-        if (_lyricWindow is { IsDisposed: false })
-        {
-            _lyricWindow.StopTracking();
-            _lyricWindow.Close();
-            _lyricWindow.Dispose();
-        }
+        // Close() 会触发 FormClosed，那个回调会把 _lyricWindow 置空，所以先抓本地引用；
+        // 另外 Close 本身就会 Dispose 窗体，不用再补一刀
+        var lyric = _lyricWindow;
         _lyricWindow = null;
+        if (lyric is { IsDisposed: false })
+        {
+            lyric.StopTracking();
+            lyric.Close();
+        }
 
         _player.Dispose();
         _web.Dispose();
