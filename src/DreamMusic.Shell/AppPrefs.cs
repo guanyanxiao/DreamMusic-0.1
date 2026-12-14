@@ -10,8 +10,11 @@ namespace DreamMusic.Shell;
 /// </summary>
 public sealed class AppPrefs
 {
-    /// <summary>点最小化时收进托盘而不是留在任务栏。默认开。</summary>
-    public bool MinimizeToTray { get; set; } = true;
+    /// <summary>
+    /// 点关闭（×）主窗口时：true 收进托盘继续放，false 直接退出程序。
+    /// 跟最小化无关——最小化永远是收进任务栏。默认开。
+    /// </summary>
+    public bool CloseToTray { get; set; } = true;
 
     /// <summary>播放时告诉系统别进入睡眠。默认开。</summary>
     public bool PreventSleep { get; set; } = true;

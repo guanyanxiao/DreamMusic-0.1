@@ -4,7 +4,6 @@ using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Win32;
-using Windows.UI.StartScreen;
 
 namespace DreamMusic.Shell.Win;
 
@@ -41,6 +40,33 @@ internal static class ShellIntegration
     public static void SetAumid()
     {
         try { SetCurrentProcessExplicitAppUserModelID(Aumid); } catch { }
+        // 名字要在系统第一次来问之前就写好，所以跟 AUMID 一起设
+        RegisterAumidName();
+    }
+
+    /// <summary>
+    /// 把 AUMID 跟"梦之音乐"这个名字绑起来。
+    /// 系统媒体卡片（音量键弹出那块）标题上写什么，查的就是
+    /// HKCU\Software\Classes\AppUserModelId\&lt;AUMID&gt; 里的 DisplayName；
+    /// 没这一条，就算 SMTC 里的歌名歌手都对，上面照样写"未知应用"——酷狗能显示名字就是因为它注册过。
+    /// 必须在创建 SMTC 之前写好。
+    /// </summary>
+    public static void RegisterAumidName()
+    {
+        try
+        {
+            using var k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\AppUserModelId\" + Aumid);
+            if (k == null) return;
+            k.SetValue("DisplayName", "梦之音乐", RegistryValueKind.String);
+            // 媒体卡片左上角的小图标，指到 exe 自己身上（取它的第 0 个图标）
+            k.SetValue("IconUri", ExePath, RegistryValueKind.String);
+            k.SetValue("IconBackgroundColor", "0", RegistryValueKind.String);
+            Log("aumid: display name registered");
+        }
+        catch (Exception ex)
+        {
+            Log("aumid: register failed - " + ex.Message);
+        }
     }
 
     private static string ExePath => Application.ExecutablePath;
@@ -69,6 +95,9 @@ internal static class ShellIntegration
                     using (var play = prog?.CreateSubKey(@"shell\play\command"))
                         play?.SetValue("", $"\"{ExePath}\" \"%1\"");
                     prog?.SetValue("FriendlyTypeName", "梦之音乐 音频文件");
+                    // 跳转列表（AppendCategory）要求：用了显式 AUMID 的话，文件类型注册里必须写明它，
+                    // 否则系统一律回 0x80040F03「找不到本应用的文件类型注册」
+                    prog?.SetValue("AppUserModelID", Aumid);
                 }
 
                 foreach (var ext in Exts)
@@ -97,6 +126,8 @@ internal static class ShellIntegration
                         foreach (var ext in Exts) types?.SetValue(ext, "");
                     app?.SetValue("FriendlyAppName", "梦之音乐");
                     app?.SetValue("ApplicationName", "梦之音乐");
+                    // 同上：注册里带上 AUMID，系统才认得出这些类型归我们管
+                    app?.SetValue("AppUserModelID", Aumid);
                 }
             }
 
@@ -219,31 +250,54 @@ internal static class ShellIntegration
         }
     }
 
-    // ---------------- 跳转列表 ----------------
-
-    public static async void ApplyJumpList(IEnumerable<(string path, string title)> recent)
+    /// <summary>
+    /// 右键任务栏图标 →「最近播放」。每行前面的小图标是那首歌的封面，
+    /// 没封面的才退回应用图标（纸飞机）。具体怎么落盘交给 JumpListBuilder。
+    ///
+    /// 但系统只在"本应用就是这些音频文件的默认打开程序"时才允许自定义类别（否则 AppendCategory 回
+    /// 0x80040F03）。这台机器上 mp3 的默认程序是酷狗，所以大概率走下面的兜底：
+    /// 兜底列表能点、能播，只是每条前面是应用图标而已。
+    /// </summary>
+    public static void ApplyJumpList(IEnumerable<(string path, string title, byte[]? cover)> recent)
     {
+        var list = recent.ToList();
+        bool ok;
         try
         {
-            var list = await JumpList.LoadCurrentAsync();
-            list.SystemGroupKind = JumpListSystemGroupKind.None;
-            list.Items.Clear();
-            foreach (var (path, title) in recent.Take(7))
-            {
-                if (string.IsNullOrWhiteSpace(path)) continue;
-                var item = JumpListItem.CreateWithArguments($"\"{path}\"", title ?? System.IO.Path.GetFileNameWithoutExtension(path));
-                item.GroupName = "最近播放";
-                item.Description = title ?? "";
-                list.Items.Add(item);
-            }
-            await list.SaveAsync();
-            Log("jumplist: saved " + list.Items.Count);
+            ok = JumpListBuilder.Apply(Aumid, list, ExePath);
         }
         catch (Exception ex)
         {
             Log("jumplist: failed - " + ex.Message);
+            ok = false;
+        }
+        if (!ok) ApplyJumpListFallback(list);
+    }
+
+    private static async void ApplyJumpListFallback(List<(string path, string title, byte[]? cover)> recent)
+    {
+        try
+        {
+            var list = await Windows.UI.StartScreen.JumpList.LoadCurrentAsync();
+            list.SystemGroupKind = Windows.UI.StartScreen.JumpListSystemGroupKind.None;
+            list.Items.Clear();
+            foreach (var (path, title, _) in recent.Take(7))
+            {
+                if (string.IsNullOrWhiteSpace(path)) continue;
+                var item = Windows.UI.StartScreen.JumpListItem.CreateWithArguments("\"" + path + "\"", title);
+                item.GroupName = "最近播放";
+                list.Items.Add(item);
+            }
+            await list.SaveAsync();
+            Log("jumplist: winrt fallback ok");
+        }
+        catch (Exception ex)
+        {
+            Log("jumplist: winrt fallback failed - " + ex.Message);
         }
     }
+
+    internal static void LogPublic(string s) => Log(s);
 
     // ---------------- 任务栏缩略图按钮 ----------------
 
@@ -348,7 +402,7 @@ internal static class ShellIntegration
     /// <summary>自己画 16×16 的白色符号：不依赖任何外部图标资源。</summary>
     private static IntPtr DrawGlyph(GlyphKind kind)
     {
-        const int S = 32;
+        const int S = 44;
         using var bmp = new Bitmap(S, S);
         using (var g = Graphics.FromImage(bmp))
         {

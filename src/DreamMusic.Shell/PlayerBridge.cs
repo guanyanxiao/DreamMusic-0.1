@@ -212,7 +212,7 @@ public sealed class PlayerBridge : IDisposable
         _startupArgs = startupArgs;
         _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
         _form.Controls.Add(_web);
-        _form.MinimizeToTray = _prefs.MinimizeToTray;
+        _form.CloseToTray = _prefs.CloseToTray;
         _player.Ended += (_, _) => _ui.Post(_ => OnEnded(), null);
         _tick.Tick += (_, _) => OnTick();
         _sleepTimer.Tick += (_, _) => CheckSleep();
@@ -606,7 +606,7 @@ private void PushPrefs()
     Post(new
     {
         type = "prefs",
-        minimizeToTray = _prefs.MinimizeToTray,
+        closeToTray = _prefs.CloseToTray,
         preventSleep = _prefs.PreventSleep,
         scanOnStart = _prefs.ScanOnStart,
         resumeOnStart = _prefs.ResumeOnStart,
@@ -629,7 +629,7 @@ private static bool JsonBool(JsonElement obj, string name)
 }
 
 /// <summary>
-/// 页面改开关：{cmd:"prefs", patch:{minimizeToTray:true}}。
+/// 页面改开关：{cmd:"prefs", patch:{closeToTray:true}}。
 /// 改完一律回推一次真实状态，页面按回推值渲染，不信自己点的那个值。
 /// </summary>
 private void SetPrefs(JsonElement root)
@@ -643,12 +643,15 @@ private void SetPrefs(JsonElement root)
     var changed = false;
     var notes = new List<string>();
 
-    if (patch.TryGetProperty("minimizeToTray", out _))
+    if (patch.TryGetProperty("closeToTray", out _) || patch.TryGetProperty("minimizeToTray", out _))
     {
-        _prefs.MinimizeToTray = JsonBool(patch, "minimizeToTray");
-        _form.MinimizeToTray = _prefs.MinimizeToTray;
+        var want = patch.TryGetProperty("closeToTray", out _)
+            ? JsonBool(patch, "closeToTray")
+            : JsonBool(patch, "minimizeToTray");
+        _prefs.CloseToTray = want;
+        _form.CloseToTray = _prefs.CloseToTray;
         changed = true;
-        notes.Add(_prefs.MinimizeToTray ? "最小化时收进托盘" : "最小化时留在任务栏");
+        notes.Add(_prefs.CloseToTray ? "关闭窗口时收进托盘" : "关闭窗口时直接退出程序");
     }
 
     if (patch.TryGetProperty("preventSleep", out _))
@@ -1972,7 +1975,7 @@ private Size? _miniSize;
             {
                 _prefs = got.Prefs;
                 _prefs.Save();
-                _form.MinimizeToTray = _prefs.MinimizeToTray;
+                _form.CloseToTray = _prefs.CloseToTray;
                 ApplySleepBlock();
             }
 
@@ -1984,7 +1987,7 @@ private Size? _miniSize;
                 ls = got.Ls,
                 prefs = new
                 {
-                    minimizeToTray = _prefs.MinimizeToTray,
+                    closeToTray = _prefs.CloseToTray,
                     preventSleep = _prefs.PreventSleep,
                     scanOnStart = _prefs.ScanOnStart,
                     resumeOnStart = _prefs.ResumeOnStart
@@ -2172,7 +2175,7 @@ private Size? _miniSize;
         _media.SetPlayback(_player.IsPlaying,
             (int)_player.Position.TotalMilliseconds,
             (int)_player.Duration.TotalMilliseconds, force: true);
-        ShellIntegration.UpdateThumbPlay(_form.Handle, _player.IsPlaying);
+        ShellIntegration.UpdateThumbPlay(_form.Handle, _player.IsPlaying);
     }
 
     /// <summary>
@@ -2273,6 +2276,7 @@ private Size? _miniSize;
 
         // 系统媒体面板里的封面/曲名（音量弹窗、锁屏、蓝牙耳机都读这一份）
         _media.SetTrack(item.Info.Title, item.Info.Artist, item.Info.Album, EnsureCover(item));
+
     }
 
     // ---------------- 歌词 ----------------
@@ -3016,7 +3020,7 @@ private Size? _miniSize;
         });
 
         // 任务栏图标的右键跳转列表：直接列出当前这批里的前几首
-        ShellIntegration.ApplyJumpList(_items.Select(i => (i.Path, i.Info.Title)));
+        ShellIntegration.ApplyJumpList(_items.Select(i => (i.Path, i.Info.Title, EnsureCover(i))));
     }
 
     private static string? ToDataUri(byte[]? data)

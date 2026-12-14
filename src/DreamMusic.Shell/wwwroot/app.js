@@ -1051,7 +1051,7 @@ if (host) {
       case 'prefs':
         /* 宿主说了算：托盘/防睡眠存 prefs.json，自启动直接读注册表 */
         prefs = {
-          minimizeToTray: !!m.minimizeToTray,
+          closeToTray: m.closeToTray === undefined ? true : !!m.closeToTray,
           preventSleep: !!m.preventSleep,
           autoStart: !!m.autoStart,
           scanOnStart: m.scanOnStart === undefined ? true : !!m.scanOnStart,
@@ -2016,7 +2016,7 @@ let fxSleepDeadline = 0;
 let fxSleepTick = 0;
 
 /* 系统开关：页面只存影子，真实状态一律以宿主回推为准 */
-let prefs = { minimizeToTray: true, preventSleep: true, autoStart: false, scanOnStart: true, resumeOnStart: true };
+let prefs = { closeToTray: true, preventSleep: true, autoStart: false, scanOnStart: true, resumeOnStart: true };
 
 /* Windows 集成现状：宿主推上来的（关联了几种格式、系统媒体控制通不通） */
 let winState = null;
@@ -3441,13 +3441,13 @@ function viewSettings() {
       </div>
       <p class="snote">写进当前用户的启动项（注册表 Run 键），不需要管理员权限；关掉就是把它删掉，不留后台服务。</p>
 
-      <div class="srow"><span>最小化到托盘</span>
+      <div class="srow"><span>关闭主窗口时</span>
         <div class="seg">
-          <button class="seg__btn ${prefs.minimizeToTray ? 'is-on' : ''}" data-act="pref:minimizeToTray:1">开启</button>
-          <button class="seg__btn ${prefs.minimizeToTray ? '' : 'is-on'}" data-act="pref:minimizeToTray:0">关闭</button>
+          <button class="seg__btn ${prefs.closeToTray ? 'is-on' : ''}" data-act="pref:closeToTray:1">托盘</button>
+          <button class="seg__btn ${prefs.closeToTray ? '' : 'is-on'}" data-act="pref:closeToTray:0">退出</button>
         </div>
       </div>
-      <p class="snote">开启时点最小化会收进右下角托盘，音乐不停；关闭后就是普通窗口，缩到任务栏。默认开启。</p>
+      <p class="snote">只管右上角的关闭（×）。选「托盘」时窗口藏起来、音乐不停，左键托盘图标唤回；选「退出」就是真的退出。最小化（—）跟这个无关，永远是缩到任务栏、进程继续跑。默认收进托盘。</p>
 
       <div class="srow"><span>播放时阻止睡眠</span>
         <div class="seg">
@@ -3464,7 +3464,7 @@ function viewSettings() {
       <div class="srow"><span>播放 / 暂停</span><span class="skeys"><kbd class="skey">Ctrl</kbd><kbd class="skey">Alt</kbd><kbd class="skey">Space</kbd></span></div>
       <div class="srow"><span>上一首 / 下一首</span><span class="skeys"><kbd class="skey">Ctrl</kbd><kbd class="skey">Alt</kbd><kbd class="skey">←</kbd><kbd class="skey">→</kbd></span></div>
       <div class="srow"><span>桌面歌词</span><span class="skeys"><kbd class="skey">Ctrl</kbd><kbd class="skey">Alt</kbd><kbd class="skey">L</kbd></span></div>
-      <div class="srow"><span>收起 / 唤回</span><span class="sdimb">最小化进托盘，左键托盘图标唤回</span></div>
+      <div class="srow"><span>收起 / 唤回</span><span class="sdimb">关闭窗口收进托盘，左键托盘图标唤回</span></div>
     </section>
 
     <section class="sgroup" data-sg="library">

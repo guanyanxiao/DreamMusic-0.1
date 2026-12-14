@@ -35,8 +35,8 @@ public sealed class ShellWindow : Form
     private Icon? _iconBig;
     private Icon? _iconSmall;
 
-    /// <summary>最小化时是否收进托盘。设置在页面里，默认开。</summary>
-    public bool MinimizeToTray { get; set; } = true;
+    /// <summary>点关闭（×）主窗口时是否收进托盘。设置在页面里，默认开。</summary>
+    public bool CloseToTray { get; set; } = true;
 
     public ShellWindow(string[] startupArgs, SingleInstance? single = null)
     {
@@ -67,9 +67,6 @@ public sealed class ShellWindow : Form
         {
             _bridge.Start();
 
-            // 任务栏右键图标就有的三个按钮
-            ShellIntegration.AddThumbButtons(Handle);
-
             // 第二个实例递过来的文件
             if (_single != null)
             {
@@ -78,11 +75,20 @@ public sealed class ShellWindow : Form
             }
         };
 
+        // 任务栏缩略图按钮必须等窗口真的在任务栏上有了按钮再挂。
+        // 放在 Load 里太早：那时窗口还没显示，ThumbBarAddButtons 不报错但什么也不挂，
+        // 表现就是"代码明明写了，悬停任务栏却一个按钮都没有"。
+        Shown += (_, _) =>
+        {
+            ShellIntegration.AddThumbButtons(Handle);
+        };
+
         // 图标要跟着窗口句柄一起给系统，句柄重建后还得再给一次
         HandleCreated += (_, _) => ApplyWindowIcon();
 
-        // 最小化/关闭不是"把进程杀掉"，是收进托盘：音乐不该因为关了窗口就断。
-        // 用户在设置里关掉「最小化到托盘」时，最小化就留在任务栏，关闭就是真退出。
+        // 最小化就是普通的"缩到任务栏"：窗口还在，进程还在，音乐照放。
+        // 以前这里会顺手藏进托盘，结果最小化和关闭没有任何区别，用户当然要问。
+        // 真正"藏起来只留托盘"只发生在关闭窗口的时候，由 CloseToTray 决定。
         Resize += (_, _) =>
         {
             if (_exiting) return;
@@ -92,14 +98,13 @@ public sealed class ShellWindow : Form
                 // 收起来就进省电档：动画、毛玻璃、模糊、频谱、页面内歌词重排全停，
                 // 只留音频解码和独立的桌面歌词窗口继续跑。
                 _bridge.SetLiteMode(true);
-
-                if (!MinimizeToTray) return;
-                HideToTray();
                 return;
             }
 
             if (WindowState is FormWindowState.Normal or FormWindowState.Maximized)
+            {
                 _bridge.SetLiteMode(false);   // 回来了，把花活放回去
+            }
         };
 
         FormClosing += (_, e) =>
@@ -109,7 +114,7 @@ public sealed class ShellWindow : Form
             // 系统给的 CloseReason 是 None，对用户而言同样是点了关闭，一起收进托盘。
             var userAsked =
                 e.CloseReason is CloseReason.UserClosing or CloseReason.None or CloseReason.FormOwnerClosing;
-            if (!_exiting && MinimizeToTray && userAsked)
+            if (!_exiting && CloseToTray && userAsked)
             {
                 e.Cancel = true;
                 HideToTray();
@@ -189,6 +194,9 @@ public sealed class ShellWindow : Form
             Show();
             Activate();
             BringToFront();
+
+            // 从托盘回来时任务栏按钮可能是新做的，缩略图按钮得重新挂一次
+            ShellIntegration.AddThumbButtons(Handle);
         }
         catch { }
 
@@ -330,7 +338,7 @@ public sealed class ShellWindow : Form
 
         // 关窗统一在这里做：标题栏 ×、Alt+F4、任务栏右键「关闭窗口」发来的都是 WM_CLOSE。
         // 交回基类就一定会退出进程，光靠 FormClosing 拦不住（那条路的 CloseReason 不一定是 UserClosing）。
-        if (m.Msg == WM_CLOSE && !_exiting && !_sessionEnding && MinimizeToTray)
+        if (m.Msg == WM_CLOSE && !_exiting && !_sessionEnding && CloseToTray)
         {
             HideToTray();
             return;
