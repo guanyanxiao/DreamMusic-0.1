@@ -7,7 +7,7 @@
 
 #define MyAppName "梦之音乐"
 #define MyAppNameEn "DreamMusic"
-#define MyAppVersion "0.1"
+#define MyAppVersion "0.1.0"
 #define MyAppPublisher "guanyanxiao"
 #define MyAppURL "https://github.com/guanyanxiao/DreamMusic-0.1"
 #define MyAppExeName "梦之音乐.exe"
