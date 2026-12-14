@@ -5,7 +5,7 @@ namespace DreamMusic.Shell;
 
 /// <summary>
 /// 系统级偏好（不是播放状态，播放状态在页面 localStorage 里）。
-/// 存 %APPDATA%\DreamMusic\prefs.json，跟 mb-cache、lyric-style 放一起。
+/// 存 %APPDATA%\DreamMusic\prefs.json。
 /// 三个开关的默认值按产品要求定：托盘开、防睡眠开、自启动关。
 /// </summary>
 public sealed class AppPrefs

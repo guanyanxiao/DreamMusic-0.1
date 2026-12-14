@@ -643,18 +643,7 @@ body.is-playing .cta__glyph .cta__pause { display: block; }
     0 4px 10px -6px rgb(0 0 0 / 0.55);
 }
 
-/* 演示封面（自绘/生成素材，不使用任何原应用素材） */
 .cover { background: var(--surface-2); background-size: cover; background-position: center; }
-.cover--1 {
-  background-image:
-    linear-gradient(180deg, rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.32)),
-    url("assets/covers/hero.png");
-}
-.cover--2 { background-image: linear-gradient(160deg, #2b3a44, #16202a 65%), radial-gradient(circle at 70% 30%, #6f8ea3, transparent 60%); }
-.cover--3 { background-image: linear-gradient(200deg, #3b2c4a, #1a1526 70%), radial-gradient(circle at 40% 70%, #7a63a8, transparent 62%); }
-.cover--4 { background-image: linear-gradient(140deg, #4a2f33, #1e1517 68%), radial-gradient(circle at 65% 35%, #a86b6b, transparent 60%); }
-.cover--5 { background-image: linear-gradient(170deg, #2c4438, #141d18 70%), radial-gradient(circle at 35% 30%, #6f9f86, transparent 62%); }
-.cover--5 { background-blend-mode: screen, normal; }
 
 /* 队列 */
 .queue { padding: 18px 0 26px; }
@@ -2376,37 +2365,6 @@ body.light .hlyric__row.is-cur {
 .railedit__row--div.is-over-t { border-top: 2px solid var(--accent); }
 .railedit__row--div.is-over-b { border-bottom: 2px solid var(--accent); }
 
-/* ============================================================
-   详情面板 · 网络资料（MusicBrainz）
-   ============================================================ */
-.dp__mb { display: grid; gap: 8px; margin-bottom: 14px; }
-.dp__mbcover {
-  width: 160px;
-  height: 160px;
-  object-fit: cover;
-  border-radius: 14px;
-  border: 1px solid var(--hairline);
-}
-.dp__mbnote { margin: 0; font-size: 12px; line-height: 1.65; color: var(--ink-3); }
-.dp__mbbtn {
-  justify-self: start;
-  padding: 8px 14px;
-  border-radius: 12px;
-  font-size: 12.5px;
-  background: var(--tone-2);
-  box-shadow: inset 0 0 0 1px var(--hairline);
-}
-.dp__mbbtn:hover {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent);
-}
-.dp__rows--mb { margin-bottom: 0; }
-.dp__rows--mb .dp__row b {
-  max-width: 62%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 /* ============================================================
    首页 · 为你推荐（直接铺在页面上，不弹浮层）

@@ -690,8 +690,6 @@ body[data-profile="clear"] .reccell__art {
 body[data-profile="clear"] .recs__play {
   box-shadow: 0 10px 24px -12px rgb(0 0 0 / 0.7), inset 0 0 0 1px var(--clear-edge-soft);
 }
-/* ---- 详情面板的第三方封面：透明档也要有描边，不然白图糊在透明背景上 ---- */
-body[data-profile="clear"] .dp__mbcover { border-color: var(--clear-edge-soft); }
 
 /* ---- 播放增强面板：控件密（滑块、开关、下拉），纯透明会看不清 ----
    clear 档给一层很薄的墨底，仍不盖死壁纸，靠描边和投影拉层次；也不做 backdrop-filter。 */

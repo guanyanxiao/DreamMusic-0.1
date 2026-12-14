@@ -545,10 +545,6 @@ public sealed class PlayerBridge : IDisposable
                     // 页面切到"全透明/系统材质"时通知宿主换 DWM 背景层
                     _form.SetBackdrop(root.TryGetProperty("mode", out var bd) ? bd.GetString() : "none");
                     break;
-                case "mb-lookup":
-                    // 详情面板要网络资料：后台查第三方资料库，查完回一条 mb 消息
-                    MbLookup(root);
-                    break;
                 case "open-url":
                     OpenUrl(root.TryGetProperty("url", out var ou) ? ou.GetString() : null);
                     break;
@@ -796,62 +792,7 @@ private Size? _miniSize;
         }
     }
 
-    // ---------------- 网络资料 / 外链 ----------------
-
-    /// <summary>
-    /// 详情面板点「查资料」时走这里：后台查第三方资料库，回一条 {type:"mb"}。
-    /// path 原样回传，页面据此判断结果是不是还属于当前打开的那首歌。
-    /// </summary>
-    private void MbLookup(JsonElement root)
-    {
-        var path = root.TryGetProperty("path", out var p) ? p.GetString() ?? "" : "";
-        var title = root.TryGetProperty("title", out var t) ? t.GetString() ?? "" : "";
-        var artist = root.TryGetProperty("artist", out var a) ? a.GetString() ?? "" : "";
-        var album = root.TryGetProperty("album", out var al) ? al.GetString() ?? "" : "";
-
-        Task.Run(async () =>
-        {
-            MbInfo? info = null;
-            string? error = null;
-            try
-            {
-                info = await MusicBrainz.LookupAsync(artist, title, album).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                error = ex.GetType().Name;
-                Log("mb-lookup: " + ex.Message);
-            }
-
-            _ui.Post(_ =>
-            {
-                try
-                {
-                    Post(new
-                    {
-                        type = "mb",
-                        path,
-                        ok = info != null,
-                        error,
-                        data = info == null ? (object?)null : new
-                        {
-                            matchedTitle = info.MatchedTitle,
-                            matchedArtist = info.MatchedArtist,
-                            year = info.Year,
-                            releaseTitle = info.ReleaseTitle,
-                            releaseType = info.ReleaseType,
-                            label = info.Label,
-                            country = info.Country,
-                            recordingId = info.RecordingId,
-                            coverUrl = info.CoverUrl,
-                            score = info.Score
-                        }
-                    });
-                }
-                catch { }
-            }, null);
-        });
-    }
+    // ---------------- 外链 ----------------
 
     /// <summary>用系统默认浏览器打开链接；只放行 http/https，别的协议一律不理。</summary>
     private void OpenUrl(string? url)

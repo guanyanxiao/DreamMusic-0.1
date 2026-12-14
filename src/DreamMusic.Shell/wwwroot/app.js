@@ -1383,23 +1383,6 @@ if (host) {
         el.npTitle.textContent = '播放失败';
         el.npArtist.textContent = m.message || '';
         break;
-      case 'mb': {
-        /* 第三方资料库的查询结果：缓存起来，详情面板如果还停在这首歌就重画一次 */
-        if (m.path) {
-          mbCache.set(m.path, m.ok
-            ? { state: 'ok', data: m.data || {} }
-            : { state: 'fail', error: m.error || '' });
-        }
-        const cur = lib()[dpIndex];
-        if (!dPanel.hidden && cur && cur.path === m.path) {
-          renderDPanel();
-          /* 结果在面板下半截，滚到底让用户直接看到，别以为没反应 */
-          const box = dBody.querySelector('.dp__mb');
-          if (box) box.scrollIntoView({ block: 'nearest' });
-          dBody.scrollTop = dBody.scrollHeight;
-        }
-        break;
-      }
     }
   });
 }
@@ -1657,7 +1640,7 @@ if (host) {
   state.durationMs = state.items[0].durationMs;
   state.positionMs = 42000;
   renderQueue();
-  applyCoverArt('assets/covers/hero.png');
+  applyCoverArt(null);
   renderTrack();
   renderProgress();
 }
@@ -2644,48 +2627,6 @@ const dBody = $('#dpBody');
 let dpIndex = -1;
 let dpOpenedAt = 0;
 
-/* ---------- 第三方资料库 · 网络资料 ----------
-   补的是"这首歌在公开数据库里叫什么、哪年出的、哪家厂的"，只写自己的缓存，
-   绝不回写音频标签。path → {state:'ok'|'fail'|'loading', data} */
-const mbCache = new Map();
-
-function mbBlockHtml(t) {
-  if (!t.path) return '<p class="dp__mbnote">没有文件路径，查不了。</p>';
-  const rec = mbCache.get(t.path);
-
-  if (!rec) {
-    return `<button class="btn btn--ghost dp__mbbtn" data-act="mb-lookup">从第三方资料库查资料</button>
-      <p class="dp__mbnote">只补信息，不动你的音频标签。</p>`;
-  }
-  if (rec.state === 'loading') {
-    return '<p class="dp__mbnote">正在查第三方资料库…（它有访问频率限制，慢一点是正常的）</p>';
-  }
-  if (rec.state === 'fail') {
-    return `<p class="dp__mbnote">没查到，或第三方资料库暂时没响应（它对请求频率很敏感，隔一会儿再试通常就好）。</p>
-      <button class="btn btn--ghost dp__mbbtn" data-act="mb-lookup">再试一次</button>`;
-  }
-
-  const d = rec.data || {};
-  const rows = [
-    ['匹配曲名', d.matchedTitle],
-    ['匹配艺人', d.matchedArtist],
-    ['发行', [d.releaseTitle, d.releaseType].filter(Boolean).join(' · ')],
-    ['年份', d.year],
-    ['厂牌', d.label],
-    ['地区', d.country],
-  ].filter(([, v]) => v);
-
-  const cover = d.coverUrl
-    ? `<img class="dp__mbcover" src="${safe(d.coverUrl)}" alt="" loading="lazy" onerror="this.style.display='none'" />`
-    : '';
-
-  return `${cover}
-    <div class="dp__rows dp__rows--mb">
-      ${rows.map(([k, v]) => `<div class="dp__row"><span>${k}</span><b>${safe(v)}</b></div>`).join('')}
-    </div>
-    ${d.recordingId ? `<button class="btn btn--ghost dp__mbbtn" data-act="mb-open" data-url="https://musicbrainz.org/recording/${safe(d.recordingId)}">在网页打开</button>` : ''}`;
-}
-
 function renderDPanel() {
   const t = lib()[dpIndex];
   if (!t) { dBody.innerHTML = '<p class="empty">没有选中曲目。</p>'; return; }
@@ -2711,8 +2652,6 @@ function renderDPanel() {
       <div class="dp__row"><span>位深</span><b class="tnum">${t.bits ? t.bits + ' bit' : '—'}</b></div>
       <div class="dp__row"><span>码率</span><b class="tnum">${t.bitrateKbps ? t.bitrateKbps + ' kbps' : '—'}</b></div>
     </div>
-    <div class="dp__label">网络资料<span>第三方</span></div>
-    <div class="dp__mb">${mbBlockHtml(t)}</div>
     <div class="dp__label">文件位置<span>点一下复制</span></div>
     <div class="dp__path" title="点击复制路径">${safe(t.path || '—')}</div>
     <div class="dp__acts">
@@ -2751,24 +2690,6 @@ if (dPanel) {
     const act = e.target.closest('[data-act]');
     if (act) {
       const a = act.dataset.act;
-      if (a === 'mb-lookup') {
-        const t = lib()[dpIndex];
-        if (!t || !t.path) return;
-        /* 这里要立刻重绘（变成"查询中"），旧按钮会从 DOM 上摘掉；
-           不拦住冒泡的话，document 那层"点外面就关面板"会把刚点掉的节点当成外面 */
-        e.stopPropagation();
-        mbCache.set(t.path, { state: 'loading' });
-        renderDPanel();
-        send('mb-lookup', {
-          path: t.path, title: t.title || '', artist: t.artist || '', album: t.album || '',
-        });
-        return;
-      }
-      if (a === 'mb-open') {
-        const u = act.dataset.url;
-        if (u) send('open-url', { url: u });
-        return;
-      }
       if (a === 'open-ext') {
         const u = act.dataset.url;
         if (u) send('open-url', { url: u });
