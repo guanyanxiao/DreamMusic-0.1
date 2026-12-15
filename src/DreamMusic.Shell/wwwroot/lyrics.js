@@ -705,7 +705,7 @@
     toggle: function () { isOpen ? close() : open(); },
     load: function (text) { applyLyricText(text); return LYRICS.length; },
     parse: parseLRC,
-    lines: function () { return LYRICS.slice(); },
+    lines: function () { return LYRICS; },
     count: function () { return LYRICS.length; },
     index: function () { return curIdx; },
   };
