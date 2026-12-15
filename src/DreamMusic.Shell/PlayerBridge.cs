@@ -2142,21 +2142,20 @@ private Size? _miniSize;
            反过来只会拿到"旧号 + 新位置"，页面会当残帧丢掉，无害。顺序不能颠倒。 */
         var sid = _sid;
         var posMs = (long)_player.Position.TotalMilliseconds;
+        var durMs = (long)_player.Duration.TotalMilliseconds;
         Post(new
         {
             type = "pos",
             positionMs = posMs,
             sid = sid,
-            durationMs = (long)_player.Duration.TotalMilliseconds,
+            durationMs = durMs,
             // 状态和倍速跟着位置一起发：页面只靠 pos 这一条就能算对时间，不用等 state
             rate = _player.Rate,
             playing = true
         });
 
-        // 进度也报给系统面板（内部限流到每秒一次）
-        _media.SetPlayback(true,
-            (int)_player.Position.TotalMilliseconds,
-            (int)_player.Duration.TotalMilliseconds);
+        // 进度也报给系统面板（内部限流到每秒一次）；复用本帧快照，不再重复读声卡位置
+        _media.SetPlayback(true, (int)posMs, (int)durMs);
     }
 
     // ---------------- 下行推送 ----------------
