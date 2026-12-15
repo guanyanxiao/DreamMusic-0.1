@@ -409,7 +409,7 @@
     var ms = posMs();
     var idx = -1;
     for (var i = 0; i < lines.length; i++) {
-      if (lines[i].t <= ms + 60) idx = i;
+      if (lines[i].t <= ms) idx = i;
       else break;
     }
     var cur = idx >= 0 && lines[idx] ? lines[idx].text : '';
@@ -458,7 +458,7 @@
 
     var idx = -1;
     for (var i = 0; i < lines.length; i++) {
-      if (lines[i].t <= ms + 60) idx = i;
+      if (lines[i].t <= ms) idx = i;
       else break;
     }
 

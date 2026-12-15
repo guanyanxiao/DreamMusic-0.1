@@ -27,13 +27,10 @@ const state = {
   /* 听歌统计：宿主 stats.json 的一份快照，进「听歌统计」和首页那行字都用它 */
   stats: null,
   rate: 1,
-  /* 音频时钟：clockBase 是锚点源时间，clockAt 是锚点对应的墙钟；
-     clockSlew 是宿主帧与本地外推之间的小幅修正，平滑拉平而不是硬跳。 */
+  /* 音频时钟：clockBase 是宿主上一帧报来的真实位置，clockAt 是那帧对应的墙钟。
+     两帧之间按墙钟插值，新帧一到就整块替换——不做平滑，平滑本身就是"慢半拍"的来源。 */
   clockBase: 0,
   clockAt: 0,
-  clockSlew: 0,
-  clockSlewAt: 0,
-  clockSlewDur: 0,
   clockGate: 0,
   /* 跳转守卫：落点位置 + 守卫截止时刻。宿主要在跳转后重建输出链（100~400ms），
      这段时间里到达的位置都是"跳转前"发出来的，不能拿它重锚。 */
@@ -47,20 +44,8 @@ const state = {
    宿主每 50ms 报一次真实位置，误差小不动（避免抖动），中等误差平滑拉平，
    大误差（跳转/变速）直接重锚。暂停、拖动时用宿主给的这一帧，不做推算。 */
 window.DMClockApply = function (posMs) {
-  var s = state;
-  var now = performance.now();
-  if (!s.clockAt || Math.abs(posMs - s.clockBase) >= 120) {
-    s.clockBase = posMs; s.clockAt = now; s.clockSlew = 0;
-    return;
-  }
-  var rate = s.rate > 0.01 ? s.rate : 1;
-  var e = posMs - (s.clockBase + (now - s.clockAt) * rate);
-  if (Math.abs(e) < 8) return;
-  if (Math.abs(e) < 120) {
-    s.clockSlew = e; s.clockSlewAt = now; s.clockSlewDur = 150;
-  } else {
-    s.clockBase = posMs; s.clockAt = now; s.clockSlew = 0;
-  }
+  state.clockBase = posMs;
+  state.clockAt = performance.now();
 };
 
 window.DMPosMs = function () {
@@ -76,17 +61,6 @@ window.DMPosMs = function () {
   if (!s.seekAck && s.seekUntil && now < s.seekUntil) return s.clockBase;
   var rate = s.rate > 0.01 ? s.rate : 1;
   var t = s.clockBase + (now - s.clockAt) * rate;
-  if (s.clockSlew) {
-    var k = Math.min(1, (now - s.clockSlewAt) / s.clockSlewDur);
-    t += s.clockSlew * k;
-    if (k >= 1) {
-      /* 用算出来的位置回写锚点：以前只把 slew 加进 base、把 clockAt 拨到 now，
-         等于把"上次锚定到现在"这段流逝的时间扔掉了，平滑结束那一下歌词会倒退。 */
-      s.clockBase = t;
-      s.clockAt = now;
-      s.clockSlew = 0;
-    }
-  }
   if (t < 0) t = 0;
   if (s.durationMs && t > s.durationMs) t = s.durationMs;
   return t;
@@ -108,10 +82,7 @@ function armSeek(ms, pin) {
   /* 落点立刻接管锚点：歌词和进度条先跳到点上的那一行（酷狗也是先到位），
      但下面 seekAck 会把时钟钉死在这儿，等声音真的从落点出来才放行。 */
   s.clockBase = ms;
-  if (snap) {
-    s.clockAt = now;
-    s.clockSlew = 0;
-  }
+  if (snap) s.clockAt = now;
   s.clockGate = snap ? now + 240 : 0;   // 宿主重建输出链期间不按墙钟推算，只认它报回来的位置
   s.seekTarget = ms;
   s.seekUntil = now + 1500;
@@ -217,7 +188,6 @@ setInterval(function () {
     var wasSlope = slopeStreak >= 2;
     state.clockBase = host;
     state.clockAt = now;
-    state.clockSlew = 0;
     slopeStreak = 0;
     send('log', { msg: 'lyric clock re-anchor off=' + Math.round(off) + 'ms slopeBad=' + wasSlope });
   }
@@ -1388,7 +1358,6 @@ if (host) {
             state.seekAck = true;
             state.clockBase = m.positionMs;
             state.clockAt = performance.now();
-            state.clockSlew = 0;
             state.clockGate = 0;
           } else {
             /* 位置还钉在落点上 = 声音还没出来：这一帧整条丢掉，

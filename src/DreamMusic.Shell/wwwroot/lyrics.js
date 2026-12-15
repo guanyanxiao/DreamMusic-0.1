@@ -508,7 +508,7 @@
 
     var idx = -1;
     for (var i = 0; i < LYRICS.length; i++) {
-      if (LYRICS[i].t <= ms + 60) idx = i;
+      if (LYRICS[i].t <= ms) idx = i;
       else break;
     }
 

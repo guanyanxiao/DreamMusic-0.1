@@ -134,7 +134,7 @@
     var ms = posMs();
     var idx = -1;
     for (var i = 0; i < lines.length; i++) {
-      if (lines[i].t <= ms + 60) idx = i;
+      if (lines[i].t <= ms) idx = i;
       else break;
     }
 

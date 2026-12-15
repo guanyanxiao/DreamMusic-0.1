@@ -43,7 +43,7 @@ public sealed class PlayerBridge : IDisposable
     private readonly string[] _startupArgs;
     private readonly WebView2 _web = new() { Dock = DockStyle.Fill };
     private readonly NAudioPlayer _player = new();
-    private readonly System.Windows.Forms.Timer _tick = new() { Interval = 50 };
+    private readonly System.Windows.Forms.Timer _tick = new() { Interval = 20 };
     /* 设备假死（重建失败、声卡被独占）的等待起点。default = 没在等。
        超过 5 秒还不出声就重试一次，再不行收摊——否则位置推送会一直推同一个值，
        页面时钟冻死、歌词也跟着卡住，看起来就是"拖动之后歌词再也不动"。 */
@@ -189,9 +189,9 @@ public sealed class PlayerBridge : IDisposable
         if (_lite == on) return;
         _lite = on;
 
-        /* 收起来时真正省电的几件事：频谱不再每 45ms 算一次、位置回推从 200ms 放到 1s。
+        /* 收起来时真正省电的几件事：频谱不再每 45ms 算一次、位置回推从 20ms 放到 200ms。
            桌面歌词窗口有自己的计时器（70ms 直读播放位置），所以歌词不会跟着变慢。 */
-        _tick.Interval = on ? 1000 : 50;
+        _tick.Interval = on ? 200 : 20;
         if (on)
         {
             if (_specOn) { _specOn = false; _player.SetSpectrumEnabled(false); }

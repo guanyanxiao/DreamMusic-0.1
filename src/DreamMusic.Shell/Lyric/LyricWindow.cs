@@ -294,7 +294,7 @@ public sealed class LyricWindow : Form
     }
 
     /// <summary>歌词时间轴用的播放位置：提前量和前端保持同一个 60ms，两边不一致的话桌面歌词和主界面会差一拍。</summary>
-    private int LyricMs => _bridge.PositionMs + 60 + _bridge.LyricOffsetMs;
+    private int LyricMs => _bridge.PositionMs + _bridge.LyricOffsetMs;
 
     private LrcLine? CurLine()
     {
