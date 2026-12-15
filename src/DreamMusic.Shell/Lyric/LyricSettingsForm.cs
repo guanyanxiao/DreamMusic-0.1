@@ -40,7 +40,7 @@ public sealed class LyricSettingsForm : Form
     private Rectangle _rPast, _rCurrent, _rFuture;
     private Rectangle _rOpacityTrack, _rOpacityKnob;
     private Rectangle _rStrokeTrack, _rStrokeKnob;
-    private Rectangle _rVertical, _rTrans, _rBackdrop;
+    private Rectangle _rVertical, _rTrans, _rBackdrop, _rWord;
     private Rectangle _rReset, _rDone;
 
     private enum Drag { None, Size, Opacity, Stroke }
@@ -124,6 +124,7 @@ public sealed class LyricSettingsForm : Form
         _rVertical = new Rectangle(pad, 482, 84, 20);
         _rTrans = new Rectangle(pad + 94, 482, 84, 20);
         _rBackdrop = new Rectangle(pad + 188, 482, 96, 20);
+        _rWord = new Rectangle(pad + 294, 482, 96, 20);
 
         _rReset = new Rectangle(pad, H - 54, 120, 34);
         _rDone = new Rectangle(w - pad - 120, H - 54, 120, 34);
@@ -187,6 +188,7 @@ public sealed class LyricSettingsForm : Form
         Chk(g, _rVertical, "竖排", _s.Vertical, "vertical");
         Chk(g, _rTrans, "译文", _s.ShowTranslation, "trans");
         Chk(g, _rBackdrop, "底色板", _s.ShowBackdrop, "backdrop");
+        Chk(g, _rWord, "逐字", _s.WordHighlight, "word");
 
         Btn(g, _rReset, "恢复默认", false, "reset");
         Btn(g, _rDone, "完成", true, "done");
@@ -375,6 +377,7 @@ public sealed class LyricSettingsForm : Form
         if (_rVertical.Contains(p)) return "vertical";
         if (_rTrans.Contains(p)) return "trans";
         if (_rBackdrop.Contains(p)) return "backdrop";
+        if (_rWord.Contains(p)) return "word";
         if (_rReset.Contains(p)) return "reset";
         if (_rDone.Contains(p)) return "done";
         return "";
@@ -407,6 +410,7 @@ public sealed class LyricSettingsForm : Form
             case "vertical": _s.Vertical = !_s.Vertical; break;
             case "trans": _s.ShowTranslation = !_s.ShowTranslation; break;
             case "backdrop": _s.ShowBackdrop = !_s.ShowBackdrop; break;
+            case "word": _s.WordHighlight = !_s.WordHighlight; break;
 
             case "past": PickColor(() => _s.ColorPast, c => _s.ColorPast = c); break;
             case "current": PickColor(() => _s.ColorCurrent, c => _s.ColorCurrent = c); break;

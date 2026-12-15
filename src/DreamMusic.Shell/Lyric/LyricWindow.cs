@@ -60,6 +60,7 @@ public sealed class LyricWindow : Form
     private Point _dragOrigin;
 
     private int _lastIdx = int.MinValue;
+    private int _lastSung = -1;      // 当前句已经唱到第几个字（字级时间戳），-1 = 本句不逐字
     private long _lastInsideAt;
     private Rectangle _screenRect;   // 像素实际贴在屏幕上的矩形（ULW 的 dst+size）
     private string _lastKey = "";
@@ -242,6 +243,10 @@ public sealed class LyricWindow : Form
             need = true;
         }
 
+        // 逐字高亮每唱过一个字都要重画，但只有真字级戳的句子才有这一步
+        var sung = _style.WordHighlight ? SungChars(CurLine(), LyricMs) : -1;
+        if (sung != _lastSung) { _lastSung = sung; need = true; }
+
         // 控制条淡入淡出（不靠 _dirty，避免一帧就没）
         var target = _barVisible ? 100 : 0;
         if (_barFade != target)
@@ -278,8 +283,7 @@ public sealed class LyricWindow : Form
     {
         var lines = _bridge.Lyrics;
         if (lines.Count == 0) return -1;
-        /* 提前量和前端保持同一个 60ms：两边不一致的话，桌面歌词和主界面会差一拍 */
-        var ms = _bridge.PositionMs + 60 + _bridge.LyricOffsetMs;
+        var ms = LyricMs;
         var idx = -1;
         for (var i = 0; i < lines.Count; i++)
         {
@@ -287,6 +291,31 @@ public sealed class LyricWindow : Form
             else break;
         }
         return idx;
+    }
+
+    /// <summary>歌词时间轴用的播放位置：提前量和前端保持同一个 60ms，两边不一致的话桌面歌词和主界面会差一拍。</summary>
+    private int LyricMs => _bridge.PositionMs + 60 + _bridge.LyricOffsetMs;
+
+    private LrcLine? CurLine()
+    {
+        var lines = _bridge.Lyrics;
+        if (lines.Count == 0) return null;
+        var idx = CurrentIndex();
+        return lines[Math.Clamp(idx < 0 ? 0 : idx, 0, lines.Count - 1)];
+    }
+
+    /// <summary>这一句唱到 ms 时已经点亮几个字；没有真实字级时间戳返回 -1，那种句子只能整句亮。</summary>
+    private static int SungChars(LrcLine? line, int ms)
+    {
+        var words = line?.Words;
+        if (words == null) return -1;
+        var n = 0;
+        foreach (var w in words)
+        {
+            if (w.TimeMs > ms) break;
+            n += w.Text.Length;
+        }
+        return Math.Min(n, line!.Text.Length);
     }
 
     // ---------------- 绘制 ----------------
@@ -407,7 +436,8 @@ public sealed class LyricWindow : Form
             {
                 var vt = _bridge.NowTitle.Length > 0 ? "♪ " + _bridge.NowTitle : "♪ 梦之音乐";
                 var placeholder = new LrcLine { Text = vt };
-                DrawVertical(g, fs, placeholder, Color.FromArgb((int)(alpha * 0.72), 255, 255, 255), alpha);
+                var vtColor = Color.FromArgb((int)(alpha * 0.72), 255, 255, 255);
+                DrawVertical(g, fs, placeholder, vtColor, -1, vtColor);
                 return;
             }
 
@@ -425,9 +455,16 @@ public sealed class LyricWindow : Form
             ? Color.FromArgb((int)(alpha * 0.72), _style.FutureColor)
             : Color.FromArgb(alpha, _style.CurrentColor);
 
+        // 本句有真字级时间戳才逐字着色，没有就整句一个颜色（绝不拿平均值假扫）
+        var sung = idx < 0 ? -1 : SungChars(curLine, LyricMs);
+        // 没唱到的那截用「未播放」色（带上它自己的透明度），跟已唱的一截分得开。
+        // 注意这里不能直接 FromArgb(alpha, FutureColor)：那个重载会顶掉颜色自带的 alpha，
+        // 默认三色都是白，两截就会画成一模一样。
+        var unsungColor = Color.FromArgb((int)(alpha * (_style.FutureColor.A / 255.0)), _style.FutureColor);
+
         if (_style.Vertical)
         {
-            DrawVertical(g, fs, curLine, curColor, alpha);
+            DrawVertical(g, fs, curLine, curColor, sung, unsungColor);
             return;
         }
 
@@ -440,7 +477,7 @@ public sealed class LyricWindow : Form
         if (!showSecond || secondIdx < 0 || secondIdx >= lines.Count)
         {
             var r = new RectangleF(padX, 0, innerW, _bodyRect.Height);
-            DrawOutlined(g, curLine.Text, fMain, curColor, r, fs);
+            DrawSplit(g, curLine.Text, fMain, curColor, unsungColor, r, fs, sung);
             return;
         }
 
@@ -453,16 +490,63 @@ public sealed class LyricWindow : Form
         var rMain = new RectangleF(padX, up, innerW, fs * 1.30f);
         var rSub = new RectangleF(padX, up + fs * 1.30f + fs * 0.06f, innerW, fs * 0.92f);
 
-        DrawOutlined(g, curLine.Text, fMain, curColor, rMain, fs);
+        DrawSplit(g, curLine.Text, fMain, curColor, unsungColor, rMain, fs, sung);
         DrawOutlined(g, sub.Text, fSub, subColor, rSub, fs * 0.74f);
     }
 
+    /// <summary>当前句按字级时间戳分两截上色；sung &lt; 0 表示本句没有字级戳，整句一个颜色。</summary>
+    private void DrawSplit(Graphics g, string text, Font font, Color sungColor, Color unsungColor,
+        RectangleF rect, float fs, int sung)
+    {
+        if (sung < 0 || sung >= text.Length)
+        {
+            // 没有字级戳 / 已经整句唱完：跟原来一样整句是当前句色
+            DrawOutlined(g, text, font, sungColor, rect, fs);
+            return;
+        }
+
+        // 两截必须同一个字号，否则整句会被画两次、错位重影
+        var fitted = font;
+        Font? own = null;
+        if (rect.Width > 8)
+        {
+            var w = g.MeasureString(text, font).Width;
+            if (w > rect.Width && w > 0)
+            {
+                own = MkFont(Math.Max(9f, font.Size * rect.Width / w), true);
+                fitted = own;
+            }
+        }
+
+        try
+        {
+            DrawOutlinedRaw(g, text, fitted, unsungColor, rect, fs);
+            if (sung <= 0) return;
+
+            // 整句先铺满未唱色，再把已唱那截用同一套排版重画一遍、只露出前 sung 个字的宽度
+            var full = g.MeasureString(text, fitted).Width;
+            var left = rect.X + (rect.Width - full) / 2f;
+            var cut = g.MeasureString(text[..sung], fitted).Width;
+
+            var st = g.Save();
+            g.SetClip(new RectangleF(left - 2f, rect.Y, Math.Max(0f, cut + 2f), rect.Height));
+            DrawOutlinedRaw(g, text, fitted, sungColor, rect, fs);
+            g.Restore(st);
+        }
+        finally
+        {
+            own?.Dispose();
+        }
+    }
+
     /// <summary>竖排：汉字/数字/中文标点逐字正立向下；连续英文整段侧倒 90° 嵌进列里。</summary>
-    private void DrawVertical(Graphics g, float fs, LrcLine line, Color color, int alpha)
+    /// <param name="sung">已经点亮几个字；-1 表示本句没有字级时间戳，整句同色。</param>
+    private void DrawVertical(Graphics g, float fs, LrcLine line, Color color, int sung, Color unsungColor)
     {
         // 竖排只排原文这一句。译文如果把两种文字挤在一列里，列会溢出，
         // 视觉上也乱；横排那边显示译文就够了。
         var text = line.Text;
+        var seen = 0;   // 已经排到第几个字，用来决定这一格是亮的还是暗的
 
         using var font = MkFont(fs, true);
         var colW = fs * 1.22f;
@@ -478,6 +562,7 @@ public sealed class LyricWindow : Form
         {
             if (run.Latin)
             {
+                var runLen = run.Text.Length;
                 // 英文是侧倒横嵌的，它的"长度"吃的是竖向高度。一段英文比整列还高时
                 // 先整体缩字号，缩到下限还放不下才截断加省略号 —— 总之不能顶出胶囊。
                 // 0.90 是给 DrawString 的 StringFormat 内边距留的余量。
@@ -526,9 +611,11 @@ public sealed class LyricWindow : Form
                 var st = g.Save();
                 g.TranslateTransform(colX, y);
                 g.RotateTransform(90f);
-                DrawOutlinedRaw(g, run.Text, font2, color, new RectangleF(0, -colW / 2f, drawW, colW), fs);
+                DrawOutlinedRaw(g, run.Text, font2, Lit(seen, sung) ? color : unsungColor,
+                    new RectangleF(0, -colW / 2f, drawW, colW), fs);
                 g.Restore(st);
                 y += sz.Width + fs * 0.12f;
+                seen += runLen;
 
                 if (ownFont) font2.Dispose();
                 continue;
@@ -536,18 +623,22 @@ public sealed class LyricWindow : Form
 
             foreach (var ch in run.Text)
             {
-                if (ch == ' ') { y += fs * 0.36f; continue; }
+                if (ch == ' ') { y += fs * 0.36f; seen++; continue; }
                 if (y + fs > _bodyRect.Height - padTop * 0.4f)
                 {
                     if (colIndex + 1 < cols) { colIndex++; colX -= colW * 1.9f; y = padTop; }
                     else break; // 列用完了就停，别把字画到胶囊外面
                 }
                 var cell = new RectangleF(colX - colW / 2f, y, colW, fs * 1.16f);
-                DrawOutlined(g, ch.ToString(), font, color, cell, fs, StringAlignment.Center);
+                DrawOutlined(g, ch.ToString(), font, Lit(seen, sung) ? color : unsungColor, cell, fs, StringAlignment.Center);
                 y += fs * 1.16f;
+                seen++;
             }
         }
     }
+
+    /// <summary>排到第 index 个字时，这个字该不该已经点亮。</summary>
+    private static bool Lit(int index, int sung) => sung < 0 || index < sung;
 
     private RectangleF ColumnRect(int i) => _bodyRect;
 

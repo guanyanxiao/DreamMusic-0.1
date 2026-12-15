@@ -6,6 +6,9 @@ using System.Text.RegularExpressions;
 
 namespace DreamMusic.Shell;
 
+/// <summary>一段字级时间戳：从 TimeMs 起唱这几个字。</summary>
+public readonly record struct LrcWord(int TimeMs, string Text);
+
 /// <summary>一句歌词。</summary>
 public sealed class LrcLine
 {
@@ -13,6 +16,8 @@ public sealed class LrcLine
     public string Text { get; init; } = "";
     /// <summary>同一时间戳的第二行（翻译），没有就 null。</summary>
     public string? Translation { get; init; }
+    /// <summary>真实字级时间戳，拼起来必须等于 Text；只有整句戳的歌词这里是 null。</summary>
+    public IReadOnlyList<LrcWord>? Words { get; init; }
 }
 
 /// <summary>
@@ -27,9 +32,9 @@ public static class Lrc
     private static readonly Regex MetaTag =
         new(@"^\[(ti|ar|al|by|offset|re|ve):(.*)\]$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-    /// <summary>增强 LRC 的行内逐字时间戳 &lt;mm:ss.xx&gt;，桌面歌词窗不要把它们当字显示。</summary>
+    /// <summary>增强 LRC 的行内逐字时间戳 &lt;mm:ss.xx&gt;，留给桌面歌词窗做逐字高亮。分组跟 TimeTag 一致，好共用 MsOf。</summary>
     private static readonly Regex WordTag =
-        new(@"<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>", RegexOptions.Compiled);
+        new(@"<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>", RegexOptions.Compiled);
 
     public static List<LrcLine> Parse(string? text)
     {
@@ -57,22 +62,14 @@ public static class Lrc
 
             var body = TimeTag.Replace(line, "").Trim();
             if (body.Length == 0) continue;
-            // 逐字歌词的行内时间戳对桌面歌词窗没意义，剥掉只留字
+            // 行内逐字时间戳先读出来给逐字高亮用，再从正文里剥掉（读不出来也照剥，别把 <> 显示成字）
+            var words = ReadWords(body, offset);
             body = WordTag.Replace(body, "").Trim();
             if (body.Length == 0) continue;
 
             foreach (Match m in stamps)
             {
-                var min = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
-                var sec = int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
-                var frac = m.Groups[3].Success ? m.Groups[3].Value : "0";
-                var ms = frac.Length switch
-                {
-                    1 => int.Parse(frac, CultureInfo.InvariantCulture) * 100,
-                    3 => int.Parse(frac, CultureInfo.InvariantCulture),
-                    _ => (int)Math.Round(double.Parse("0." + frac, CultureInfo.InvariantCulture) * 1000),
-                };
-                result.Add(new LrcLine { TimeMs = min * 60000 + sec * 1000 + ms - offset, Text = body });
+                result.Add(new LrcLine { TimeMs = MsOf(m) - offset, Text = body, Words = words });
             }
         }
 
@@ -86,13 +83,52 @@ public static class Lrc
             {
                 var last = merged[^1];
                 if (last.Translation == null && last.Text != x.Text)
-                    merged[^1] = new LrcLine { TimeMs = last.TimeMs, Text = last.Text, Translation = x.Text };
+                    merged[^1] = new LrcLine
+                    {
+                        TimeMs = last.TimeMs,
+                        Text = last.Text,
+                        Translation = x.Text,
+                        Words = last.Words,
+                    };
                 continue;
             }
             merged.Add(x);
         }
 
         return merged.Where(l => l.Text.Length > 0).ToList();
+    }
+
+    private static int MsOf(Match m)
+    {
+        var min = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+        var sec = int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
+        var frac = m.Groups[3].Success ? m.Groups[3].Value : "0";
+        var ms = frac.Length switch
+        {
+            1 => int.Parse(frac, CultureInfo.InvariantCulture) * 100,
+            3 => int.Parse(frac, CultureInfo.InvariantCulture),
+            _ => (int)Math.Round(double.Parse("0." + frac, CultureInfo.InvariantCulture) * 1000),
+        };
+        return min * 60000 + sec * 1000 + ms;
+    }
+
+    /// <summary>读出「几毫秒起唱这几个字」；没标签、或剥完标签对不上正文，一律返回 null（宁可不逐字，也不能错位）。</summary>
+    private static IReadOnlyList<LrcWord>? ReadWords(string withTags, int offset)
+    {
+        var tags = WordTag.Matches(withTags);
+        if (tags.Count < 2) return null;
+
+        var words = new List<LrcWord>(tags.Count);
+        for (var i = 0; i < tags.Count; i++)
+        {
+            var start = tags[i].Index + tags[i].Length;
+            var end = i + 1 < tags.Count ? tags[i + 1].Index : withTags.Length;
+            if (end > start) words.Add(new LrcWord(MsOf(tags[i]) - offset, withTags[start..end]));
+        }
+
+        return string.Concat(words.Select(w => w.Text)) == WordTag.Replace(withTags, "").Trim()
+            ? words
+            : null;
     }
 
     /// <summary>没有时间轴时的兜底：按行均分（每行 4 秒），至少能滚起来。</summary>

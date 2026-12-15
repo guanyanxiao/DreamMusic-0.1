@@ -50,6 +50,9 @@ public sealed class LyricStyle
 
     public bool ShowTranslation { get; set; } = true;
 
+    /// <summary>逐字高亮：只认真实字级时间戳，只有整句戳的歌词照样整句亮。</summary>
+    public bool WordHighlight { get; set; } = true;
+
     /// <summary>文字描边宽度，0 = 不描边。</summary>
     public float StrokeWidth { get; set; } = 2.6f;
     public int ColorStroke { get; set; } = unchecked((int)0xCC000000);
