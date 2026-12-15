@@ -352,7 +352,9 @@
       /* 落点要扣掉歌词偏移：显示用的是"位置 + 偏移"，照 ln.t 跳会落到相邻行 */
       var t = Math.max(0, LYRICS[i].t - window.DMLyricOffValue());
       window.DMSeekMs(t, true);
-      sync(t, true);
+      /* 这里必须传"位置 + 偏移"，不能把扣完偏移的 t 交给 sync：sync 内部拿它和未扣偏移的
+         LYRICS[i].t 比，偏移一非零就会选到相邻那一行（看着就是多滚一排）。 */
+      sync(window.DMLyricMs(), true);
     });
 
     return els;

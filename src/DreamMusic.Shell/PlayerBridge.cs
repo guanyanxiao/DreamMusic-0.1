@@ -110,6 +110,11 @@ public sealed class PlayerBridge : IDisposable
 
     public bool IsPlaying => _player.IsPlaying;
 
+    /* 跳转回执号：页面每提交一次 seek 就带一个新号过来，这里处理完原样回传在每一条位置帧里。
+       页面只认"号等于它最后发出去的那个"，既不用猜毫秒窗口，也不用猜宿主会不会自己加号。
+       volatile：OnTick 与消息处理要读同一个值，且必须先读号再读位置（见 OnTick）。 */
+    private volatile int _sid;
+
     public int PositionMs => (int)_player.Position.TotalMilliseconds;
 
     public int LyricOffsetMs => _lyricOffset;
@@ -427,14 +432,26 @@ public sealed class PlayerBridge : IDisposable
                     SetPlayMode((int)ReadNumber(root, "mode"));
                     break;
                 case "seek":
-                    _player.Seek(
-                        TimeSpan.FromMilliseconds(ReadNumber(root, "value")),
-                        root.TryGetProperty("flush", out var fl) && fl.ValueKind == JsonValueKind.True);
-                    /* 跳转要重建输出链，重建那一瞬间 IsPlaying 会假；OnTick 见到假就停了计时器，
-                       而 seek 以前不叫醒它，位置推送从此断掉——页面时钟跟着冻住，
-                       表现的正是"拖完进度条歌词永远停在那一句"。这里补一次重启。 */
-                    if (_player.WantsPlay && !_tick.Enabled) _tick.Start();
-                    PushState();
+                    {
+                        var sid = (int)ReadNumber(root, "sid");
+                        try
+                        {
+                            _player.Seek(
+                                TimeSpan.FromMilliseconds(ReadNumber(root, "value")),
+                                root.TryGetProperty("flush", out var fl) && fl.ValueKind == JsonValueKind.True);
+                        }
+                        finally
+                        {
+                            /* 成败都要回执：失败时这条位置就是引擎的真实位置（声音压根没动），
+                               页面按它重锚；不回执的话页面会一直等下去，歌词永久冻在落点上。 */
+                            _sid = sid;
+                            /* 跳转要重建输出链，重建那一瞬间 IsPlaying 会假；OnTick 见到假就停了计时器，
+                               而 seek 以前不叫醒它，位置推送从此断掉——页面时钟跟着冻住，
+                               表现的正是"拖完进度条歌词永远停在那一句"。这里补一次重启。 */
+                            if (_player.WantsPlay && !_tick.Enabled) _tick.Start();
+                            PushState();
+                        }
+                    }
                     break;
                 case "dbg":
                     // 仅供调试：读指针与设备已播位置差多少，就是此刻压在声卡队列里的音频量
@@ -2121,10 +2138,15 @@ private Size? _miniSize;
         if (_abA >= 0 && _abB > _abA && _player.Position.TotalMilliseconds >= _abB)
             _player.Seek(TimeSpan.FromMilliseconds(_abA));
 
+        /* 先读回执号、再读位置：读到新号，说明基准已经钉好，后面的位置一定基于新基准；
+           反过来只会拿到"旧号 + 新位置"，页面会当残帧丢掉，无害。顺序不能颠倒。 */
+        var sid = _sid;
+        var posMs = (long)_player.Position.TotalMilliseconds;
         Post(new
         {
             type = "pos",
-            positionMs = (long)_player.Position.TotalMilliseconds,
+            positionMs = posMs,
+            sid = sid,
             durationMs = (long)_player.Duration.TotalMilliseconds,
             // 状态和倍速跟着位置一起发：页面只靠 pos 这一条就能算对时间，不用等 state
             rate = _player.Rate,

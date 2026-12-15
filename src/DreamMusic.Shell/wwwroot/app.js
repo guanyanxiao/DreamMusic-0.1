@@ -31,13 +31,11 @@ const state = {
      两帧之间按墙钟插值，新帧一到就整块替换——不做平滑，平滑本身就是"慢半拍"的来源。 */
   clockBase: 0,
   clockAt: 0,
-  clockGate: 0,
-  /* 跳转守卫：落点位置 + 守卫截止时刻。宿主要在跳转后重建输出链（100~400ms），
-     这段时间里到达的位置都是"跳转前"发出来的，不能拿它重锚。 */
-  seekTarget: 0,
-  seekUntil: 0,
-  /* 落点是否已经"接上"：进度条拖动/暂停态直接就位；歌词点击要等宿主报回落点 */
-  seekAck: true,
+  /* 回执号：每真提交一次跳转就 +1，原样带给宿主；宿主重建完输出链后把同一个号放回每一条
+     位置帧里。前端只认"号等于我最后发出去的那个"——相等就说明这段位置是从落点起算的。
+     宿主自己切歌/变速不会改这个号，所以永远只比较相等，不存在"谁的数字更大"。 */
+  sid: 0,
+  ackedSid: 0,
 };
 
 /* 当前播放位置：两次宿主推送之间按墙钟和倍速往前推，否则歌词永远停在上一帧。
@@ -52,13 +50,11 @@ window.DMPosMs = function () {
   var s = (typeof state === 'object' && state) ? state : null;
   if (!s) return 0;
   if (dragging || npDragging) return s.positionMs;   // 手指在进度条上：跟手，不推算
+  /* 已经发出跳转、宿主还没回执：时钟钉在落点不动。声音还没从落点出来，
+     这时候按墙钟往前推，歌词就跑到声音前面去了。 */
+  if (s.ackedSid < s.sid) return s.clockBase;
   var now = performance.now();
   if (!s.playing || !s.clockAt) return s.clockBase;
-  /* 刚跳完的那两百多毫秒：宿主还在重建输出链，声音会断一下再回来。
-     这段时间按墙钟推，歌词就跑到声音前面去了；只认宿主报的位置。 */
-  if (s.clockGate && now < s.clockGate) return s.clockBase;
-  /* 歌词点击后的"待接上"窗口：宿主还没报回落点，说明声音没开始，不让墙钟偷跑 */
-  if (!s.seekAck && s.seekUntil && now < s.seekUntil) return s.clockBase;
   var rate = s.rate > 0.01 ? s.rate : 1;
   var t = s.clockBase + (now - s.clockAt) * rate;
   if (t < 0) t = 0;
@@ -66,27 +62,19 @@ window.DMPosMs = function () {
   return t;
 };
 
-/* 跳转后的统一锚定：时钟钉在落点，并开 1.5 秒守卫。守卫期内宿主排队发出来的
-   "跳转前位置"一律丢弃——不丢的话 DMClockApply 会把它当成真实位置重锚，
-   歌词先弹回旧位置再跳回来，看着就是点了进度条歌词跟不上声音。 */
-function armSeek(ms, pin) {
+/* 跳转后的统一锚定：视图先摆到落点（酷狗也是先到位），时钟钉在这儿等宿主回执。
+   preview = 进度条拖动中的纯预览：不推进回执号、也不发给宿主，松手才真提交一次。
+   旧做法是靠 240ms/30ms/400ms/1500ms 这几个毫秒窗口去猜"声音出来了没有"，重建耗时
+   每次 100~400ms 不等，猜早猜晚都错；现在只认宿主回执，一次都不用猜。 */
+function armSeek(ms, preview) {
   var s = state;
-  var now = performance.now();
-  /* pin = 进度条（手指就在条上）或暂停态：没有声音要对齐，时钟立刻挪到落点。
-     歌词行点击走 pin = false：进度条照旧跳到落点，但歌词先按兵不动，
-     等宿主报回落点（输出链重建完、声音真的从这里开始）才钉过去。
-     不这么做的话歌词比声音早到 100~400ms，那段长短每次都不一样，
-     看着就是"点了歌词声音跟不上"，而且时好时坏。 */
-  var snap = !!pin || !s.playing;
   s.positionMs = ms;
-  /* 落点立刻接管锚点：歌词和进度条先跳到点上的那一行（酷狗也是先到位），
-     但下面 seekAck 会把时钟钉死在这儿，等声音真的从落点出来才放行。 */
   s.clockBase = ms;
-  if (snap) s.clockAt = now;
-  s.clockGate = snap ? now + 240 : 0;   // 宿主重建输出链期间不按墙钟推算，只认它报回来的位置
-  s.seekTarget = ms;
-  s.seekUntil = now + 1500;
-  s.seekAck = snap;
+  s.clockAt = performance.now();
+  if (preview) return;
+  s.sid++;
+  /* 暂停态没有声音要对齐，落点就是真相，不必等回执 */
+  if (!s.playing) s.ackedSid = s.sid;
 }
 
 /* 统一跳转入口：两条进度条和三处歌词行点击都走这里。
@@ -94,7 +82,7 @@ function armSeek(ms, pin) {
 window.DMSeekMs = function (ms, flush) {
   if (!(ms >= 0)) return;
   armSeek(ms);
-  send('seek', { value: Math.round(ms), flush: !!flush });
+  send('seek', { value: Math.round(ms), flush: !!flush, sid: state.sid });
 };
 
 /* 歌词偏移校准：全局一份，单曲可按文件路径覆盖；正数延后、负数提前。
@@ -1347,29 +1335,13 @@ if (host) {
         renderProgress();
         break;
       case 'pos':
-        /* 歌词点击后还没接上：宿主重建输出链的那段时间，位置一直停在落点上不动，
-           那不叫"接上了"，那叫"还没出声"。必须等它真的往前走了（≥30ms）才算声音从落点开始，
-           这时才把歌词钉过去——早一帧钉，歌词就跑在声音前面。
-           等满 1.5 秒就放弃，别把歌词焊在这儿（跳到结尾附近时位置可能永远不再前进）。 */
-        if (!state.seekAck) {
-          if (performance.now() >= state.seekUntil) {
-            state.seekAck = true;
-          } else if (m.positionMs - state.seekTarget >= 30) {
-            state.seekAck = true;
-            state.clockBase = m.positionMs;
-            state.clockAt = performance.now();
-            state.clockGate = 0;
-          } else {
-            /* 位置还钉在落点上 = 声音还没出来：这一帧整条丢掉，
-               不能走下面的 DMClockApply，否则锚点被提前钉到落点，歌词又开始偷跑。 */
-            break;
-          }
-        }
-        /* 守卫期内，和落点差 400ms 以上的位置是跳转前排队的旧消息，丢掉；
-           贴近落点的位置一到就正常接管（守卫提前失效也不用等满 1.5 秒）。 */
-        if (state.seekUntil && performance.now() < state.seekUntil
-            && Math.abs(m.positionMs - state.seekTarget) > 400) break;
-        state.seekUntil = 0;
+        /* 回执门：号不等于最后发出去的那个，说明这条是上一次跳转（或跳转前）的残帧，
+           整条丢掉——不能驱动歌词，也不能拿它重锚时钟。宿主没带号时按通行处理，
+           免得漏加一个字段就把位置推送全堵死、界面直接冻住。 */
+        if (typeof m.sid === 'number' && m.sid !== state.sid) break;
+        /* 这个号的第一次出现 = 宿主重建完输出链、位置从落点起算的第一帧，这一帧才放行；
+           下面的 DMClockApply 会把时钟重锚到它身上。 */
+        if (state.ackedSid < state.sid) state.ackedSid = state.sid;
         /* 正在拖进度条时，别用宿主回推的位置盖掉手指的位置——一盖歌词就"跳回去"，
            看着像跟不上。松手后自然接管。 */
         state.durationMs = m.durationMs;
@@ -1423,39 +1395,23 @@ el.heroTiles.addEventListener('click', (e) => {
 });
 
 let dragging = false;
-let seekTimer = 0;
-let seekPending = -1;
-const seekTo = (clientX, immediate) => {
+const seekTo = (clientX) => {
   const r = el.seek.getBoundingClientRect();
   const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
+  /* 拖动中只摆前端预览：进度条跟手、歌词按落点预览，一条 seek 都不发。
+     以前这里每 90ms 发一条非 flush seek，解码器位置立刻跳到新落点，声卡还在播旧队列，
+     那一截旧声音播完再接上新数据，就是"跳完总差一点、过一会儿又追上来"。 */
   armSeek(ratio * state.durationMs, true);
   snake?.setHead(ratio);   // 拖动时浪头跟手，不等宿主回推
   npSnake?.setHead(ratio);
   renderProgress();
-  /* 拖动时 pointermove 每秒几十次，全都发给宿主的话，宿主每收一条就 Seek 一次并回推位置，
-     消息堆成山，播放位置和歌词就乱了。这里只留最后一个值，90ms 发一次，松手再补一发。 */
-  seekPending = Math.round(state.positionMs);
-  if (immediate) {
-    if (seekTimer) { clearTimeout(seekTimer); seekTimer = 0; }
-    /* flush：松手/单击这一下是"最终落点"，让宿主把缓冲里跳转前的旧声音扔掉再重建输出，
-       不然声音会先照旧唱一段才跳，跳完就声画错位。 */
-    send('seek', { value: seekPending, flush: true });
-    seekPending = -1;
-    return;
-  }
-  if (!seekTimer) {
-    seekTimer = setTimeout(() => {
-      seekTimer = 0;
-      if (seekPending >= 0) send('seek', { value: seekPending });
-    }, 90);
-  }
 };
 el.seek.addEventListener('pointerdown', (e) => {
   if (!state.durationMs) return;
   dragging = true;
   el.seek.classList.add('is-drag');
   el.seek.setPointerCapture(e.pointerId);
-  seekTo(e.clientX, true);
+  seekTo(e.clientX);
 });
 el.seek.addEventListener('pointermove', (e) => { if (dragging) seekTo(e.clientX); });
 const endSeekDrag = () => {
@@ -1464,13 +1420,12 @@ const endSeekDrag = () => {
   el.seek.classList.remove('is-drag');
   snake?.setHead(null);
   npSnake?.setHead(null);
-  /* 松手补一次终值：节流窗口里最后那一下不能丢，而且这一下要重建输出链 */
-  if (seekTimer) { clearTimeout(seekTimer); seekTimer = 0; }
-  if (seekPending >= 0) send('seek', { value: seekPending, flush: true });
-  seekPending = -1;
+  /* 松手才真提交一次：重建输出链，然后等宿主回执 */
+  window.DMSeekMs(state.positionMs, true);
 };
 el.seek.addEventListener('pointerup', endSeekDrag);
 el.seek.addEventListener('pointercancel', endSeekDrag);
+window.addEventListener('pointerup', endSeekDrag);
 
 el.volBar.addEventListener('pointerdown', (e) => {
   const r = el.volBar.getBoundingClientRect();
@@ -2583,45 +2538,29 @@ $('#npNext').addEventListener('click', () => send('next'));
 /* NowPlaying 进度条拖动 */
 const npSeek = $('#npSeek');
 let npDragging = false;
-let npSeekTimer = 0;
-let npSeekPending = -1;
-const npSeekTo = (clientX, immediate) => {
+const npSeekTo = (clientX) => {
   if (!state.durationMs) return;
   const r = npSeek.getBoundingClientRect();
   const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
-  armSeek(ratio * state.durationMs, true);
+  armSeek(ratio * state.durationMs, true);   // 和主进度条同一套：拖动只预览，不发 seek
   npSnake?.setHead(ratio);   // 现在播放页拖进度时浪头跟手
   syncNowPlaying();
-  /* 和主进度条同一套节流：拖动中 90ms 发一条，松手补终值并重建输出链 */
-  npSeekPending = Math.round(state.positionMs);
-  if (immediate) {
-    if (npSeekTimer) { clearTimeout(npSeekTimer); npSeekTimer = 0; }
-    send('seek', { value: npSeekPending, flush: true });
-    npSeekPending = -1;
-    return;
-  }
-  if (!npSeekTimer) {
-    npSeekTimer = setTimeout(() => {
-      npSeekTimer = 0;
-      if (npSeekPending >= 0) send('seek', { value: npSeekPending });
-    }, 90);
-  }
 };
 npSeek.addEventListener('pointerdown', (e) => {
   npDragging = true;
   npSeek.setPointerCapture(e.pointerId);
-  npSeekTo(e.clientX, true);
+  npSeekTo(e.clientX);
 });
 npSeek.addEventListener('pointermove', (e) => { if (npDragging) npSeekTo(e.clientX); });
 const npEndSeek = () => {
+  if (!npDragging) return;
   npDragging = false;
   npSnake?.setHead(null);
-  if (npSeekTimer) { clearTimeout(npSeekTimer); npSeekTimer = 0; }
-  if (npSeekPending >= 0) send('seek', { value: npSeekPending, flush: true });
-  npSeekPending = -1;
+  window.DMSeekMs(state.positionMs, true);
 };
 npSeek.addEventListener('pointerup', npEndSeek);
 npSeek.addEventListener('pointercancel', npEndSeek);
+window.addEventListener('pointerup', npEndSeek);
 
 /* ---------- 队列抽屉 ---------- */
 /* ---------- 曲目详情面板 ---------- */
