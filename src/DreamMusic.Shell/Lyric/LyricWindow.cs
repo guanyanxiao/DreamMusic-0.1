@@ -459,7 +459,7 @@ public sealed class LyricWindow : Form
         var sung = idx < 0 ? -1 : SungChars(curLine, LyricMs);
         // 逐字的两截各有自己的颜色，默认跟当前句色/未播色一样，所以不改设置看不出差别。
         // 注意不能直接 FromArgb(alpha, c)：那个重载会顶掉颜色自带的 alpha。
-        var sungColor = Color.FromArgb(alpha, _style.WordSungColor);
+        var sungColor = Color.FromArgb((int)(alpha * (_style.WordSungColor.A / 255.0)), _style.WordSungColor);
         var unsungColor = Color.FromArgb((int)(alpha * (_style.WordUnsungColor.A / 255.0)), _style.WordUnsungColor);
 
         if (_style.Vertical)
