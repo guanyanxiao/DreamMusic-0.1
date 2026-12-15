@@ -3319,7 +3319,8 @@ body[data-seekfx="flowshake"] .np__fill {
    看起来就像"字还没唱到，颜色先过去了"。 */
 /* [data-k="1"] = 这一行有真实字级时间戳。没有就不点逐字，退回整句高亮 */
 body[data-karaoke="on"] .hlyric__row.is-cur[data-k="1"],
-body[data-karaoke="on"] .ly__line.is-on[data-k="1"] {
+body[data-karaoke="on"] .ly__line.is-on[data-k="1"],
+body[data-karaoke="on"] .npl.is-cur[data-k="1"] {
   width: fit-content;
   max-width: 100%;
   background-image: linear-gradient(
@@ -3336,6 +3337,8 @@ body[data-karaoke="on"] .hlyric[data-align="center"] .hlyric__row.is-cur { margi
 body[data-karaoke="on"] .hlyric[data-align="right"] .hlyric__row.is-cur { margin-left: auto; margin-right: 0; }
 body[data-karaoke="on"] .ly__list[data-align="center"] .ly__line.is-on { margin-left: auto; margin-right: auto; }
 body[data-karaoke="on"] .ly__list[data-align="right"] .ly__line.is-on { margin-left: auto; margin-right: 0; }
+body[data-karaoke="on"] #nowPlaying[data-lyralign="center"] .npl.is-cur { margin-left: auto; margin-right: auto; }
+body[data-karaoke="on"] #nowPlaying[data-lyralign="right"] .npl.is-cur { margin-left: auto; margin-right: 0; }
 body[data-karaoke="on"] .ly__line.is-on .ly__tr { -webkit-text-fill-color: var(--ink-2); color: var(--ink-2); }
 
 /* 长音动画：超过 4 秒的行轻轻呼吸，让人看得出这口气还没落 */

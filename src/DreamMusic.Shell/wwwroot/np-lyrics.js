@@ -496,6 +496,21 @@
        用户手动滚过之后（userOff），在原来的位置上叠加，松手 4 秒后慢慢跟回当前行。 */
     centerBox(list.parentElement, list, jumped);
     if (dwTrack) centerBox(dwRail, dwTrack, jumped);
+
+    /* 当前行逐字：和首页卡、歌词页吃同一个 lineProgress。
+       只有真实字级时间戳才点 data-k 走扫光，只有整句戳就整句高亮——不按行宽平均扫。 */
+    var curEl = list.querySelector('.npl.is-cur');
+    if (curEl && idx >= 0 && lines[idx]) {
+      var pr = (typeof window.DMLyricProgress === 'function')
+        ? window.DMLyricProgress(lines[idx], lines[idx + 1] ? lines[idx + 1].t : 0, ms)
+        : null;
+      if (pr && pr.w) {
+        curEl.dataset.k = '1';
+        curEl.style.setProperty('--p', pr.p.toFixed(3));
+      } else {
+        delete curEl.dataset.k;
+      }
+    }
   }
 
   function centerBox(box, track, instant) {

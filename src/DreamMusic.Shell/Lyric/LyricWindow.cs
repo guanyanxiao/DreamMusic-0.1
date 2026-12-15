@@ -351,13 +351,12 @@ public sealed class LyricWindow : Form
 
         if (Environment.GetEnvironmentVariable("DM_DUMP") == "1")
         {
-            try { _bmp.Save(Path.Combine(Path.GetTempPath(), "dm-lyric-bmp.png"), ImageFormat.Png); } catch { }
+            try { _bmp?.Save(Path.Combine(Path.GetTempPath(), "dm-lyric-bmp.png"), ImageFormat.Png); } catch { }
         }
 
         Push();
     }
 
-    private bool _debugSave = true;
     private int _logBudget = 12;
 
     private IntPtr _dib = IntPtr.Zero;
@@ -951,8 +950,6 @@ public sealed class LyricWindow : Form
 
         base.WndProc(ref m);
     }
-
-    private Rectangle? _restoreLoc = null; // 预留：多屏切换时回位
 
     /// <summary>锁定时条体右上角那枚小锁（客户坐标）。</summary>
     private Rectangle LockHintRect

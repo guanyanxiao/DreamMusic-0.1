@@ -138,7 +138,7 @@ public sealed class LyricSettingsForm : Form
 
     // ---------------- 绘制 ----------------
 
-    private void Paint(Graphics g)
+    private void PaintAll(Graphics g)
     {
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
@@ -493,7 +493,7 @@ public sealed class LyricSettingsForm : Form
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            Owner.Paint(e.Graphics);
+            Owner.PaintAll(e.Graphics);
             base.OnPaint(e);
         }
 
