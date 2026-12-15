@@ -53,6 +53,12 @@ public sealed class LyricStyle
     /// <summary>逐字高亮：只认真实字级时间戳，只有整句戳的歌词照样整句亮。</summary>
     public bool WordHighlight { get; set; } = true;
 
+    /// <summary>逐字高亮里已经唱到的那截；默认跟当前句色一致。</summary>
+    public int ColorWordSung { get; set; } = unchecked((int)0xFFFFFFFF);
+
+    /// <summary>逐字高亮里还没唱到的那截；默认跟未播色一致。</summary>
+    public int ColorWordUnsung { get; set; } = unchecked((int)0x9EFFFFFF);
+
     /// <summary>文字描边宽度，0 = 不描边。</summary>
     public float StrokeWidth { get; set; } = 2.6f;
     public int ColorStroke { get; set; } = unchecked((int)0xCC000000);
@@ -74,6 +80,12 @@ public sealed class LyricStyle
 
     [JsonIgnore]
     public Color StrokeColor => Color.FromArgb(ColorStroke);
+
+    [JsonIgnore]
+    public Color WordSungColor => Color.FromArgb(ColorWordSung);
+
+    [JsonIgnore]
+    public Color WordUnsungColor => Color.FromArgb(ColorWordUnsung);
 
     public LyricStyle Clone() => (LyricStyle)MemberwiseClone();
 

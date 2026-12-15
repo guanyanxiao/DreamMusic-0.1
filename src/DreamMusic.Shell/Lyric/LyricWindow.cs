@@ -457,14 +457,14 @@ public sealed class LyricWindow : Form
 
         // 本句有真字级时间戳才逐字着色，没有就整句一个颜色（绝不拿平均值假扫）
         var sung = idx < 0 ? -1 : SungChars(curLine, LyricMs);
-        // 没唱到的那截用「未播放」色（带上它自己的透明度），跟已唱的一截分得开。
-        // 注意这里不能直接 FromArgb(alpha, FutureColor)：那个重载会顶掉颜色自带的 alpha，
-        // 默认三色都是白，两截就会画成一模一样。
-        var unsungColor = Color.FromArgb((int)(alpha * (_style.FutureColor.A / 255.0)), _style.FutureColor);
+        // 逐字的两截各有自己的颜色，默认跟当前句色/未播色一样，所以不改设置看不出差别。
+        // 注意不能直接 FromArgb(alpha, c)：那个重载会顶掉颜色自带的 alpha。
+        var sungColor = Color.FromArgb(alpha, _style.WordSungColor);
+        var unsungColor = Color.FromArgb((int)(alpha * (_style.WordUnsungColor.A / 255.0)), _style.WordUnsungColor);
 
         if (_style.Vertical)
         {
-            DrawVertical(g, fs, curLine, curColor, sung, unsungColor);
+            DrawVertical(g, fs, curLine, sung >= 0 ? sungColor : curColor, sung, unsungColor);
             return;
         }
 
@@ -477,7 +477,7 @@ public sealed class LyricWindow : Form
         if (!showSecond || secondIdx < 0 || secondIdx >= lines.Count)
         {
             var r = new RectangleF(padX, 0, innerW, _bodyRect.Height);
-            DrawSplit(g, curLine.Text, fMain, curColor, unsungColor, r, fs, sung);
+            DrawSplit(g, curLine.Text, fMain, curColor, sungColor, unsungColor, r, fs, sung);
             return;
         }
 
@@ -490,17 +490,23 @@ public sealed class LyricWindow : Form
         var rMain = new RectangleF(padX, up, innerW, fs * 1.30f);
         var rSub = new RectangleF(padX, up + fs * 1.30f + fs * 0.06f, innerW, fs * 0.92f);
 
-        DrawSplit(g, curLine.Text, fMain, curColor, unsungColor, rMain, fs, sung);
+        DrawSplit(g, curLine.Text, fMain, curColor, sungColor, unsungColor, rMain, fs, sung);
         DrawOutlined(g, sub.Text, fSub, subColor, rSub, fs * 0.74f);
     }
 
-    /// <summary>当前句按字级时间戳分两截上色；sung &lt; 0 表示本句没有字级戳，整句一个颜色。</summary>
-    private void DrawSplit(Graphics g, string text, Font font, Color sungColor, Color unsungColor,
-        RectangleF rect, float fs, int sung)
+    /// <summary>当前句按字级时间戳分两截上色；sung &lt; 0 表示本句没有字级戳，整句用 lineColor。</summary>
+    private void DrawSplit(Graphics g, string text, Font font, Color lineColor, Color sungColor,
+        Color unsungColor, RectangleF rect, float fs, int sung)
     {
-        if (sung < 0 || sung >= text.Length)
+        if (sung < 0)
         {
-            // 没有字级戳 / 已经整句唱完：跟原来一样整句是当前句色
+            // 没有字级戳：整句一个颜色，跟逐字上线之前完全一样
+            DrawOutlined(g, text, font, lineColor, rect, fs);
+            return;
+        }
+
+        if (sung >= text.Length)
+        {
             DrawOutlined(g, text, font, sungColor, rect, fs);
             return;
         }

@@ -2748,7 +2748,6 @@ const setQPanel = (open) => {
 };
 $('#btnQueuePanel').addEventListener('click', () => setQPanel(qPanel.hidden));
 { const npq = $('#npQueueBtn'); if (npq) npq.addEventListener('click', () => setQPanel(qPanel.hidden)); }
-$('#qpClose').addEventListener('click', () => setQPanel(false));
 qpList.addEventListener('click', (e) => {
   const row = e.target.closest('.qrow');
   if (row) { send('select', { value: Number(row.dataset.index) }); }

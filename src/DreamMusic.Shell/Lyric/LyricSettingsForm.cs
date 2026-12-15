@@ -37,7 +37,7 @@ public sealed class LyricSettingsForm : Form
     private Rectangle _rSizeTrack, _rSizeKnob;
     private Rectangle _rBold, _rItalic;
     private Rectangle _rOne, _rTwo, _rLayout;
-    private Rectangle _rPast, _rCurrent, _rFuture;
+    private Rectangle _rPast, _rCurrent, _rFuture, _rWordSung, _rWordUnsung;
     private Rectangle _rOpacityTrack, _rOpacityKnob;
     private Rectangle _rStrokeTrack, _rStrokeKnob;
     private Rectangle _rVertical, _rTrans, _rBackdrop, _rWord;
@@ -115,16 +115,20 @@ public sealed class LyricSettingsForm : Form
         _rCurrent = new Rectangle(pad + sw + 10, 314, sw, 28);
         _rFuture = new Rectangle(pad + (sw + 10) * 2, 314, sw, 28);
 
-        _rOpacityTrack = new Rectangle(pad, 406, inner, 18);
+        var sw2 = 203;
+        _rWordSung = new Rectangle(pad, 372, sw2, 28);
+        _rWordUnsung = new Rectangle(pad + sw2 + 10, 372, sw2, 28);
+
+        _rOpacityTrack = new Rectangle(pad, 468, inner, 18);
         _rOpacityKnob = KnobRect(_rOpacityTrack, (float)(_s.Opacity * 100 - 15) / 85f);
 
-        _rStrokeTrack = new Rectangle(pad, 452, inner, 18);
+        _rStrokeTrack = new Rectangle(pad, 514, inner, 18);
         _rStrokeKnob = KnobRect(_rStrokeTrack, _s.StrokeWidth / 5f);
 
-        _rVertical = new Rectangle(pad, 482, 84, 20);
-        _rTrans = new Rectangle(pad + 94, 482, 84, 20);
-        _rBackdrop = new Rectangle(pad + 188, 482, 96, 20);
-        _rWord = new Rectangle(pad + 294, 482, 96, 20);
+        _rVertical = new Rectangle(pad, 544, 84, 20);
+        _rTrans = new Rectangle(pad + 94, 544, 84, 20);
+        _rBackdrop = new Rectangle(pad + 188, 544, 96, 20);
+        _rWord = new Rectangle(pad + 294, 544, 96, 20);
 
         _rReset = new Rectangle(pad, H - 54, 120, 34);
         _rDone = new Rectangle(w - pad - 120, H - 54, 120, 34);
@@ -176,13 +180,17 @@ public sealed class LyricSettingsForm : Form
         Swatch(g, _rCurrent, Color.FromArgb(_s.ColorCurrent), "current");
         Swatch(g, _rFuture, Color.FromArgb(_s.ColorFuture), "future");
 
-        Group(g, "外观", 358);
-        Label(g, "透明度", 382);
-        Value(g, (int)Math.Round(_s.Opacity * 100) + "%", 382);
+        Label(g, "逐字 · 已唱 / 未唱", 348);
+        Swatch(g, _rWordSung, Color.FromArgb(_s.ColorWordSung), "wordsung");
+        Swatch(g, _rWordUnsung, Color.FromArgb(_s.ColorWordUnsung), "wordunsung");
+
+        Group(g, "外观", 420);
+        Label(g, "透明度", 444);
+        Value(g, (int)Math.Round(_s.Opacity * 100) + "%", 444);
         Track(g, _rOpacityTrack, _rOpacityKnob, (float)(_s.Opacity * 100 - 15) / 85f);
 
-        Label(g, "描边", 428);
-        Value(g, _s.StrokeWidth.ToString("0.0"), 428);
+        Label(g, "描边", 490);
+        Value(g, _s.StrokeWidth.ToString("0.0"), 490);
         Track(g, _rStrokeTrack, _rStrokeKnob, _s.StrokeWidth / 5f);
 
         Chk(g, _rVertical, "竖排", _s.Vertical, "vertical");
@@ -374,6 +382,8 @@ public sealed class LyricSettingsForm : Form
         if (_rPast.Contains(p)) return "past";
         if (_rCurrent.Contains(p)) return "current";
         if (_rFuture.Contains(p)) return "future";
+        if (_rWordSung.Contains(p)) return "wordsung";
+        if (_rWordUnsung.Contains(p)) return "wordunsung";
         if (_rVertical.Contains(p)) return "vertical";
         if (_rTrans.Contains(p)) return "trans";
         if (_rBackdrop.Contains(p)) return "backdrop";
@@ -415,6 +425,8 @@ public sealed class LyricSettingsForm : Form
             case "past": PickColor(() => _s.ColorPast, c => _s.ColorPast = c); break;
             case "current": PickColor(() => _s.ColorCurrent, c => _s.ColorCurrent = c); break;
             case "future": PickColor(() => _s.ColorFuture, c => _s.ColorFuture = c); break;
+            case "wordsung": PickColor(() => _s.ColorWordSung, c => _s.ColorWordSung = c); break;
+            case "wordunsung": PickColor(() => _s.ColorWordUnsung, c => _s.ColorWordUnsung = c); break;
 
             case "reset":
                 var keepL = _s.Left; var keepT = _s.Top; var keepK = _s.Locked;
