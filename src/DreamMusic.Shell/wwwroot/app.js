@@ -39,6 +39,8 @@ const state = {
      这段时间里到达的位置都是"跳转前"发出来的，不能拿它重锚。 */
   seekTarget: 0,
   seekUntil: 0,
+  /* 落点是否已经"接上"：进度条拖动/暂停态直接就位；歌词点击要等宿主报回落点 */
+  seekAck: true,
 };
 
 /* 当前播放位置：两次宿主推送之间按墙钟和倍速往前推，否则歌词永远停在上一帧。
@@ -70,6 +72,8 @@ window.DMPosMs = function () {
   /* 刚跳完的那两百多毫秒：宿主还在重建输出链，声音会断一下再回来。
      这段时间按墙钟推，歌词就跑到声音前面去了；只认宿主报的位置。 */
   if (s.clockGate && now < s.clockGate) return s.clockBase;
+  /* 歌词点击后的"待接上"窗口：宿主还没报回落点，说明声音没开始，不让墙钟偷跑 */
+  if (!s.seekAck && s.seekUntil && now < s.seekUntil) return s.clockBase;
   var rate = s.rate > 0.01 ? s.rate : 1;
   var t = s.clockBase + (now - s.clockAt) * rate;
   if (s.clockSlew) {
@@ -91,16 +95,27 @@ window.DMPosMs = function () {
 /* 跳转后的统一锚定：时钟钉在落点，并开 1.5 秒守卫。守卫期内宿主排队发出来的
    "跳转前位置"一律丢弃——不丢的话 DMClockApply 会把它当成真实位置重锚，
    歌词先弹回旧位置再跳回来，看着就是点了进度条歌词跟不上声音。 */
-function armSeek(ms) {
+function armSeek(ms, pin) {
   var s = state;
   var now = performance.now();
+  /* pin = 进度条（手指就在条上）或暂停态：没有声音要对齐，时钟立刻挪到落点。
+     歌词行点击走 pin = false：进度条照旧跳到落点，但歌词先按兵不动，
+     等宿主报回落点（输出链重建完、声音真的从这里开始）才钉过去。
+     不这么做的话歌词比声音早到 100~400ms，那段长短每次都不一样，
+     看着就是"点了歌词声音跟不上"，而且时好时坏。 */
+  var snap = !!pin || !s.playing;
   s.positionMs = ms;
+  /* 落点立刻接管锚点：歌词和进度条先跳到点上的那一行（酷狗也是先到位），
+     但下面 seekAck 会把时钟钉死在这儿，等声音真的从落点出来才放行。 */
   s.clockBase = ms;
-  s.clockAt = now;
-  s.clockSlew = 0;
-  s.clockGate = now + 240;   // 宿主重建输出链期间不按墙钟推算，只认它报回来的位置
+  if (snap) {
+    s.clockAt = now;
+    s.clockSlew = 0;
+  }
+  s.clockGate = snap ? now + 240 : 0;   // 宿主重建输出链期间不按墙钟推算，只认它报回来的位置
   s.seekTarget = ms;
   s.seekUntil = now + 1500;
+  s.seekAck = snap;
 }
 
 /* 统一跳转入口：两条进度条和三处歌词行点击都走这里。
@@ -1362,6 +1377,25 @@ if (host) {
         renderProgress();
         break;
       case 'pos':
+        /* 歌词点击后还没接上：宿主重建输出链的那段时间，位置一直停在落点上不动，
+           那不叫"接上了"，那叫"还没出声"。必须等它真的往前走了（≥30ms）才算声音从落点开始，
+           这时才把歌词钉过去——早一帧钉，歌词就跑在声音前面。
+           等满 1.5 秒就放弃，别把歌词焊在这儿（跳到结尾附近时位置可能永远不再前进）。 */
+        if (!state.seekAck) {
+          if (performance.now() >= state.seekUntil) {
+            state.seekAck = true;
+          } else if (m.positionMs - state.seekTarget >= 30) {
+            state.seekAck = true;
+            state.clockBase = m.positionMs;
+            state.clockAt = performance.now();
+            state.clockSlew = 0;
+            state.clockGate = 0;
+          } else {
+            /* 位置还钉在落点上 = 声音还没出来：这一帧整条丢掉，
+               不能走下面的 DMClockApply，否则锚点被提前钉到落点，歌词又开始偷跑。 */
+            break;
+          }
+        }
         /* 守卫期内，和落点差 400ms 以上的位置是跳转前排队的旧消息，丢掉；
            贴近落点的位置一到就正常接管（守卫提前失效也不用等满 1.5 秒）。 */
         if (state.seekUntil && performance.now() < state.seekUntil
@@ -1425,7 +1459,7 @@ let seekPending = -1;
 const seekTo = (clientX, immediate) => {
   const r = el.seek.getBoundingClientRect();
   const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
-  armSeek(ratio * state.durationMs);
+  armSeek(ratio * state.durationMs, true);
   snake?.setHead(ratio);   // 拖动时浪头跟手，不等宿主回推
   npSnake?.setHead(ratio);
   renderProgress();
@@ -2586,7 +2620,7 @@ const npSeekTo = (clientX, immediate) => {
   if (!state.durationMs) return;
   const r = npSeek.getBoundingClientRect();
   const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
-  armSeek(ratio * state.durationMs);
+  armSeek(ratio * state.durationMs, true);
   npSnake?.setHead(ratio);   // 现在播放页拖进度时浪头跟手
   syncNowPlaying();
   /* 和主进度条同一套节流：拖动中 90ms 发一条，松手补终值并重建输出链 */
