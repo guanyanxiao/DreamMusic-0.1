@@ -3317,8 +3317,9 @@ body[data-seekfx="flowshake"] .np__fill {
    关键点：渐变是按盒子宽度算百分比的，所以当前行要收成"刚好包住文字"的宽度
    （fit-content），否则居中的短句里有一大截扫描发生在左右留白上，
    看起来就像"字还没唱到，颜色先过去了"。 */
-body[data-karaoke="on"] .hlyric__row.is-cur,
-body[data-karaoke="on"] .ly__line.is-on {
+/* [data-k="1"] = 这一行有真实字级时间戳。没有就不点逐字，退回整句高亮 */
+body[data-karaoke="on"] .hlyric__row.is-cur[data-k="1"],
+body[data-karaoke="on"] .ly__line.is-on[data-k="1"] {
   width: fit-content;
   max-width: 100%;
   background-image: linear-gradient(

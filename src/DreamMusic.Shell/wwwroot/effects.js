@@ -237,7 +237,15 @@
 
     return '' +
       swRow('exp:center', s.lyrCenter, '全屏歌词居中', '沉浸式视图里的同步歌词行居中排，不跟首页那条对齐设置走') +
-      swRow('exp:karaoke', s.karaoke, '估算的逐词卡拉OK', '按一行的时间跨度把高亮从左扫到右；只是显示，不改歌词文件') +
+      swRow('exp:karaoke', s.karaoke, '逐字高亮',
+        '只认真实字级时间戳：有就按字点亮，没有就整句，绝不按行宽平均扫' +
+        (function () {
+          try {
+            if (typeof window.DMLyricHasWord === 'function')
+              return window.DMLyricHasWord() ? '；本曲有字级时间戳' : '；本曲只有整句时间戳，已按整句显示';
+          } catch (e) { }
+          return '';
+        })()) +
       swRow('exp:longnote', s.longNote, '长音动画', '超过 4 秒的行会走得更慢，并加一层呼吸光') +
       '<div class="srow srow--top"><span>歌词整体偏移</span>' +
         '<div class="stepper">' +

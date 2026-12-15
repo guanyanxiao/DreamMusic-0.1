@@ -139,7 +139,8 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
         _out.Init(_spectrumTap);
         _out.PlaybackStopped += OnPlaybackStopped;
         // 新设备的位置计数从 0 起，基准跟着重设（restore 时下面会按恢复点再校准一次）
-        ResetPositionBase(TimeSpan.Zero);
+        ResetDeviceCounter();
+        ResetPositionBase(TimeSpan.Zero, fresh: true);
 
         if (!restore) return;
 
@@ -148,7 +149,7 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
             _reader.CurrentTime = pos > _reader.TotalTime ? TimeSpan.Zero : pos;
         }
         catch { }
-        ResetPositionBase(_reader.CurrentTime);
+        ResetPositionBase(_reader.CurrentTime, fresh: true);
         if (playing) _out.Play();
     }
 
@@ -160,6 +161,10 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
 
     /// <summary>调试用：声卡已经播出去的字节数。</summary>
     public long DebugDeviceBytes => DeviceBytes();
+
+    /// <summary>调试用：位置基准（字节）与它对应的源时间，用来核对 pos 有没有系统性偏差。</summary>
+    public long DebugBaseBytes => _posBaseBytes;
+    public int DebugBaseMs => (int)_posBaseTime.TotalMilliseconds;
 
     /// <summary>0.5 ~ 2.0 倍速。改动会重建输出链（约一次 100ms 的接缝）。</summary>
     public void SetPlaybackRate(float rate)
@@ -276,7 +281,14 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
     {
         if (_reader == null || _out == null) return;
         _wantPlay = true;
-        if (_reader.Position >= _reader.Length) _reader.Position = 0;
+        if (_reader.Position >= _reader.Length)
+        {
+            /* 播完之后再按播放：读指针回卷到 0，但设备没重建、字节计数还在涨。
+               不在这里重钉基准，位置就是「0 + 累计字节」，直接越界被钳到曲末，
+               进度条卡在 3:49、歌词停最后一句——看着像彻底失步。 */
+            _reader.Position = 0;
+            ResetPositionBase(TimeSpan.Zero);
+        }
         _out.Play();
     }
 
@@ -330,7 +342,7 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
             /* 顺序不能反：先钉基准（此刻设备一帧都还没播，字节数≈0），再放声。
                反过来先 Play 再取基准，Play 之后已经吐出去的那几十毫秒会被当成起点
                减掉，位置就永远比声音少那几十毫秒——听着就是跳完之后歌词一直慢半拍。 */
-            ResetPositionBase(actual);
+            ResetPositionBase(actual, fresh: true);
             if (playing) _out?.Play();
             return;
         }
@@ -350,15 +362,35 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
     private TimeSpan _posBaseTime;
     private bool _posBaseValid;
 
+    /* waveOutGetPosition 报的是 32 位字节数：48k 立体声约 384000 B/s，连放 3.1 小时就归零一次。
+       归零那一下 (现在 - 基准) 会变成巨大负数，位置永远钉在基准上不动。 */
+    private long _devWraps;
+    private long _devLast;
+
     private long DeviceBytes()
     {
-        try { return _out?.GetPosition() ?? 0L; }
-        catch { return 0L; }
+        long raw;
+        try { raw = _out?.GetPosition() ?? 0L; }
+        catch { return _devWraps + _devLast; }
+        if (raw < 0) raw = 0;
+        if (raw < _devLast) _devWraps += 0x100000000L;
+        _devLast = raw;
+        return _devWraps + raw;
     }
 
-    private void ResetPositionBase(TimeSpan t)
+    /// <summary>换新设备：回卷计数归零，新设备的字节计数从 0 起。</summary>
+    private void ResetDeviceCounter()
     {
-        _posBaseBytes = DeviceBytes();
+        _devWraps = 0;
+        _devLast = 0;
+    }
+
+    private void ResetPositionBase(TimeSpan t, bool fresh = false)
+    {
+        /* fresh = 设备刚重建、一帧都还没放过。这时候基准必须是 0，而不是问它要一个"当前值"：
+           真机上见过新设备刚建好就报非零，一旦把那一段当起点减掉，之后每个位置都少算这一段，
+           表现就是跳转后歌词一直落后于声音，直到下一次跳转才换个数继续错下去。 */
+        _posBaseBytes = fresh ? 0L : DeviceBytes();
         _posBaseTime = t < TimeSpan.Zero ? TimeSpan.Zero : t;
         _posBaseValid = _out != null;
     }

@@ -106,7 +106,13 @@
       var span = Math.max(600, t1 - t0);
       pr = { p: Math.max(0, Math.min(1, (ms - t0) / span)), span: span };
     }
-    row.style.setProperty('--p', (isFinite(pr.p) ? pr.p : 0).toFixed(3));
+    if (pr.w) {
+      row.dataset.k = '1';
+      row.style.setProperty('--p', (isFinite(pr.p) ? pr.p : 0).toFixed(3));
+    } else {
+      /* 只有整句时间戳：不点逐字 */
+      delete row.dataset.k;
+    }
     /* 长音：一行唱得超过 4 秒且扫光落到末字，才给它一层呼吸光 */
     if (pr.span >= 4000 && pr.p >= 1) row.classList.add('is-long');
     else row.classList.remove('is-long');

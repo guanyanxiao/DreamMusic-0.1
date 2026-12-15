@@ -444,6 +444,8 @@ public sealed class PlayerBridge : IDisposable
                         read = _player.DebugReadMs,
                         pos = (int)_player.Position.TotalMilliseconds,
                         dev = _player.DebugDeviceBytes,
+                        baseBytes = _player.DebugBaseBytes,
+                        baseMs = _player.DebugBaseMs,
                     });
                     break;
                 case "volume":

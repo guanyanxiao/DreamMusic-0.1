@@ -140,7 +140,7 @@
 
   /* 一行唱到 ms 时该刷到百分之几：有逐字戳就按标记插值，没有就按本行实际时长线性推 */
   function lineProgress(line, nextT, ms) {
-    if (!line) return { p: 0, span: 5000 };
+    if (!line) return { p: 0, span: 5000, w: false };
     var w = line.w;
     if (w && w.length > 1) {
       var total = 0, i;
@@ -166,19 +166,29 @@
             acc += cur.s.length;
           }
         }
-        return { p: Math.max(0, Math.min(1, p)), span: span };
+        /* w: true = 这一行有真实字级时间戳，逐字才算数 */
+        return { p: Math.max(0, Math.min(1, p)), span: span, w: true };
       }
     }
     var s0 = line.t;
     var s1 = nextT || s0 + 5000;
     var sp = Math.max(600, s1 - s0);
-    /* 无逐字戳：按本行实际时长 ÷ 字数定每字速度，扫光在下一行开始时正好落完 */
+    /* 无字级戳：只算整行进度，w:false。逐字高亮不许拿这条去顶替——
+       按行宽平均扫过去，遇到唱得慢的地方会跑到字前面，等于骗人。 */
     var pp = (ms - s0) / sp;
     if (!isFinite(pp)) pp = 0;
-    return { p: Math.max(0, Math.min(1, pp)), span: sp };
+    return { p: Math.max(0, Math.min(1, pp)), span: sp, w: false };
   }
 
   window.DMLyricProgress = lineProgress;
+  /* 本曲有没有真实字级时间戳：设置页据此说明逐字会不会生效 */
+  window.DMLyricHasWord = function () {
+    for (var i = 0; i < LYRICS.length; i++) {
+      var w = LYRICS[i].w;
+      if (w && w.length > 1) return true;
+    }
+    return false;
+  };
 
   function parseLRC(text) {
     if (!text) return [];
@@ -507,7 +517,13 @@
     if (curLi && idx >= 0 && LYRICS[idx]) {
       var nextT = LYRICS[idx + 1] ? LYRICS[idx + 1].t : 0;
       var pr = lineProgress(LYRICS[idx], nextT, ms);
-      curLi.style.setProperty('--p', pr.p.toFixed(3));
+      if (pr.w) {
+        curLi.dataset.k = '1';
+        curLi.style.setProperty('--p', pr.p.toFixed(3));
+      } else {
+        /* 只有整句时间戳：不点逐字，整句高亮 */
+        delete curLi.dataset.k;
+      }
       /* 行时长 ≥4 秒且扫光已落到末字，辉光才开始呼吸，扫的过程中不抢戏 */
       if (pr.span >= 4000 && pr.p >= 1) curLi.classList.add('is-long');
       else curLi.classList.remove('is-long');
