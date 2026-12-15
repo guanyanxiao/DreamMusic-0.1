@@ -44,6 +44,10 @@ public sealed class PlayerBridge : IDisposable
     private readonly WebView2 _web = new() { Dock = DockStyle.Fill };
     private readonly NAudioPlayer _player = new();
     private readonly System.Windows.Forms.Timer _tick = new() { Interval = 50 };
+    /* 设备假死（重建失败、声卡被独占）的等待起点。default = 没在等。
+       超过 5 秒还不出声就重试一次，再不行收摊——否则位置推送会一直推同一个值，
+       页面时钟冻死、歌词也跟着卡住，看起来就是"拖动之后歌词再也不动"。 */
+    private DateTime _stuckSince;
     private readonly SynchronizationContext _ui;
 
     private readonly List<Item> _items = [];
@@ -426,6 +430,10 @@ public sealed class PlayerBridge : IDisposable
                     _player.Seek(
                         TimeSpan.FromMilliseconds(ReadNumber(root, "value")),
                         root.TryGetProperty("flush", out var fl) && fl.ValueKind == JsonValueKind.True);
+                    /* 跳转要重建输出链，重建那一瞬间 IsPlaying 会假；OnTick 见到假就停了计时器，
+                       而 seek 以前不叫醒它，位置推送从此断掉——页面时钟跟着冻住，
+                       表现的正是"拖完进度条歌词永远停在那一句"。这里补一次重启。 */
+                    if (_player.WantsPlay && !_tick.Enabled) _tick.Start();
                     PushState();
                     break;
                 case "dbg":
@@ -2058,7 +2066,34 @@ private Size? _miniSize;
         var delta = (nowUtc - _lastTickUtc).TotalSeconds;
         _lastTickUtc = nowUtc;
 
-        if (!_player.IsPlaying) { _tick.Stop(); return; }
+        // 没在播就收工，把位置推送停掉，省得空转
+        if (!_player.WantsPlay)
+        {
+            _tick.Stop();
+            _stuckSince = default;
+            return;
+        }
+
+        /* 设备刚重建的瞬间 IsPlaying 会短暂为假，这时候不能直接收工，否则位置推送就断在这儿了。
+           但也不能无限等：声卡被独占、驱动崩了的时候它永远起不来，那就成了"进度条不动、
+           歌词冻在那一句、界面还显示在播"。等满 5 秒先原地重试一次，仍不行就收摊并告知页面。 */
+        if (!_player.IsPlaying)
+        {
+            if (_stuckSince == default) _stuckSince = nowUtc;
+            else if ((nowUtc - _stuckSince).TotalSeconds > 5)
+            {
+                _stuckSince = default;
+                if (!_player.RetryPlay())
+                {
+                    _player.AbortPlayback();
+                    _tick.Stop();
+                    PushState();
+                    Post(new { type = "error", message = "音频设备无响应，已停止播放" });
+                }
+            }
+            return;
+        }
+        _stuckSince = default;
 
         // 听歌时长：只累加"真在出声"的这段时间。delta 异常大说明机器睡过去了，跨过它
         if (delta > 0 && delta < 5)

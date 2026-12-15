@@ -35,6 +35,9 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
     private bool _keepPitch = true;
     private int _semitones;
     private bool _disposing;
+    /* 播放意图：Play/Pause 明确记下来。设备刚重建那几十毫秒里 PlaybackState 还读不到 Playing，
+       拿它当"要不要继续放"的依据，跳转就会把声音留在原地不动。 */
+    private bool _wantPlay;
 
     public event EventHandler? Ended;
 
@@ -63,7 +66,7 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
     private void BuildOutput(bool restore)
     {
         var pos = _reader?.CurrentTime ?? TimeSpan.Zero;
-        var playing = _out?.PlaybackState == PlaybackState.Playing;
+        var playing = _wantPlay;
 
         if (_out != null)
         {
@@ -272,11 +275,34 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
     public void Play()
     {
         if (_reader == null || _out == null) return;
+        _wantPlay = true;
         if (_reader.Position >= _reader.Length) _reader.Position = 0;
         _out.Play();
     }
 
-    public void Pause() => _out?.Pause();
+    public void Pause()
+    {
+        _wantPlay = false;
+        _out?.Pause();
+    }
+
+    /// <summary>
+    /// 设备假死时的原地重试：再叫一次 Play。抓到的失效大多是"设备建出来了但没放出声"，
+    /// 这一下就能接上，不必重建整条链。
+    /// </summary>
+    public bool RetryPlay()
+    {
+        if (_out == null) return false;
+        try { _out.Play(); } catch { return false; }
+        return _out.PlaybackState == PlaybackState.Playing;
+    }
+
+    /// <summary>彻底放弃这次播放：停设备、清掉播放意图，界面才不会再显示"还在播"。</summary>
+    public void AbortPlayback()
+    {
+        _wantPlay = false;
+        try { _out?.Stop(); } catch { }
+    }
 
     /// <summary>接口版本：不重建输出链，够用于普通跳转。</summary>
     public void Seek(TimeSpan position) => Seek(position, false);
@@ -299,8 +325,8 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
 
         if (flush && _out != null)
         {
-            var playing = _out.PlaybackState == PlaybackState.Playing;
-            BuildOutput(restore: false);   // 旧设备连同队列一起丢弃，新设备从新位置开始灌
+            var playing = _wantPlay;
+            BuildOutput(restore: false);
             /* 顺序不能反：先钉基准（此刻设备一帧都还没播，字节数≈0），再放声。
                反过来先 Play 再取基准，Play 之后已经吐出去的那几十毫秒会被当成起点
                减掉，位置就永远比声音少那几十毫秒——听着就是跳完之后歌词一直慢半拍。 */
@@ -365,6 +391,9 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
     public TimeSpan Duration => _reader?.TotalTime ?? TimeSpan.Zero;
 
     public bool IsPlaying => _out?.PlaybackState == PlaybackState.Playing;
+
+    /// <summary>用户希望它在放（Play 过且没 Pause）。设备重建的瞬间 IsPlaying 会短暂假，靠这个判断。</summary>
+    public bool WantsPlay => _wantPlay;
 
     /// <summary>0~1 线性音量。WebView 宿主与桌面端共用。</summary>
     public float Volume
