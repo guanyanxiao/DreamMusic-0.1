@@ -133,6 +133,15 @@
       if (tail) parts.push({ t: lastT, s: tail });
     }
     if (!parts.length) return null;
+    /* 等间隔的逐字戳是程序按字数均分出来的（例如整行每字固定 304ms），不是真的演唱时间：
+       照着它刷高亮，唱得慢的地方会跑到字前面，比整行扫光还不准。这种一律当没有字级戳。 */
+    if (parts.length > 3) {
+      var gap = parts[1].t - parts[0].t, even = gap > 0;
+      for (var k = 2; k < parts.length && even; k++) {
+        if (Math.abs((parts[k].t - parts[k - 1].t) - gap) > 2) even = false;
+      }
+      if (even) return null;
+    }
     var plain = '';
     for (var i = 0; i < parts.length; i++) plain += parts[i].s;
     return { w: parts, text: plain };

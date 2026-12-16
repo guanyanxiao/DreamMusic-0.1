@@ -9,6 +9,9 @@ internal sealed class SpectrumTapSampleProvider : ISampleProvider
     private readonly ISampleProvider _source;
     private CaptureBuffer? _capture;
 
+    /// <summary>上一次 Read 源已经没数据了：这才是"这首歌真的放完了"，比拿读指针和总时长比可靠。</summary>
+    public bool SourceEnded { get; private set; }
+
     public SpectrumTapSampleProvider(ISampleProvider source)
     {
         _source = source;
@@ -31,6 +34,7 @@ internal sealed class SpectrumTapSampleProvider : ISampleProvider
     public int Read(float[] buffer, int offset, int count)
     {
         int samplesRead = _source.Read(buffer, offset, count);
+        SourceEnded = samplesRead == 0;
         CaptureBuffer? capture = Volatile.Read(ref _capture);
         if (capture == null || samplesRead == 0) return samplesRead;
 

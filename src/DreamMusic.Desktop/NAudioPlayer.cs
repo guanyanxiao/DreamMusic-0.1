@@ -273,7 +273,13 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
     {
         // Pause() 不会触发这个事件；只有播到结尾或出错才会
         if (_disposing || _reader == null) return;
-        if (_reader.CurrentTime >= _reader.TotalTime - TimeSpan.FromMilliseconds(300))
+        /* 判"放完了"不能只拿读指针和总时长比：实测 AudioFileReader 报的总时长和真正能解的样本数差着
+           1~3 秒（跳转后更明显），设备会在离总时长还有两秒的地方停下来，于是这里不认结束、
+           Ended 不发、播放器原地每 5 秒重试一次——进度条卡在 99%、声音早就没了、也不切下一首。
+           源真的返回 0 才是结束。 */
+        if (e.Exception == null &&
+            (_spectrumTap?.SourceEnded == true ||
+             _reader.CurrentTime >= _reader.TotalTime - TimeSpan.FromMilliseconds(300)))
             Ended?.Invoke(this, EventArgs.Empty);
     }
 
@@ -405,7 +411,8 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
             if (_out == null || fmt == null || fmt.AverageBytesPerSecond <= 0 || !_posBaseValid)
                 return Clamp(_reader.CurrentTime - TimeSpan.FromMilliseconds(LatencyMs));
 
-            var outSec = (DeviceBytes() - _posBaseBytes) / (double)fmt.AverageBytesPerSecond;
+            var devBytes = DeviceBytes();
+            var outSec = (devBytes - _posBaseBytes) / (double)fmt.AverageBytesPerSecond;
             if (outSec < 0) outSec = 0;
 
             // 输出时长 × 倍速 = 源时间（时间拉伸和移调都不改变这个关系）

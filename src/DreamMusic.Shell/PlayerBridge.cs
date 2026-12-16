@@ -2143,6 +2143,14 @@ private Size? _miniSize;
         var sid = _sid;
         var posMs = (long)_player.Position.TotalMilliseconds;
         var durMs = (long)_player.Duration.TotalMilliseconds;
+
+        /* 解码器在文件尾之后还会继续吐样本（实测：跳转后从 270s 接着读，能再读满一整首），
+           位置被夹在总时长上，于是进度条到顶、歌词放完，声音却还在唱。到点就认结束。 */
+        if (durMs > 0 && posMs >= durMs && _player.IsPlaying)
+        {
+            OnEnded();
+            return;
+        }
         Post(new
         {
             type = "pos",
