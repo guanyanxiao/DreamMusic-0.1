@@ -2090,6 +2090,9 @@ private Size? _miniSize;
         {
             _tick.Stop();
             _stuckSince = default;
+            /* 收工前必须告一次真停：只停推送不说一声，页面那头还按墙钟往前推算，
+               表现就是"声音早没了，歌词还在跑"。 */
+            PushState();
             return;
         }
 

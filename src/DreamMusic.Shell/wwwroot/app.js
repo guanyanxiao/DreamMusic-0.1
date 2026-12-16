@@ -56,7 +56,12 @@ window.DMPosMs = function () {
   var now = performance.now();
   if (!s.playing || !s.clockAt) return s.clockBase;
   var rate = s.rate > 0.01 ? s.rate : 1;
-  var t = s.clockBase + (now - s.clockAt) * rate;
+  /* 推算最多走 300ms。宿主正常每 20~30ms 一帧，这个上限平时永远碰不到；
+     但一旦宿主卡住（切歌装载、声卡没起来、tick 停了），没有上限的话歌词会顺着墙钟
+     一路跑下去，越跑越远——"声音早停了歌词还在唱"就是这么来的。撞上限就冻住等下一帧。 */
+  var age = now - s.clockAt;
+  if (age > 300) age = 300;
+  var t = s.clockBase + age * rate;
   if (t < 0) t = 0;
   if (s.durationMs && t > s.durationMs) t = s.durationMs;
   return t;
