@@ -133,17 +133,19 @@
       if (tail) parts.push({ t: lastT, s: tail });
     }
     if (!parts.length) return null;
+    var plain = '';
+    for (var i = 0; i < parts.length; i++) plain += parts[i].s;
     /* 等间隔的逐字戳是程序按字数均分出来的（例如整行每字固定 304ms），不是真的演唱时间：
-       照着它刷高亮，唱得慢的地方会跑到字前面，比整行扫光还不准。这种一律当没有字级戳。 */
+       照着它刷高亮，唱得慢的地方会跑到字前面，比整行扫光还不准。这种一律当没有字级戳。
+       但剥好的纯文本必须照返：早先这里直接 return null，调用方只能继续用带 <mm:ss>
+       标签的原文，标题/名单行就把时间标签显示到了界面上。 */
     if (parts.length > 3) {
       var gap = parts[1].t - parts[0].t, even = gap > 0;
       for (var k = 2; k < parts.length && even; k++) {
         if (Math.abs((parts[k].t - parts[k - 1].t) - gap) > 2) even = false;
       }
-      if (even) return null;
+      if (even) return { w: null, text: plain };
     }
-    var plain = '';
-    for (var i = 0; i < parts.length; i++) plain += parts[i].s;
     return { w: parts, text: plain };
   }
 
@@ -265,7 +267,11 @@
      会顶掉首屏和当前行高亮。只从头部连续剥，最多 8 行，遇到第一句真歌词就停 */
   var CREDIT_RE = /录音|录音室|录音棚|制作人|制作|发行|出版|版权|著作权|授权|许可|未经许可|翻唱|翻录|母带|混音|编曲|作词|作曲|监制|出品|统筹|策划|企划|宣发|宣推|和声|合声|配唱|人声|编辑|吉他|贝斯|键盘|弦乐|鼓|摄影|封面|设计|助理|后期|\bOP\b|\bSP\b|℗|©|^词\s*[:：]|^曲\s*[:：]|Mixing|Mastering|Produced|Composed|Arranged|Lyrics?\s*by|Written by|Engineer/i;
 
-  function norm(s) { return String(s || '').replace(/\s+/g, '').toLowerCase(); }
+  function norm(s) {
+    /* 空白和全/半角括号都抹掉：标签里的标题常用半角 ()，LRC 正文常用全角（），
+       不统一会让开头标题匹配失败，第一行卡住后紧随的作词/作曲名单也剥不掉 */
+    return String(s || '').replace(/[\s()（）]/g, '').toLowerCase();
+  }
 
   /* 「人声编辑：刘俊杰」这类没命中关键词的署名行，靠"短标签＋冒号"兜底 */
   function looksLikeLabel(raw) {
