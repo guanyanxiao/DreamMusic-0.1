@@ -5,8 +5,10 @@ using NAudio.Wave.SampleProviders;
 namespace DreamMusic.Desktop;
 
 /// <summary>
-/// Windows 播放器：NAudio。mp3/wav 走内置解码，m4a/aac/flac 走 Windows 自带的 Media Foundation。
-/// （ogg 需要额外解码器，Windows 默认不支持。）
+/// Windows 播放器：NAudio 输出链。解码走 SeekableAudioReader：
+/// flac → CSCore、mp3 → NLayer（样本级/帧级精确 seek），wav/其他 → AudioFileReader。
+/// 不再让 flac/mp3 经 Windows Media Foundation——本机 MF 的 seek 返回成功却落偏，
+/// 是续播/跳转后声画错开的根因。
 ///
 /// 输出链：
 ///   解码 → 10 段均衡 → 变速(可选) → 移调/保音补偿(可选) → 频谱取样 → WaveOut
@@ -19,7 +21,7 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
     private const int LatencyMs = 120;
     private const int SpectrumFftSize = 4096;
 
-    private AudioFileReader? _reader;
+    private SeekableAudioReader? _reader;
     private WaveOutEvent? _out;
     private GraphicEqualizerSampleProvider? _equalizer;
     private SpeedSampleProvider? _speed;
@@ -46,7 +48,7 @@ public sealed class NAudioPlayer : IAudioPlayer, IAudioSpectrumSource, IAudioEne
         Release();
         _disposing = false;
 
-        _reader = new AudioFileReader(localFilePath);
+        _reader = new SeekableAudioReader(localFilePath);
         BuildOutput(restore: false);
     }
 
