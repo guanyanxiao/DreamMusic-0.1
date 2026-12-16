@@ -1,4 +1,4 @@
-﻿; =====================================================================
+; =====================================================================
 ;  梦之音乐 DreamMusic —— Inno Setup 安装脚本（WinForms + WebView2 版）
 ;  由 GitHub Actions（windows-latest）调用 ISCC 编译成单个 Setup.exe
 ;  相对路径均以本文件所在目录 installer\ 为基准
@@ -7,7 +7,7 @@
 
 #define MyAppName "梦之音乐"
 #define MyAppNameEn "DreamMusic"
-#define MyAppVersion "0.1.2"
+#define MyAppVersion "0.1.3"
 #define MyAppPublisher "guanyanxiao"
 #define MyAppURL "https://github.com/guanyanxiao/DreamMusic-0.1"
 #define MyAppExeName "梦之音乐.exe"

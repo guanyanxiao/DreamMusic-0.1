@@ -437,7 +437,7 @@ public sealed class LyricWindow : Form
                 var vt = _bridge.NowTitle.Length > 0 ? "♪ " + _bridge.NowTitle : "♪ 梦之音乐";
                 var placeholder = new LrcLine { Text = vt };
                 var vtColor = Color.FromArgb((int)(alpha * 0.72), 255, 255, 255);
-                DrawVertical(g, fs, placeholder, vtColor, -1, vtColor);
+                DrawVertical(g, fs, placeholder, vtColor, -1, vtColor, Width / 2f);
                 return;
             }
 
@@ -464,7 +464,23 @@ public sealed class LyricWindow : Form
 
         if (_style.Vertical)
         {
-            DrawVertical(g, fs, curLine, sung >= 0 ? sungColor : curColor, sung, unsungColor);
+            // 竖排按列排：右列是当前句，双行时左列才是第二句。
+            // 以前窗口按两列宽开，画的时候却写死一列 —— 双行的第二句整列不显示，看着就是「丢了一列」。
+            var colW = fs * 1.22f;
+            var gap = colW * 0.68f;
+            var cols = showSecond ? 2 : 1;
+            var total = cols * colW + (cols - 1) * gap;
+            var rightX = (Width + total) / 2f - colW / 2f;
+
+            DrawVertical(g, fs, curLine, sung >= 0 ? sungColor : curColor, sung, unsungColor, rightX);
+
+            if (showSecond && secondIdx >= 0 && secondIdx < lines.Count)
+            {
+                var secondColor = _style.TwoLineLayout == "prev"
+                    ? Color.FromArgb((int)(alpha * 0.62), _style.PastColor)
+                    : Color.FromArgb((int)(alpha * 0.74), _style.FutureColor);
+                DrawVertical(g, fs, lines[secondIdx], secondColor, -1, secondColor, rightX - colW - gap);
+            }
             return;
         }
 
@@ -547,106 +563,75 @@ public sealed class LyricWindow : Form
 
     /// <summary>竖排：汉字/数字/中文标点逐字正立向下；连续英文整段侧倒 90° 嵌进列里。</summary>
     /// <param name="sung">已经点亮几个字；-1 表示本句没有字级时间戳，整句同色。</param>
-    private void DrawVertical(Graphics g, float fs, LrcLine line, Color color, int sung, Color unsungColor)
+    /// <param name="colX">这一列的中线横坐标（右列=当前句，左列=双行的第二句）。</param>
+    private void DrawVertical(Graphics g, float fs, LrcLine line, Color color, int sung, Color unsungColor, float colX)
     {
         // 竖排只排原文这一句。译文如果把两种文字挤在一列里，列会溢出，
         // 视觉上也乱；横排那边显示译文就够了。
         var text = line.Text;
+        var limit = _bodyRect.Height;
+
+        // 字号 44 时一列只装得下十来个字，长句必须先量一遍再等比缩字号。
+        // 以前的写法是「列用完了就 break」，多出来的字整段消失 —— 竖排丢内容就是这么来的。
+        var fitted = fs;
+        for (var guard = 0; guard < 4; guard++)
+        {
+            using var probe = MkFont(fitted, true);
+            var need = VerticalHeight(g, text, fitted, probe);
+            if (need <= limit || fitted <= 9.5f) break;
+            fitted = Math.Max(9f, fitted * limit / need);
+        }
+
+        using var font = MkFont(fitted, true);
+        var colW = fitted * 1.22f;
+        var y = fitted * 0.55f;
         var seen = 0;   // 已经排到第几个字，用来决定这一格是亮的还是暗的
-
-        using var font = MkFont(fs, true);
-        var colW = fs * 1.22f;
-        var padTop = fs * 0.55f;
-        var y = padTop;
-
-        // 竖排固定一列，居中。双列会把一句话拆成两截，读起来断气。
-        const int cols = 1;
-        var colIndex = 0;
-        var colX = _bodyRect.Width / 2f;
 
         foreach (var run in SplitRuns(text))
         {
             if (run.Latin)
             {
-                var runLen = run.Text.Length;
-                // 英文是侧倒横嵌的，它的"长度"吃的是竖向高度。一段英文比整列还高时
-                // 先整体缩字号，缩到下限还放不下才截断加省略号 —— 总之不能顶出胶囊。
-                // 0.90 是给 DrawString 的 StringFormat 内边距留的余量。
-                var avail = _bodyRect.Height - padTop * 2f;
-                var font2 = font;
-                bool ownFont = false;
+                // 英文是侧倒横嵌的，它的"长度"吃的是竖向高度；字号上面已经缩过了，这里照排就行
                 var sz = g.MeasureString(run.Text, font);
 
-                if (avail > 0 && sz.Width > avail * 0.90f)
-                {
-                    var k = Math.Max(0.34f, avail * 0.90f / sz.Width);
-                    font2 = MkFont(fs * k, true);
-                    ownFont = true;
-                    sz = g.MeasureString(run.Text, font2);
-                }
-
-                if (y + sz.Width * 1.10f > _bodyRect.Height - padTop && colIndex + 1 < cols)
-                {
-                    colIndex++;
-                    colX -= colW * 1.9f;
-                    y = padTop;
-                }
-
-                var limit = _bodyRect.Height - padTop * 0.4f - y;
-                if (limit > 0 && sz.Width * 1.10f > limit)
-                {
-                    var keep = Math.Max(1, (int)(run.Text.Length * limit / (sz.Width * 1.10f)) - 1);
-                    if (keep < run.Text.Length)
-                    {
-                        var cut = run.Text[..keep].TrimEnd() + "…";
-                        if (ownFont) { font2.Dispose(); ownFont = false; font2 = font; }
-                        sz = g.MeasureString(cut, font2);
-                        if (sz.Width * 1.10f > limit)
-                        {
-                            var k2 = Math.Max(0.34f, limit * 0.92f / sz.Width);
-                            font2 = MkFont(fs * k2, true);
-                            ownFont = true;
-                            sz = g.MeasureString(cut, font2);
-                        }
-                        run.Text = cut;
-                    }
-                }
-
                 // 框要比量出来的宽度宽一点，否则 StringFormat 的内边距会把尾巴裁掉
-                var drawW = sz.Width * 1.12f + fs * 0.4f;
+                var drawW = sz.Width * 1.12f + fitted * 0.4f;
                 var st = g.Save();
                 g.TranslateTransform(colX, y);
                 g.RotateTransform(90f);
-                DrawOutlinedRaw(g, run.Text, font2, Lit(seen, sung) ? color : unsungColor,
-                    new RectangleF(0, -colW / 2f, drawW, colW), fs);
+                DrawOutlinedRaw(g, run.Text, font, Lit(seen, sung) ? color : unsungColor,
+                    new RectangleF(0, -colW / 2f, drawW, colW), fitted);
                 g.Restore(st);
-                y += sz.Width + fs * 0.12f;
-                seen += runLen;
-
-                if (ownFont) font2.Dispose();
+                y += sz.Width * 1.12f + fitted * 0.12f;
+                seen += run.Text.Length;
                 continue;
             }
 
             foreach (var ch in run.Text)
             {
-                if (ch == ' ') { y += fs * 0.36f; seen++; continue; }
-                if (y + fs > _bodyRect.Height - padTop * 0.4f)
-                {
-                    if (colIndex + 1 < cols) { colIndex++; colX -= colW * 1.9f; y = padTop; }
-                    else break; // 列用完了就停，别把字画到胶囊外面
-                }
-                var cell = new RectangleF(colX - colW / 2f, y, colW, fs * 1.16f);
-                DrawOutlined(g, ch.ToString(), font, Lit(seen, sung) ? color : unsungColor, cell, fs, StringAlignment.Center);
-                y += fs * 1.16f;
+                if (ch == ' ') { y += fitted * 0.36f; seen++; continue; }
+                var cell = new RectangleF(colX - colW / 2f, y, colW, fitted * 1.16f);
+                DrawOutlined(g, ch.ToString(), font, Lit(seen, sung) ? color : unsungColor, cell, fitted, StringAlignment.Center);
+                y += fitted * 1.16f;
                 seen++;
             }
         }
     }
 
+    /// <summary>一列排下来要占多高，用来决定要不要缩字号。</summary>
+    private static float VerticalHeight(Graphics g, string text, float fs, Font font)
+    {
+        var h = 0f;
+        foreach (var run in SplitRuns(text))
+        {
+            if (run.Latin) h += g.MeasureString(run.Text, font).Width * 1.12f + fs * 0.12f;
+            else foreach (var ch in run.Text) h += ch == ' ' ? fs * 0.36f : fs * 1.16f;
+        }
+        return h;
+    }
+
     /// <summary>排到第 index 个字时，这个字该不该已经点亮。</summary>
     private static bool Lit(int index, int sung) => sung < 0 || index < sung;
-
-    private RectangleF ColumnRect(int i) => _bodyRect;
 
     private sealed class Run
     {
