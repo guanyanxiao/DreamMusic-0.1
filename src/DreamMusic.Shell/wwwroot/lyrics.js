@@ -572,6 +572,20 @@
         }
       }
     }
+
+    /* 兜底：布局还没算完时（刚重建 DOM、抽屉刚打开）上面读到的 offsetTop 全是 0，位移算歪，
+       表现就是"歌词整块错位、正在唱的那句在屏幕外"。这里按真实几何再校一次。 */
+    if (on && els.clip) {
+      var vr = els.clip.getBoundingClientRect(), lr = on.getBoundingClientRect();
+      if (lr.top < vr.top + 4 || lr.bottom > vr.bottom - 4) {
+        var my = on.offsetTop + on.offsetHeight / 2 - els.clip.clientHeight / 2;
+        lastTy = 'translate3d(0,' + (-Math.max(0, my)) + 'px,0)';
+        els.list.style.transition = 'none';
+        els.list.style.transform = lastTy;
+        void els.list.offsetHeight;
+        els.list.style.transition = '';
+      }
+    }
   }
 
   /* ------------------------------------------------------------------

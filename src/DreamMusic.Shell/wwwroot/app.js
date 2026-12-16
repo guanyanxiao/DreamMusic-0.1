@@ -1293,13 +1293,17 @@ if (host) {
         break;
       case 'state':
         state.playing = !!m.playing;
-        state.positionMs = m.positionMs || 0;
         if (typeof m.rate === 'number') state.rate = m.rate;
         state.durationMs = m.durationMs || 0;
         state.volume = m.volume ?? state.volume;
         state.index = m.index ?? state.index;
         if (m.track) state.track = m.track;
-        window.DMClockApply(state.positionMs);
+        /* 位置只在「没在拖动、也没有在等跳转回执」时采纳：音量、暂停这些操作都会顺带推一条
+           state，不设这道门就会把手指拖到的位置、或刚落下的跳转点，盖回宿主的旧位置。 */
+        if (!dragging && !npDragging && state.ackedSid >= state.sid) {
+          state.positionMs = m.positionMs || 0;
+          window.DMClockApply(state.positionMs);
+        }
         setPlaying(state.playing);
         el.volFill.style.width = `${state.volume}%`;
         el.volNum.textContent = `${state.volume}%`;

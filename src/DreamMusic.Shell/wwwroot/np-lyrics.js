@@ -556,6 +556,18 @@
     } else {
       track.style.transform = 'translateY(' + y.toFixed(1) + 'px)';
     }
+
+    /* 兜底：刚重建 DOM / 刚切形态时 offsetTop 可能是旧值，位移会算歪，
+       出现"整块歌词错位、正在唱的那句在屏幕外"。按真实几何再校一次。 */
+    var cr = c.getBoundingClientRect(), vr = box.getBoundingClientRect();
+    if (cr.top < vr.top + 4 || cr.bottom > vr.bottom - 4) {
+      var y2 = (targetY - vr.top) / scale - (c.offsetTop + c.offsetHeight / 2) + extra;
+      track.dataset.ty = y2.toFixed(1);
+      track.style.transition = 'none';
+      track.style.transform = 'translateY(' + y2.toFixed(1) + 'px)';
+      void track.offsetHeight;
+      track.style.transition = '';
+    }
   }
 
   /* 播放页字号倍率是 zoom 实现的，里面的 offsetTop 是「缩放前」的坐标，
