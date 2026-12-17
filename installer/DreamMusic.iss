@@ -7,7 +7,14 @@
 
 #define MyAppName "梦之音乐"
 #define MyAppNameEn "DreamMusic"
-#define MyAppVersion "0.1.4"
+; 版本号由调用方从仓库根 VERSION 文件传入（ISCC /DMyAppVersion=... /DMyAppVersionWin=...），
+; 本文件不再写死，避免和 csproj、安装包、关于页对不上。下面的值只是没传时的兜底。
+#ifndef MyAppVersion
+  #define MyAppVersion "0.0.0"
+#endif
+#ifndef MyAppVersionWin
+  #define MyAppVersionWin "0.0.0.0"
+#endif
 #define MyAppPublisher "guanyanxiao"
 #define MyAppURL "https://github.com/guanyanxiao/DreamMusic-0.1"
 #define MyAppExeName "梦之音乐.exe"
@@ -24,11 +31,11 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
-VersionInfoVersion=0.1.2.0
+VersionInfoVersion={#MyAppVersionWin}
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} 安装程序
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=0.1.2.0
+VersionInfoProductVersion={#MyAppVersionWin}
 
 ; 默认装到 Program Files\DreamMusic，向导里用户可自由改路径
 DefaultDirName={autopf}\{#MyAppNameEn}

@@ -11,8 +11,9 @@
     <RootNamespace>DreamMusic.Shell</RootNamespace>
     <Product>梦之音乐</Product>
     <AssemblyTitle>梦之音乐</AssemblyTitle>
-    <!-- 版本号唯一来源：exe 文件属性、程序集、界面「关于」都读这里，不再各处手抄 -->
-    <Version>0.1.2</Version>
+    <!-- 版本号唯一来源：仓库根的 VERSION 文件。exe 文件属性、程序集、界面「关于」都从它派生，
+         安装器也从它取，避免各处手抄后漏改。 -->
+    <Version>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\..\VERSION').Trim())</Version>
     <!-- 默认会拼上 git 提交号（0.1.0+abc1234），界面上不好看，关掉 -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ApplicationIcon>..\DreamMusic.Desktop\app_icon.ico</ApplicationIcon>

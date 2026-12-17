@@ -86,7 +86,8 @@ jobs:
             'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
             'C:\Program Files\Inno Setup 6\ISCC.exe'
           ) | Where-Object { Test-Path $_ } | Select-Object -First 1
-          $out = & $iscc 'installer\DreamMusic.iss' 2>&1 | Out-String
+          $v = (Get-Content VERSION -Raw).Trim()
+          $out = & $iscc "/DMyAppVersion=$v" "/DMyAppVersionWin=$($v).0" 'installer\DreamMusic.iss' 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) {
             $lines = ($out -split "`r?`n") | Where-Object { $_ -match '\S' } | Select-Object -Last 6
