@@ -6,7 +6,7 @@ namespace DreamMusic.Desktop;
 
 /// <summary>
 /// Windows 播放器：NAudio 输出链。解码走 SeekableAudioReader：
-/// flac → CSCore、mp3 → NLayer（样本级/帧级精确 seek），wav/其他 → AudioFileReader。
+/// audiodec（flac/mp3/wav）→ 无索引的 mp3 用 NLayer → 其他格式 AudioFileReader。
 /// 不再让 flac/mp3 经 Windows Media Foundation——本机 MF 的 seek 返回成功却落偏，
 /// 是续播/跳转后声画错开的根因。
 ///

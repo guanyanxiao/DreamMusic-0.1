@@ -1,5 +1,3 @@
-using CSCore;
-using CSCore.Codecs.FLAC;
 using DreamMusic.Core;
 using NAudio.Wave;
 using NLayer;
@@ -13,8 +11,9 @@ namespace DreamMusic.Desktop;
 /// SetCurrentPosition 返回 S_OK 却不动/落偏（冷态落 0、热态落偏 +1.4s），
 /// 表现为续播声音从头唱、跳转后声音领先歌词数秒。
 /// 解码优先级：
-///   audiodec（WAV/FLAC/MP3，seek 采样精确、MP3 已裁 LAME delay/padding）
-///   → 兜底仍是原来的托管解码器：flac → CSCore FlacFile、mp3 → NLayer MpegFile、其余 → AudioFileReader
+///   audiodec（WAV/FLAC/MP3 自带解码，seek 采样精确、MP3 已裁 LAME delay/padding）
+///   → 拿不到总长度的 mp3 退回 NLayer（它能报时长，保住进度条）
+///   → 其余格式（ogg/m4a 等）仍走 AudioFileReader
 /// 对外暴露与 AudioFileReader 相同的 CurrentTime/TotalTime/Position/Length/WaveFormat/Read 表面，
 /// 播放器其余部分（输出链/位置基准/倍速）零改动。
 /// </summary>
@@ -24,8 +23,6 @@ public sealed class SeekableAudioReader : WaveStream, ISampleProvider
        用一把锁把 audiodec 的调用串起来，避免拖动进度条和读取撞在一起把实例打成 poisoned。 */
     private readonly object _gate = new();
     private readonly AudioDecoder? _decoder;
-    private readonly FlacFile? _flac;
-    private readonly ISampleSource? _flacSamples;
     private readonly MpegFile? _mp3;
     private readonly AudioFileReader? _fallback;
 
@@ -51,14 +48,7 @@ public sealed class SeekableAudioReader : WaveStream, ISampleProvider
             // 落到下面的原有分支
         }
 
-        var ext = Path.GetExtension(path).ToLowerInvariant();
-        if (ext == ".flac")
-        {
-            _flac = new FlacFile(path);
-            _flacSamples = _flac.ToSampleSource();
-            WaveFormat = NAudioWaveFormat.CreateIeeeFloatWaveFormat(_flac.WaveFormat.SampleRate, _flac.WaveFormat.Channels);
-        }
-        else if (ext == ".mp3")
+        if (Path.GetExtension(path).Equals(".mp3", StringComparison.OrdinalIgnoreCase))
         {
             _mp3 = new MpegFile(path);
             WaveFormat = NAudioWaveFormat.CreateIeeeFloatWaveFormat(_mp3.SampleRate, _mp3.Channels);
@@ -85,7 +75,6 @@ public sealed class SeekableAudioReader : WaveStream, ISampleProvider
         get
         {
             if (_decoder != null) return TimeSpan.FromSeconds(_decoder.TotalFrames!.Value / (double)_decoder.SampleRate);
-            if (_flac != null) return TimeSpan.FromSeconds(_flac.Length / (double)_flac.WaveFormat.BytesPerSecond);
             if (_mp3 != null) return _mp3.Duration;
             return _fallback!.TotalTime;
         }
@@ -99,7 +88,7 @@ public sealed class SeekableAudioReader : WaveStream, ISampleProvider
             {
                 lock (_gate) return TimeSpan.FromSeconds(_decoder.Position / (double)_decoder.SampleRate);
             }
-            if (_flac != null) return TimeSpan.FromSeconds(_flac.Position / (double)_flac.WaveFormat.BytesPerSecond);
+
             if (_mp3 != null) return _mp3.Time;
             return _fallback!.CurrentTime;
         }
@@ -110,7 +99,6 @@ public sealed class SeekableAudioReader : WaveStream, ISampleProvider
             {
                 lock (_gate) _decoder.Seek((long)Math.Round(value.TotalSeconds * _decoder.SampleRate));
             }
-            else if (_flac != null) _flac.Position = (long)(value.TotalSeconds * _flac.WaveFormat.BytesPerSecond);
             else if (_mp3 != null) _mp3.Time = value;
             else _fallback!.CurrentTime = value;
         }
@@ -122,7 +110,7 @@ public sealed class SeekableAudioReader : WaveStream, ISampleProvider
         {
             lock (_gate) return _decoder.ReadFloat(buffer.AsSpan(offset, count));
         }
-        if (_flacSamples != null) return _flacSamples.Read(buffer, offset, count);
+
         if (_mp3 != null) return _mp3.ReadSamples(buffer, offset, count);
         return _fallback!.Read(buffer, offset, count);
     }
@@ -145,11 +133,11 @@ public sealed class SeekableAudioReader : WaveStream, ISampleProvider
             {
                 lock (_gate) _decoder.Dispose();
             }
-            _flacSamples?.Dispose();
-            _flac?.Dispose();
+
             _mp3?.Dispose();
             _fallback?.Dispose();
         }
+
         base.Dispose(disposing);
     }
 }
