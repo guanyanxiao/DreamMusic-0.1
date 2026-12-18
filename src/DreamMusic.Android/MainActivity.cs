@@ -17,7 +17,7 @@ public class MainActivity : AvaloniaMainActivity<App>
     protected override AppBuilder CustomizeAppBuilder(AppBuilder builder)
     {
         // 告诉共用界面：手机端用 Android MediaPlayer 播放
-        App.PlayerFactory = () => new AudiodecAudioPlayer();
+        App.PlayerFactory = () => new AndroidAudioPlayer();
         return base.CustomizeAppBuilder(builder);
     }
 

@@ -68,7 +68,7 @@ public sealed class AndroidAudioPlayer : IAudioPlayer, IAudioEqualizer
         try
         {
             _equalizer ??= new Equalizer(0, _mp.AudioSessionId);
-            short[] range = _equalizer.GetBandLevelRange()!;
+            short[] range = _equalizer.BandLevelRange;
             short bandCount = _equalizer.NumberOfBands;
             for (short band = 0; band < bandCount; band++)
             {
@@ -81,7 +81,7 @@ public sealed class AndroidAudioPlayer : IAudioPlayer, IAudioEqualizer
                 _equalizer.SetBandLevel(band, level);
             }
 
-            _equalizer.SetEnabled(true);
+            _equalizer.Enabled = true;
             return true;
         }
         catch (Java.Lang.IllegalArgumentException)
