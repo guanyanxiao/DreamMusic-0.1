@@ -134,7 +134,7 @@
 
   view.addEventListener('click', function (e) {
     var b = e.target.closest ? e.target.closest('[data-npmode]') : null;
-    if (b) { applyMode(b.dataset.npmode, true); return; }
+    if (b && b !== view) { applyMode(b.dataset.npmode, true); return; }
     var c = e.target.closest ? e.target.closest('[data-dpick]') : null;
     if (c) { applyDiscStyle(c.dataset.dpick); return; }
     if (e.target.closest && e.target.closest('[data-al]')) {
