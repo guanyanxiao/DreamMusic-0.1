@@ -43,5 +43,5 @@ pub const SHIM_JS: &str = r#"
 /// 前端消息统一入口，等价于原 `PlayerBridge.cs` 的那一个接收入口。
 #[tauri::command]
 pub fn bridge_msg(window: tauri::WebviewWindow, msg: Value) {
-    commands::dispatch(&window, &msg);
+    crate::commands::dispatch(&window, &msg);
 }

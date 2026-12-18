@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! 梦之音乐 Rust 宿主入口。
 //!
 //! 界面完全沿用原 `wwwroot`（一字未改），本层只负责：开窗、把前端的
