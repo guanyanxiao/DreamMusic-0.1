@@ -24,7 +24,6 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
     <PackageReference Include="NAudio" Version="2.2.1" />
-    <PackageReference Include="NLayer" Version="1.16.0" />
   </ItemGroup>
 
   <!-- 任务栏按钮读的是窗口图标，不是 exe 图标。把同一份 ico 也嵌成资源，运行时取出来交给窗口。 -->
