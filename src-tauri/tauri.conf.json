@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "梦之音乐",
+  "version": "0.1.8",
+  "identifier": "com.guanyanxiao.dreammusic",
+  "build": {
+    "frontendDist": "../src/DreamMusic.Shell/wwwroot"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.png"]
+  }
+}

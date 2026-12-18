@@ -27,3 +27,4 @@ node_modules/
 
 # 原型预览图（渲染截图，不是工程资源）
 prototype/fluid/preview.png
+src-tauri/target/

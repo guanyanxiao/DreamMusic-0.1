@@ -1,0 +1,36 @@
+# Rust 移植骨架：只编、只出 exe，不碰正式仓
+name: rust-port
+
+on:
+  push:
+    branches: [rust-port]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 校验版本号唯一来源（VERSION）
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION -Raw).Trim()
+          $c = (Select-String -Path src-tauri/Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          $t = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($c -ne $v -or $t -ne $v) {
+            Write-Error "版本号不一致：VERSION=$v Cargo.toml=$c tauri.conf=$t"
+            exit 1
+          }
+          Write-Host "版本号一致：$v"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: cargo build
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dreammusic-rust-${{ github.sha }}
+          path: src-tauri/target/release/dreammusic.exe
+          if-no-files-found: error
