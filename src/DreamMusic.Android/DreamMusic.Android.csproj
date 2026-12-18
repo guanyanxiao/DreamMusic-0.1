@@ -28,4 +28,8 @@
     <ProjectReference Include="..\DreamMusic.UI\DreamMusic.UI.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <AndroidNativeLibrary Include="..\DreamMusic.Core\native\android\arm64-v8a\libaudiodec_ffi.so" />
+  </ItemGroup>
+
 </Project>

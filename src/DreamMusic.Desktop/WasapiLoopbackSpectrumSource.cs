@@ -143,7 +143,7 @@ internal sealed class WasapiLoopbackSpectrumSource : ISystemAudioSpectrumSource
                 Span<float> ordered = stackalloc float[FftSize];
                 _sampleWindow.AsSpan(_writePosition).CopyTo(ordered);
                 _sampleWindow.AsSpan(0, _writePosition).CopyTo(ordered[(FftSize - _writePosition)..]);
-                _analyzer.CalculateBands(ordered, _bands);
+                _analyzer.CalculateBands(ordered, _bands, format.SampleRate);
             }
         }
     }

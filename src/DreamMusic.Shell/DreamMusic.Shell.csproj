@@ -66,4 +66,9 @@
     </None>
   </ItemGroup>
 
+  <!-- audiodec 原生库：解码走它（native 目录里带 MIT/Apache 许可与头文件） -->
+  <ItemGroup>
+    <None Include="..\DreamMusic.Core\native\win-x64\audiodec_ffi.dll" Link="audiodec_ffi.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
