@@ -1624,8 +1624,9 @@ const UI_RAILW_KEY = 'dm.ui.railw';
 const UI_WMAX_KEY = 'dm.ui.playermax';
 const UI_QW_KEY = 'dm.ui.queuew';
 const UI_PH_KEY = 'dm.ui.playerh';
-const UI_WMAX_DEF = 1040;
-const UI_PH_DEF = 100;
+const UI_RAILW_DEF = 56;
+const UI_WMAX_DEF = 1400;
+const UI_PH_DEF = 88;
 
 function railDefaultW() {
   const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--rail-w'));
@@ -1635,12 +1636,12 @@ function uiSizeNow() {
   try { localStorage.removeItem('dm.ui.playergap'); } catch {}   /* 旧键作废，别留幽灵值 */
   let rw = parseFloat(localStorage.getItem(UI_RAILW_KEY));
   let wm = parseFloat(localStorage.getItem(UI_WMAX_KEY));
-  if (!isFinite(rw) || rw < 56 || rw > 160) rw = 0;   /* 0 = 跟随响应式默认宽度 */
+  if (!isFinite(rw) || rw < 56 || rw > 160) rw = UI_RAILW_DEF;
   if (!isFinite(wm)) wm = UI_WMAX_DEF;
   wm = Math.min(1400, Math.max(640, wm));
   let ph = parseFloat(localStorage.getItem(UI_PH_KEY));
   if (!isFinite(ph)) ph = UI_PH_DEF;
-  ph = Math.min(140, Math.max(88, ph));
+  ph = Math.min(140, Math.max(64, ph));
   return { rail: rw, wmax: wm, ph };
 }
 function applyUiSize() {
@@ -3600,7 +3601,7 @@ function viewSettings() {
         <input type="range" id="uiWMax" class="srange" min="640" max="1400" step="10" value="${uiSz.wmax}" />
         <b class="tnum" id="uiWMaxNum">${uiSz.wmax}px</b></div>
       <div class="srow"><span>播放栏厚度</span>
-        <input type="range" id="uiPh" class="srange" min="88" max="140" step="2" value="${uiSz.ph}" />
+        <input type="range" id="uiPh" class="srange" min="64" max="140" step="2" value="${uiSz.ph}" />
         <b class="tnum" id="uiPhNum">${uiSz.ph}px</b></div>
       <div class="srow"><span>改乱了</span>
         <button class="btn btn--ghost" data-act="ui-size-reset">恢复默认尺寸</button></div>
@@ -3861,7 +3862,7 @@ function bindUiSize() {
   });
   const ph = document.getElementById('uiPh');
   if (ph) ph.addEventListener('input', () => {
-    const v = Math.min(140, Math.max(88, Number(ph.value) || UI_PH_DEF));
+    const v = Math.min(140, Math.max(64, Number(ph.value) || UI_PH_DEF));
     try { localStorage.setItem(UI_PH_KEY, String(v)); } catch {}
     applyUiSize();
     const n = document.getElementById('uiPhNum');
