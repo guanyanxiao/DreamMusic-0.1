@@ -57,6 +57,21 @@ pub fn dispatch(win: &tauri::WebviewWindow, msg: &Value) {
                 .unwrap_or_default();
             crate::library::queue_from_lib(win, &idx);
         }
+        // 播放控制
+        "toggle" => crate::audio::toggle(win),
+        "play" => crate::audio::set_playing(win, true),
+        "pause" => crate::audio::set_playing(win, false),
+        "next" => crate::library::step(win, 1),
+        "prev" => crate::library::step(win, -1),
+        "seek" => crate::audio::seek(
+            win,
+            msg.get("value").and_then(Value::as_u64).unwrap_or(0),
+            msg.get("sid").and_then(Value::as_i64),
+        ),
+        "volume" => crate::audio::set_volume(
+            win,
+            msg.get("value").and_then(Value::as_u64).unwrap_or(80).min(100) as u8,
+        ),
         _ => {}
     }
 }

@@ -235,11 +235,7 @@ pub fn set_queue(win: &WebviewWindow, items: Vec<Track>, index: i32) {
     *QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = (items, index);
     push_queue(win);
     if let Some(t) = track {
-        push(
-            win,
-            json!({ "type": "track", "index": index, "title": t.title, "artist": t.artist,
-                    "album": t.album, "path": t.path, "cover": t.thumb }),
-        );
+        play(win, index, &t);
     }
 }
 
@@ -252,7 +248,7 @@ pub fn push_queue(win: &WebviewWindow) {
     push(win, json!({ "type": "queue", "items": list, "index": index }));
 }
 
-/// `select {value}`：点队列里的第 N 首
+/// `select {value}`：点队列里的第 N 首，直接换歌播放
 pub fn select(win: &WebviewWindow, value: i32) {
     let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     if value < 0 || value as usize >= q.0.len() {
@@ -262,11 +258,50 @@ pub fn select(win: &WebviewWindow, value: i32) {
     let t = q.0[value as usize].clone();
     drop(q);
     push_queue(win);
-    push(
-        win,
-        json!({ "type": "track", "index": value, "title": t.title, "artist": t.artist,
-                "album": t.album, "path": t.path, "cover": t.thumb }),
-    );
+    play(win, value, &t);
+}
+
+/// 装一首并开声（装载失败的提示由 audio 层发）
+fn play(win: &WebviewWindow, index: i32, t: &Track) {
+    crate::audio::play_index(win, index, t);
+}
+
+/// 播放当前选中的那首；还没选过就从头开始
+pub fn play_current(win: &WebviewWindow) {
+    let (items, index) = {
+        let q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        (q.0.clone(), q.1)
+    };
+    let idx = if index < 0 { 0 } else { index };
+    if let Some(t) = items.get(idx as usize) {
+        let t = t.clone();
+        {
+            let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+            q.1 = idx;
+        }
+        push_queue(win);
+        play(win, idx, &t);
+    }
+}
+
+/// 换到上一首 / 下一首（到头绕回另一头）
+pub fn step(win: &WebviewWindow, dir: i32) {
+    let (items, index) = {
+        let q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        (q.0.clone(), q.1)
+    };
+    if items.is_empty() {
+        return;
+    }
+    let n = items.len() as i32;
+    let next = ((index.max(0) + dir) % n + n) % n;
+    let t = items[next as usize].clone();
+    {
+        let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        q.1 = next;
+    }
+    push_queue(win);
+    play(win, next, &t);
 }
 
 /// `queue {indices}`：按曲库下标换一队歌

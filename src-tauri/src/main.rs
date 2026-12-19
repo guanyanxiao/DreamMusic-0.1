@@ -5,6 +5,7 @@
 //! 界面完全沿用原 `wwwroot`（一字未改），本层只负责：开窗、把前端的
 //! `{cmd}` 消息转给 `commands`，把后端 `{type}` 消息回灌给前端。
 
+mod audio;
 mod backdrop;
 mod bridge;
 mod commands;
@@ -50,6 +51,8 @@ fn main() {
             win.show()?;
             // 上次扫过的目录接回来（读标签在后台线程，不挡开窗）
             library::startup(&win);
+            // 进度回灌（250ms 一次），顺带处理一首放完换下一首
+            audio::start_ticker(win.clone());
             Ok(())
         })
         .run(tauri::generate_context!())
