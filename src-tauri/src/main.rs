@@ -32,6 +32,19 @@ fn main() {
                 .build()?;
             backdrop::init(&win);
             backdrop::apply(&win, "glass");
+            // 默认 1180x760 是逻辑像素，150% 缩放下就是 1770x1140 物理像素，
+            // 比 1080p 屏幕还高——窗口会被顶出屏幕，标题栏连同三键一起看不见。
+            // 所以开窗前按显示器可见区域收一次，再居中。
+            if let Ok(Some(m)) = win.current_monitor() {
+                let sc = m.scale_factor();
+                let area = m.size().to_logical::<f64>(sc);
+                let w = 1180.0f64.min((area.width - 40.0).max(880.0));
+                let h = 760.0f64.min((area.height - 70.0).max(560.0));
+                if w < 1180.0 || h < 760.0 {
+                    let _ = win.set_size(tauri::LogicalSize::new(w, h));
+                }
+                let _ = win.center();
+            }
             win.show()?;
             Ok(())
         })

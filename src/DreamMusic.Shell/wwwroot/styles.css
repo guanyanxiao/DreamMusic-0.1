@@ -752,6 +752,8 @@ body.is-playing .cta__glyph .cta__pause { display: block; }
     0 1px 1px rgb(0 0 0 / 0.25),
     0 -14px 44px -22px rgb(0 0 0 / 0.7);
   padding-top: 10px;
+  /* 播放条厚度：只动中控那一行的高度，封面按行高自己缩，永远不越出卡片 */
+  --player-cover: min(84px, calc(var(--player-body-h, 100px) - 16px));
   position: relative;
   z-index: 20;
 }
@@ -821,7 +823,7 @@ body[data-seekfx="wave"] .player__seek.is-drag { cursor: grabbing; }
    以前中控是 position:absolute 钉在 50%，右边一多键就叠到图标上，
    改成网格后三块各占一格，物理上不可能再重叠。 */
 .player__body {
-  height: 100px;
+  height: var(--player-body-h, 100px);
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
@@ -846,7 +848,7 @@ body[data-seekfx="wave"] .player__seek.is-drag { cursor: grabbing; }
 .player__aside .iconbtn svg { width: 20px; height: 20px; }
 
 .player__now { display: flex; align-items: center; gap: 16px; min-width: 0; flex: 1 1 auto; max-width: none; }
-.player__cover { width: 84px; height: 84px; border-radius: 21px; flex: 0 0 auto; }
+.player__cover { width: var(--player-cover, 84px); height: var(--player-cover, 84px); border-radius: 21px; flex: 0 0 auto; }
 .player__meta { display: flex; flex-direction: column; gap: 5px; width: auto; flex: 1 1 auto; min-width: 0; max-width: 200px; }
 .player__title {
   font-size: 16px; font-weight: 600; letter-spacing: -0.01em;
@@ -1365,23 +1367,22 @@ body[data-seekfx="wave"] .np__snake { display: block; }
 
 /* ================= 队列抽屉 ================= */
 .qpanel {
-  /* 右侧停靠栏（Spotify / Apple Music / YouTube Music 的队列都是这么放的）：
-     进主布局当第三列，和左边图标栏对称；打开时把内容区挤窄，不在内容上盖一张卡，
-     关掉后内容自己长回来，不会留一块空的深色区域。 */
-  position: static;
-  flex: 0 0 auto;
-  align-self: stretch;
-  min-width: 0;
-  min-height: 0;
+  /* 右侧整列悬浮：绝对定位在内容层之上，盖住内容但不参与主布局，
+     所以展开/收起都不会把左边内容挤窄（这是你要的"挡住不挤兑"）。 */
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  bottom: 8px;
   width: var(--queue-w, 320px);
-  margin: 8px 8px 8px 0;
+  margin: 0;
   display: flex;
   flex-direction: column;
   border-radius: 24px;
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
   backdrop-filter: blur(28px) saturate(1.2);
   box-shadow: 0 30px 70px -30px rgb(0 0 0 / 0.85), inset 0 0 0 1px var(--hairline-strong);
   overflow: hidden;
+  z-index: 40;
 }
 .qpanel[hidden] { display: none; }
 .qpanel__head {

@@ -1623,7 +1623,9 @@ try { if (localStorage.getItem('dm.rail') === '1') setRail(true); } catch {}
 const UI_RAILW_KEY = 'dm.ui.railw';
 const UI_WMAX_KEY = 'dm.ui.playermax';
 const UI_QW_KEY = 'dm.ui.queuew';
+const UI_PH_KEY = 'dm.ui.playerh';
 const UI_WMAX_DEF = 1040;
+const UI_PH_DEF = 100;
 
 function railDefaultW() {
   const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--rail-w'));
@@ -1636,14 +1638,18 @@ function uiSizeNow() {
   if (!isFinite(rw) || rw < 56 || rw > 160) rw = 0;   /* 0 = 跟随响应式默认宽度 */
   if (!isFinite(wm)) wm = UI_WMAX_DEF;
   wm = Math.min(1400, Math.max(640, wm));
-  return { rail: rw, wmax: wm };
+  let ph = parseFloat(localStorage.getItem(UI_PH_KEY));
+  if (!isFinite(ph)) ph = UI_PH_DEF;
+  ph = Math.min(140, Math.max(88, ph));
+  return { rail: rw, wmax: wm, ph };
 }
 function applyUiSize() {
-  const { rail, wmax } = uiSizeNow();
+  const { rail, wmax, ph } = uiSizeNow();
   const st = document.documentElement.style;
   if (rail > 0) st.setProperty('--rail-w', rail + 'px');
   else st.removeProperty('--rail-w');
   st.setProperty('--player-max', wmax + 'px');
+  st.setProperty('--player-body-h', ph + 'px');
   const qw = parseFloat(localStorage.getItem(UI_QW_KEY));
   if (isFinite(qw) && qw >= 240 && qw <= 520) st.setProperty('--queue-w', qw + 'px');
   else st.removeProperty('--queue-w');
@@ -1705,10 +1711,12 @@ fitPlayerBar();
 
 /* 把队列面板搬进主布局，做成一列右侧停靠栏（原来 fixed 在右下角，宽度 400 在 1920 上占掉五分之一） */
 (function dockQueue() {
+  /* 队列是悬浮在内容层上的整列：挂在 .stage（position:relative）里，
+     绝对定位右贴边、上下各留 8px。不参与主布局，展开不会挤压内容。 */
   const q = document.querySelector('.qpanel');
-  const body = document.querySelector('.app-body');
-  if (!q || !body || q.parentElement === body) return;
-  body.appendChild(q);
+  const stage = document.querySelector('.stage');
+  if (!q || !stage || q.parentElement === stage) return;
+  stage.appendChild(q);
 })();
 
 /* 播放队列面板（右侧那块）拖左边缘改宽：240–520，松手记住。
@@ -3591,6 +3599,9 @@ function viewSettings() {
       <div class="srow"><span>播放栏宽度</span>
         <input type="range" id="uiWMax" class="srange" min="640" max="1400" step="10" value="${uiSz.wmax}" />
         <b class="tnum" id="uiWMaxNum">${uiSz.wmax}px</b></div>
+      <div class="srow"><span>播放栏厚度</span>
+        <input type="range" id="uiPh" class="srange" min="88" max="140" step="2" value="${uiSz.ph}" />
+        <b class="tnum" id="uiPhNum">${uiSz.ph}px</b></div>
       <div class="srow"><span>改乱了</span>
         <button class="btn btn--ghost" data-act="ui-size-reset">恢复默认尺寸</button></div>
     </section>
@@ -3846,6 +3857,14 @@ function bindUiSize() {
     try { localStorage.setItem(UI_WMAX_KEY, String(v)); } catch {}
     applyUiSize();
     const n = document.getElementById('uiWMaxNum');
+    if (n) n.textContent = v + 'px';
+  });
+  const ph = document.getElementById('uiPh');
+  if (ph) ph.addEventListener('input', () => {
+    const v = Math.min(140, Math.max(88, Number(ph.value) || UI_PH_DEF));
+    try { localStorage.setItem(UI_PH_KEY, String(v)); } catch {}
+    applyUiSize();
+    const n = document.getElementById('uiPhNum');
     if (n) n.textContent = v + 'px';
   });
 }
@@ -4187,7 +4206,7 @@ $('#viewRoot').addEventListener('click', (e) => {
     return window.DMRepaintSettings();
   }
   if (a === 'ui-size-reset') {
-    try { localStorage.removeItem(UI_RAILW_KEY); localStorage.removeItem(UI_WMAX_KEY); } catch {}
+    try { localStorage.removeItem(UI_RAILW_KEY); localStorage.removeItem(UI_WMAX_KEY); localStorage.removeItem(UI_PH_KEY); } catch {}
     applyUiSize();
     return window.DMRepaintSettings();
   }
