@@ -35,9 +35,7 @@ pub fn dispatch(win: &tauri::WebviewWindow, msg: &Value) {
         "close" => {
             let _ = win.close();
         }
-        "min" => {
-            let _ = win.minimize();
-        }
+        "min" => minimize(win),
         "max" => toggle_max(win),
         // 系统背景层：glass/mica/none，外观预设切换时前端会发过来
         "backdrop" => crate::backdrop::apply(win, msg.get("mode").and_then(Value::as_str).unwrap_or("none")),
@@ -45,18 +43,34 @@ pub fn dispatch(win: &tauri::WebviewWindow, msg: &Value) {
     }
 }
 
-fn toggle_max(win: &tauri::WebviewWindow) {    let _ = if win.is_maximized().unwrap_or(false) {
+fn toggle_max(win: &tauri::WebviewWindow) {
+    let _ = if win.is_maximized().unwrap_or(false) {
         win.unmaximize()
     } else {
         win.maximize()
     };
 }
 
+/// 最小化。Tauri 的 `minimize()` 在无边框 + 透明窗口上实测无效（不报错也不缩），
+/// 直接调 user32 的 `ShowWindow(SW_MINIMIZE)`，与系统窗口按钮行为一致。
+fn minimize(win: &tauri::WebviewWindow) {
+    if let Ok(hwnd) = win.hwnd() {
+        unsafe {
+            ShowWindow(hwnd.0 as isize, SW_MINIMIZE);
+        }
+    }
+}
+
+const SW_MINIMIZE: i32 = 6;
+
+#[cfg(windows)]
+extern "system" {
+    fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+}
+
 fn window_action(win: &tauri::WebviewWindow, action: &str) {
     match action {
-        "min" => {
-            let _ = win.minimize();
-        }
+        "min" => minimize(win),
         "max" => toggle_max(win),
         "close" => {
             let _ = win.close();
