@@ -29,7 +29,8 @@
 本软件使用 Tauri 2（MIT / Apache-2.0）、Microsoft Edge WebView2（微软许可），
 界面字体 DM Sans 与 Playfair Display（SIL OFL 1.1）。各组件的完整许可全文见
 随程序分发的 THIRD-PARTY-NOTICES.txt，也可在软件内“设置 → 关于 → 声明”打开。
-WebView2 运行时由微软提供：Win11 自带，Win10 若缺失需你自行到微软官网安装。
+WebView2 运行时由微软提供：Win11 自带；Win10 若缺失，安装程序会调用微软官方引导器
+联网安装，程序本体不会自行下载或静默安装。不需要 .NET 运行时。
 
 五、其它
 1. 本协议不排除、不限制你依法享有的权利。

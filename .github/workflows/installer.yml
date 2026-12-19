@@ -16,23 +16,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup .NET 8
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
-
-      - name: Publish 梦之音乐 (framework-dependent, win-x64)
+      - name: 校验版本号唯一来源（VERSION）
         run: |
-          dotnet publish src/DreamMusic.Shell/DreamMusic.Shell.csproj `
-            -c Release -r win-x64 --self-contained false -o publish/win
-          Get-ChildItem publish/win | Measure-Object -Property Length -Sum |
-            ForEach-Object { "publish files: $($_.Count), total: $([math]::Round($_.Sum/1MB,1)) MB" }
+          $v = (Get-Content VERSION -Raw).Trim()
+          $c = (Select-String -Path src-tauri/Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          $t = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($c -ne $v -or $t -ne $v) {
+            Write-Error "版本号不一致：VERSION=$v Cargo.toml=$c tauri.conf=$t"
+            exit 1
+          }
+          Write-Host "版本号一致：$v"
 
-      - name: Fetch prerequisites (.NET 8 Desktop Runtime + WebView2 bootstrapper)
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: cargo build (release, win-x64)
+        run: |
+          cargo build --release --manifest-path src-tauri/Cargo.toml
+          $exe = 'src-tauri/target/release/dreammusic.exe'
+          if (-not (Test-Path $exe)) { throw "$exe not found" }
+          "exe: $([math]::Round((Get-Item $exe).Length/1MB,2)) MB"
+
+      - name: Stage publish dir
+        run: |
+          New-Item -ItemType Directory -Force -Path publish/win | Out-Null
+          Copy-Item 'src-tauri/target/release/dreammusic.exe' 'publish/win/梦之音乐.exe' -Force
+          Copy-Item 'THIRD-PARTY-NOTICES.txt' 'publish/win/THIRD-PARTY-NOTICES.txt' -Force
+          Get-ChildItem publish/win | ForEach-Object { "$($_.Name)  $([math]::Round($_.Length/1MB,2)) MB" }
+
+      - name: Fetch WebView2 bootstrapper
         run: |
           New-Item -ItemType Directory -Force -Path installer/redist | Out-Null
-          Invoke-WebRequest -Uri 'https://aka.ms/dotnet/8.0/windowsdesktop-runtime-win-x64.exe' `
-            -OutFile 'installer/redist/windowsdesktop-runtime-win-x64.exe' -UseBasicParsing
           Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' `
             -OutFile 'installer/redist/MicrosoftEdgeWebview2Setup.exe' -UseBasicParsing
           Get-ChildItem installer/redist | ForEach-Object { "$($_.Name)  $([math]::Round($_.Length/1MB,2)) MB" }
@@ -113,11 +126,11 @@ jobs:
           files: installer/output/*.exe
           name: 梦之音乐 ${{ github.ref_name }}
           body: |
-            梦之音乐（DreamMusic）${{ github.ref_name }} 安装包。
+            梦之音乐（DreamMusic）${{ github.ref_name }} 安装包（Rust + Tauri 2 内核）。
 
             **安装**：下载 `DreamMusic-Setup-*.exe` 双击运行。
             - 可自定义安装路径（默认 `C:\Program Files\DreamMusic`）
             - 可选是否创建桌面快捷方式、开始菜单项
-            - 缺少 .NET 8 桌面运行时 / WebView2 运行时会提示并自动安装（WebView2 需联网）
+            - 不需要 .NET 运行时；只有 WebView2 运行时缺失时，安装程序会调用微软官方引导器安装（需联网）
             - 卸载会清理安装残留与注册信息，并可选择是否清理用户数据（默认勾选，不碰音乐文件）
           generate_release_notes: true

@@ -1,33 +1,47 @@
 # 梦之音乐 · DreamMusic
 
-Windows 桌面音乐播放器。宿主是 WinForms + WebView2，界面层是纯前端（HTML/CSS/JS），音频走 NAudio。
+Windows 桌面音乐播放器。宿主是 **Rust + Tauri 2**（窗口、WebView2 承载、前后端通信），
+界面层沿用纯前端（HTML/CSS/JS）的 `wwwroot`，原样不改；音频与曲库这一层在 Rust 侧实现。
 
 ## 目录
 
 | 路径 | 作用 |
 |---|---|
-| `src/DreamMusic.Shell` | 应用本体：WinForms 宿主、WebView2 桥接、窗口与托盘、播放控制 |
-| `src/DreamMusic.Shell/wwwroot` | 界面层：页面、主题、歌词、频谱、动效 |
-| `src/DreamMusic.Core` | 共用逻辑：歌词解析、标签与封面读取、设置保存 |
-| `src/DreamMusic.Desktop` | NAudio 播放链路，Shell 直接链接其中的源码文件 |
-| `installer` | Inno Setup 安装包脚本 |
+| `src-tauri` | **应用本体**：Rust 宿主（开窗、`chrome.webview` 兼容层、命令分派、系统背景层） |
+| `src/DreamMusic.Shell/wwwroot` | 界面层：页面、主题、歌词、频谱、动效（原文件，不改） |
+| `installer` | Inno Setup 安装包脚本与许可协议文本 |
 | `.github/workflows` | 构建与打包流程 |
+| `docs` | 命令对照台帐、变更台帐 |
+| `src/DreamMusic.Core`、`src/DreamMusic.Desktop`、`src/DreamMusic.Shell/*.cs`、`src/DreamMusic.UI`、`src/DreamMusic.Android` | **旧 C# 版本**的源码，仅作历史保留，不参与当前构建 |
 
 ## 环境
 
-- .NET 8 SDK
-- WebView2 运行时（Win11 自带，Win10 需要安装）
+- Rust stable（装好 `rustup` 即可）
+- WebView2 运行时（Win11 自带，Win10 可能需要装；安装包在缺失时会调用微软官方引导器安装）
+- 不需要 .NET SDK，也不需要 .NET 桌面运行时
 
 ## 运行
 
 ```
-dotnet run --project src/DreamMusic.Shell
+cargo run --manifest-path src-tauri/Cargo.toml
 ```
 
 ## 打包
 
 ```
-dotnet publish src/DreamMusic.Shell/DreamMusic.Shell.csproj -c Release -r win-x64 --self-contained false -o dist/梦之音乐
+cargo build --release --manifest-path src-tauri/Cargo.toml
 ```
 
-产物在 `dist/梦之音乐`，双击 `梦之音乐.exe` 启动。安装包用 `installer/DreamMusic.iss` 编译。
+产物是**单个 exe**：`src-tauri/target/release/dreammusic.exe`（界面资源在编译期就嵌进 exe，
+旁边不需要放 `wwwroot` 目录）。双击即启动。
+
+安装包用 `installer/DreamMusic.iss` 编译：
+
+```
+ISCC /DMyAppVersion=<VERSION> /DMyAppVersionWin=<VERSION>.0 installer\DreamMusic.iss
+```
+
+## 版本号
+
+唯一来源是仓库根的 `VERSION` 文件。`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、
+安装包参数都必须与它一致；工作流会先校验，不一致直接失败。

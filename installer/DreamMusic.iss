@@ -1,14 +1,15 @@
 ; =====================================================================
-;  梦之音乐 DreamMusic —— Inno Setup 安装脚本（WinForms + WebView2 版）
+;  梦之音乐 DreamMusic —— Inno Setup 安装脚本（Rust + Tauri 2 版）
 ;  由 GitHub Actions（windows-latest）调用 ISCC 编译成单个 Setup.exe
 ;  相对路径均以本文件所在目录 installer\ 为基准
-;  构建前需要的两个前置安装包放在 installer\redist\（由 workflow 下载）
+;  前置安装包放在 installer\redist\（由 workflow 下载），只剩 WebView2 引导器
 ; =====================================================================
 
 #define MyAppName "梦之音乐"
 #define MyAppNameEn "DreamMusic"
 ; 版本号由调用方从仓库根 VERSION 文件传入（ISCC /DMyAppVersion=... /DMyAppVersionWin=...），
-; 本文件不再写死，避免和 csproj、安装包、关于页对不上。下面的值只是没传时的兜底。
+; 本文件不再写死，避免和 Cargo.toml、tauri.conf.json、安装包、关于页对不上。
+; 下面的值只是没传时的兜底。
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0"
 #endif
@@ -18,7 +19,8 @@
 #define MyAppPublisher "guanyanxiao"
 #define MyAppURL "https://github.com/guanyanxiao/DreamMusic-0.1"
 #define MyAppExeName "梦之音乐.exe"
-#define AppIcon "..\src\DreamMusic.Desktop\app_icon.ico"
+#define AppIcon "..\src-tauri\icons\icon.ico"
+; cargo build --release 的产物由 workflow 复制到这里并改名
 #define PublishDir "..\publish\win"
 #define RedistDir "redist"
 
@@ -88,13 +90,10 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 Name: "startmenuicon"; Description: "创建开始菜单快捷方式"; GroupDescription: "快捷方式："
 
 [InstallDelete]
-; 升级时先清掉前端与运行库目录，避免旧文件残留导致界面错乱
+; 覆盖安装时清掉旧 C# 版本留下的东西：那套是 .NET 发布目录，
+; 留着 wwwroot / runtimes / 一堆 dll 不但没用，还会被误当成新版本的资源。
 Type: filesandordirs; Name: "{app}\wwwroot"
 Type: filesandordirs; Name: "{app}\runtimes"
-; 早期版本是 self-contained 发布，安装目录里留着 hostfxr.dll / hostpolicy.dll / coreclr.dll 这一套。
-; 现在改成 framework-dependent，如果这些文件还在，apphost 会把安装目录当成 .NET 位置，
-; 直接报「You must install or update .NET…No frameworks were found」——正是 1.3.2 在这个目录上的现象。
-; 所以升级时一律清掉程序文件，只保留卸载器本体，再由安装程序重新铺一遍。
 Type: files; Name: "{app}\*.dll"
 Type: files; Name: "{app}\*.json"
 Type: files; Name: "{app}\*.pdb"
@@ -102,10 +101,10 @@ Type: files; Name: "{app}\DreamMusic*.exe"
 Type: files; Name: "{app}\createdump.exe"
 
 [Files]
-; 主程序（framework-dependent 发布目录，全部打包）
-Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-; 运行环境安装包：仅在检测到缺失时才解压到临时目录，装完即删
-Source: "{#RedistDir}\windowsdesktop-runtime-win-x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: InstallDotNetRuntime
+; 主程序：cargo 编出来的单个 exe，界面资源已经嵌在里面，没有附属文件
+Source: "{#PublishDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PublishDir}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+; WebView2 引导器：仅在检测到运行时缺失时才解压到临时目录，装完即删
 Source: "{#RedistDir}\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: InstallWebView2
 
 [Icons]
@@ -114,8 +113,6 @@ Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
-; 缺 .NET 8 桌面运行时 → 静默安装（离线，内置安装包）
-Filename: "{tmp}\windowsdesktop-runtime-win-x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "正在安装 .NET 8 桌面运行时（约 1-2 分钟）..."; Flags: waituntilterminated runhidden; Check: InstallDotNetRuntime
 ; 缺 WebView2 → 静默安装（引导器需联网拉取运行时）
 Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"; StatusMsg: "正在安装 WebView2 运行时（需联网，约 1-3 分钟）..."; Flags: waituntilterminated runhidden; Check: InstallWebView2
 ; 安装完成后可选启动
@@ -128,7 +125,6 @@ Type: filesandordirs; Name: "{app}"
 [Code]
 var
   DeleteUserData: Boolean;
-  NeedDotNet: Boolean;
   NeedWebView2: Boolean;
 
 { ---------- 结束正在运行的旧程序 ---------- }
@@ -143,16 +139,9 @@ begin
        SW_HIDE, ewWaitUntilTerminated, R);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM "DreamMusic.exe"', '',
        SW_HIDE, ewWaitUntilTerminated, R);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM "dreammusic.exe"', '',
+       SW_HIDE, ewWaitUntilTerminated, R);
   Sleep(800);
-end;
-
-{ 判断旧版本是不是还开着：程序启动时持有单实例互斥体，
-   只要它还在跑（包括收进托盘、主窗口关掉但进程没退）这个互斥体就在。 }
-function IsAppRunning: Boolean;
-begin
-  Result := CheckForMutexes('Local\DreamMusic.Shell.SingleInstance');
-  if not Result then
-    Result := CheckForMutexes('DreamMusic.Shell.SingleInstance');
 end;
 
 { 复制文件之前先清场：这一步决定“覆盖安装”能不能当修复用 }
@@ -163,57 +152,6 @@ begin
 end;
 
 { ---------- 运行环境检测 ---------- }
-
-{ 目录里是否存在 8.x 版本的 Microsoft.WindowsDesktop.App }
-function HasDesktop8In(const Dir: String): Boolean;
-var
-  FindRec: TFindRec;
-begin
-  Result := False;
-  if not DirExists(Dir) then Exit;
-  if FindFirst(AddBackslash(Dir) + '8.*', FindRec) then
-  try
-    repeat
-      if (FindRec.Attributes and $10 <> 0) and (FindRec.Name <> '.') and (FindRec.Name <> '..') then
-      begin
-        Result := True;
-        Exit;
-      end;
-    until not FindNext(FindRec);
-  finally
-    FindClose(FindRec);
-  end;
-end;
-
-function HasDesktop8InReg(RootKey: Integer): Boolean;
-var
-  Names: TArrayOfString;
-  I: Integer;
-begin
-  Result := False;
-  if RegGetValueNames(RootKey,
-       'SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App', Names) then
-    for I := 0 to GetArrayLength(Names) - 1 do
-      if Pos('8.', Names[I]) = 1 then
-      begin
-        Result := True;
-        Exit;
-      end;
-end;
-
-{ .NET 8 桌面运行时检测：
-  1) 优先看安装目录（Program Files\dotnet\shared\Microsoft.WindowsDesktop.App\8.x）——
-     .NET 8 的安装器在这台机器上并没有写 64 位注册表视图，只看注册表会误判为“未安装”。
-  2) 再兼容 32/64 两个注册表视图，照顾其它安装方式。 }
-function IsDotNet8DesktopInstalled: Boolean;
-begin
-  Result :=
-    HasDesktop8In(ExpandConstant('{commonpf}\dotnet\shared\Microsoft.WindowsDesktop.App')) or
-    HasDesktop8In(ExpandConstant('{commonpf32}\dotnet\shared\Microsoft.WindowsDesktop.App')) or
-    HasDesktop8In(ExpandConstant('{localappdata}\Microsoft\dotnet\shared\Microsoft.WindowsDesktop.App')) or
-    HasDesktop8InReg(HKLM64) or
-    HasDesktop8InReg(HKLM32);
-end;
 
 function HasWebView2In(const BaseDir: String): Boolean;
 var
@@ -243,11 +181,6 @@ begin
          or HasWebView2In(ExpandConstant('{localappdata}\Microsoft\EdgeWebView\Application'));
 end;
 
-function InstallDotNetRuntime: Boolean;
-begin
-  Result := NeedDotNet;
-end;
-
 function InstallWebView2: Boolean;
 begin
   Result := NeedWebView2;
@@ -267,43 +200,17 @@ begin
 end;
 
 { ---------- 安装前：缺环境就提醒 ---------- }
-
 function InitializeSetup: Boolean;
-var
-  Missing: String;
 begin
   Result := True;
-  { 旧版本还开着就先问一句：点“确定”自动结束进程继续装，点“取消”退出。
-     放在最前面，是因为 Inno 自带的“检测到程序正在运行”检查比复制文件更早，
-     等它弹出来就只能让用户自己去关窗口了。 }
-  if IsAppRunning then
-  begin
-    if MsgBox('检测到「{#MyAppName}」正在运行。' + #13#10 + #13#10 +
-        '点击“确定”，安装程序会自动结束正在运行的程序，然后继续安装（覆盖修复，不会丢数据）。' + #13#10 +
-        '点击“取消”退出安装。', mbConfirmation, MB_OKCANCEL) = IDOK then
-      KillApp
-    else
-    begin
-      Result := False;
-      Exit;
-    end;
-  end;
-  NeedDotNet := not IsDotNet8DesktopInstalled;
   NeedWebView2 := not IsWebView2Installed;
 
-  Missing := '';
-  if NeedDotNet then
-    Missing := Missing + '   ·  .NET 8 桌面运行时（Desktop Runtime x64）' + #13#10;
   if NeedWebView2 then
-    Missing := Missing + '   ·  Microsoft Edge WebView2 运行时' + #13#10;
-
-  if Missing <> '' then
   begin
     if MsgBox('检测到本机缺少「{#MyAppName}」运行所需的组件：' + #13#10 + #13#10 +
-        Missing + #13#10 +
-        '安装程序已内置这两个组件的安装包，会在复制文件之前自动装好：' + #13#10 +
-        '   · .NET 8 桌面运行时：离线安装，无需联网' + #13#10 +
-        '   · WebView2 运行时：需要联网（引导器约 2 MB，运行库约 120 MB）' + #13#10 + #13#10 +
+        '   ·  Microsoft Edge WebView2 运行时' + #13#10 + #13#10 +
+        '安装程序已内置微软官方引导器，会在复制文件之后自动装好（需要联网，约 1-3 分钟）。' + #13#10 +
+        '也可以取消安装，自己去微软官网装好运行时再来。' + #13#10 + #13#10 +
         '是否继续安装？', mbConfirmation, MB_YESNO) = IDNO then
       Result := False;
   end;
@@ -370,6 +277,7 @@ begin
     { 卸载器起手先清场：进程不退，文件就删不掉，卸完会留一个活的尾巴 }
     KillApp;
     CleanAssociations;
+    { 旧 C# 版本写在 %TEMP% 里的日志，顺手清掉 }
     TempDir := ExpandConstant('{%TEMP}');
     DeleteFile(TempDir + '\dm-shell.log');
     DeleteFile(TempDir + '\dm-backdrop.log');
