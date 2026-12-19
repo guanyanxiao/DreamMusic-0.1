@@ -18,6 +18,7 @@
   }
 
   var lastKey = '';
+  var lastPaint = '';
   var locked = false;
 
   /* 英文 run 判定：和 C# IsLatinChar 同一套（数字不算，数字要正立） */
@@ -50,13 +51,14 @@
 
       if (vertical && latin) {
         var w = document.createElement('span');
-        w.className = 'lat ch' + (i < sung ? ' on' : '');
+        var wPop = sung > i && sung - 1 < j;
+        w.className = 'lat ch' + (i < sung ? ' on' : '') + (wPop ? ' ch--pop' : '');
         w.textContent = s;
         el.appendChild(w);
       } else {
         for (var k = i; k < j; k++) {
           var sp = document.createElement('span');
-          sp.className = 'ch' + (k < sung ? ' on' : '');
+          sp.className = 'ch' + (k < sung ? ' on' : '') + (k === sung - 1 ? ' ch--pop' : '');
           sp.textContent = chars[k];
           el.appendChild(sp);
         }
@@ -112,7 +114,11 @@
     }
 
     var sung = useWord && typeof d.cur.sung === 'number' ? d.cur.sung : -1;
-    paint(lnCur, d.cur.text, sung, vertical, '');
+    var sig = vertical + '\u0001' + sung + '\u0001' + d.cur.text;
+    if (sig !== lastPaint) {
+      lastPaint = sig;
+      paint(lnCur, d.cur.text, sung, vertical, '');
+    }
 
     /* 第二行：有译文就先给译文（LRC 同时间戳的第二条），否则按偏好给上一句/下一句 */
     var tr = (st.showTranslation !== false && d.cur.tr) ? d.cur.tr : '';

@@ -13,6 +13,10 @@
   for (var bi = 0; bi < DATA; bi++) bmax[bi] = 0.01;
 
   var live = false;
+  /* 宿主给的是 dB 归一的绝对值，各段之间本来就该有高低差；
+     这里只做"整条"的自适应增益（跟着当前这首的响度走），不做逐段归一，
+     逐段归一的结果是每根柱子都被顶到顶，看着像假均衡器。 */
+  var GMAX = 0.05;
   var raf = 0;
   var dpr = 1, W = 0, H = 0;
 
@@ -95,11 +99,8 @@
   }
 
   function ampOf(i, n) {
-    var idx = Math.round((i / (n - 1 || 1)) * (DATA - 1));
-    var bm = Math.max(0.004, bmax[idx]);
-    var v = sampleAt(n, i) / (bm * 1.05);
-    v = Math.min(1, v) * cfg.scale;
-    return Math.pow(Math.min(1, v), 0.7);
+    var v = sampleAt(n, i) / (GMAX * 1.02) * cfg.scale;
+    return Math.pow(Math.min(1, Math.max(0, v)), 0.82);
   }
 
   function drawBars(n, acc, thin) {
@@ -198,7 +199,12 @@
       var t = live ? target[i] : 0;
       cur[i] += (t - cur[i]) * (t > cur[i] ? 0.55 : 0.18);
       bmax[i] = Math.max(bmax[i] * 0.997, t, 0.004);
-      peak[i] = Math.max(peak[i] * 0.94, Math.min(1, cur[i] / bmax[i]));
+    }
+    var gm = 0.05;
+    for (var gi = 0; gi < DATA; gi++) if (bmax[gi] > gm) gm = bmax[gi];
+    GMAX += (gm - GMAX) * (gm > GMAX ? 0.35 : 0.02);
+    for (var pi = 0; pi < DATA; pi++) {
+      peak[pi] = Math.max(peak[pi] * 0.94, Math.min(1, cur[pi] / (GMAX * 1.02)));
     }
 
     var n = cfg.mode === 'bars' ? 32 : cfg.bars;
@@ -220,6 +226,15 @@
         if (m.on === false) { live = false; return; }
         live = true;
         if (m.bands && m.bands.length) {
+          /* 宿主现在给 64 段：段数变了就把缓冲重建一遍，别拿 32 段的桶硬装 */
+          if (m.bands.length !== DATA) {
+            DATA = m.bands.length;
+            target = new Float32Array(DATA);
+            cur = new Float32Array(DATA);
+            bmax = new Float32Array(DATA);
+            peak = new Float32Array(DATA);
+            for (var bi2 = 0; bi2 < DATA; bi2++) bmax[bi2] = 0.01;
+          }
           for (var i = 0; i < DATA; i++) {
             var v = m.bands[i] || 0;
             target[i] = v < 0 ? 0 : (v > 1.6 ? 1.6 : v);

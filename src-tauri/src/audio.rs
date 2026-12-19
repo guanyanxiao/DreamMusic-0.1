@@ -170,7 +170,8 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
         }
     };
     let src = match Decoder::new(BufReader::new(file)) {
-        Ok(d) => d,
+        // 套一层频谱采样，原样出声
+        Ok(d) => crate::spectrum::Tap::new(d),
         Err(err) => {
             push(win, json!({ "type": "error", "message": format!("解不了这个格式：{err}") }));
             return;
@@ -222,7 +223,8 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
 /// 续播：把上次那一首摆上去，定位到上次那一秒，但保持暂停（用户按播放才出声）。
 pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
     let Ok(file) = File::open(&track.path) else { return };
-    let Ok(src) = Decoder::new(BufReader::new(file)) else { return };
+    let Ok(d) = Decoder::new(BufReader::new(file)) else { return };
+    let src = crate::spectrum::Tap::new(d);
 
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {

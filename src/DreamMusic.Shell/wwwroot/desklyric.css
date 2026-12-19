@@ -98,6 +98,12 @@ html, body {
 /* 逐字：每个字一个 span，已唱用 --ws，未唱用 --wu */
 .dl__line .ch { color: var(--wu); }
 .dl__line .ch.on { color: var(--ws); }
+/* 刚唱到的那个字：往上轻轻一跳 + 一圈虚光，跳完就归位 */
+@keyframes chPop {
+  0%   { transform: translateY(0.1em) scale(1.14); text-shadow: 0 0 12px var(--ws); }
+  100% { transform: none; text-shadow: 0 0 0 transparent; }
+}
+.dl__line .ch--pop { display: inline-block; animation: chPop 0.22s ease-out; }
 /* 没有字级时间戳的句子整句一个颜色 */
 .dl__line.whole { color: var(--cc); }
 .dl__line--sub.whole { color: var(--fc); }

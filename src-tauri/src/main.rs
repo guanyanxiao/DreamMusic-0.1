@@ -15,6 +15,7 @@ mod mini;
 mod lyric;
 mod prefs;
 mod session;
+mod spectrum;
 mod stats;
 mod sysmedia;
 mod thumbar;
@@ -99,6 +100,8 @@ fn main() {
             library::startup(&win);
             // 进度回灌（250ms 一次），顺带处理一首放完换下一首
             audio::start_ticker(win.clone());
+            // 播放页频谱：宿主做 FFT，30fps 推 64 段对数频段（窗口藏起来就停）
+            spectrum::start(win.clone());
             Ok(())
         })
         .build(tauri::generate_context!())

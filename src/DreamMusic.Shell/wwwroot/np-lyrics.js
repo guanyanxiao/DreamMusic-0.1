@@ -596,7 +596,9 @@
     var box = lyricWrap();
     if (!box) return;
     var min = Math.min(0, box.clientHeight - list.scrollHeight);
-    if (userOff > 0) userOff = 0;
+    /* 往下翻最多露出列表顶部的留白（半屏），再往下就是空的了 */
+    var max = Math.round(box.clientHeight / 2 + 40);
+    if (userOff > max) userOff = max;
     if (userOff < min) userOff = min;
   }
 
@@ -607,7 +609,7 @@
     if (min >= 0) return;               /* 词少到不用滚 */
     userOff -= dy;
     clampUser();
-    userUntil = Date.now() + 4000;
+    userUntil = Date.now() + 6000;
     recenter();
   }
 
@@ -631,14 +633,17 @@
     seekLine(parseInt(n.getAttribute('data-i'), 10));
   });
 
-  /* 滚轮翻看 */
+  /* 滚轮翻看：整个播放页都能滚，不用先把鼠标挪到歌词上 */
   view.addEventListener('wheel', function (e) {
     var box = lyricWrap();
-    if (!box || !box.contains(e.target) || !list.querySelector('.npl')) return;
+    if (!box || !view.contains(e.target) || !list.querySelector('.npl')) return;
     var min = Math.min(0, box.clientHeight - list.scrollHeight);
     if (min >= 0) return;
     e.preventDefault();
-    nudge(e.deltaY);
+    var d = e.deltaY;
+    if (e.deltaMode === 1) d *= 32;        /* 按行滚的鼠标（部分驱动）换成像素 */
+    else if (e.deltaMode === 2) d *= box.clientHeight;
+    nudge(d);
   }, { passive: false });
 
   /* 按住往上/往下拖，也能翻看；松手后 4 秒回位 */

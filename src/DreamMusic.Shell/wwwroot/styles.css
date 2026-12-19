@@ -3380,8 +3380,8 @@ body[data-karaoke="on"] .npl.is-cur[data-k="1"] {
   max-width: 100%;
   background-image: linear-gradient(
     90deg,
-    color-mix(in srgb, var(--lyr-hi, var(--lyr-base)) 86%, #ffffff) 0 calc(var(--p, 0) * 100%),
-    color-mix(in srgb, var(--lyr-hi, var(--lyr-base)) 72%, transparent) calc(var(--p, 0) * 100%) 100%);
+    color-mix(in srgb, var(--lyr-hi, var(--lyr-base)) 88%, #ffffff) 0 calc(var(--p, 0) * 100%),
+    color-mix(in srgb, var(--lyr-hi, var(--lyr-base)) 42%, transparent) calc(var(--p, 0) * 100%) 100%);
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
