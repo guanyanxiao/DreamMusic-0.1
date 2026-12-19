@@ -68,6 +68,9 @@ pub fn dispatch(win: &tauri::WebviewWindow, msg: &Value) {
             msg.get("value").and_then(Value::as_u64).unwrap_or(0),
             msg.get("sid").and_then(Value::as_i64),
         ),
+        // 系统偏好与听歌账本
+        "prefs" => crate::prefs::set_patch(win, msg.get("patch")),
+        "stats" => crate::stats::push(win),
         "volume" => crate::audio::set_volume(
             win,
             msg.get("value").and_then(Value::as_u64).unwrap_or(80).min(100) as u8,

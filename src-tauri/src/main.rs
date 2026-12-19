@@ -10,6 +10,9 @@ mod backdrop;
 mod bridge;
 mod commands;
 mod library;
+mod prefs;
+mod session;
+mod stats;
 
 use tauri::{WebviewUrl, WebviewWindowBuilder};
 
@@ -55,6 +58,15 @@ fn main() {
             audio::start_ticker(win.clone());
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("主窗口启动失败");
+        .build(tauri::generate_context!())
+        .expect("主窗口启动失败")
+        .run(|_app, event| {
+            // 退之前把账本和续播位置落一次盘（平时是 15s / 3s 一次，最多丢十几秒）
+            if let tauri::RunEvent::Exit = event {
+                crate::stats::save();
+                if let Some(p) = crate::audio::current_pos() {
+                    crate::session::save(&p.0, p.1);
+                }
+            }
+        });
 }

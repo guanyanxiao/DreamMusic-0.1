@@ -20,7 +20,7 @@ Rust 侧只做一层转接：`{cmd}` 进来，`{type}` 出去。界面不知道�
 - 去重后唯一命令：**62 条**（`play`/`pause`/`next`/`prev`/`seek` 各出现两次，另有 `a`/`b` 这类单字母别名）
 - 全部 62 条如下，按域分组，状态列以本文件为准。
 
-### 已接通（18）
+### 已接通（20）
 
 | 命令 | 行为 |
 | --- | --- |
@@ -41,17 +41,20 @@ Rust 侧只做一层转接：`{cmd}` 进来，`{type}` 出去。界面不知道�
 | `next` / `prev` | 队列内前后换一首，到头绕回另一头，装载即开声 |
 | `seek` | `value` 毫秒；回一条带 `sid` 的 `state`，之后 `pos` 一律带同一 `sid` |
 | `volume` | `value` 0–100，直接给输出链的音量 |
+| `prefs` | `patch` 逐键改偏好 → 落 `prefs.json` → 回灌 `prefs`（含运行时现读注册表得到的 `autoStart`）＋中文 toast |
+| `stats` | 回灌听歌账本快照（`todaySeconds`/`weekSeconds`/`totalSeconds`/`trackCount`/`days`/`artists`/`tracks`） |
 
 `mini` 语义与 C# 一致：记下原位置尺寸 → 缩到 780×540（最小 520×360）→ 再点一次还原并恢复最小 1120×720。
 
-曲库落盘在 `%APPDATA%\DreamMusic\library.json`，只存扫过的目录，不存曲目缓存。
+曲库落盘在 `%APPDATA%\DreamMusic\library.json`（只存扫过的目录）；曲目缓存落 `library-cache.json`，
+启动先吃缓存再按 `scanOnStart` 决定是否后台重扫；偏好 `prefs.json`、账本 `stats.json`、续播 `session.json` 同目录。
 封面在扫盘时缩成 96px jpeg（data URL）随 `library` 一起送，列表不必逐行往返要封面。
 
 **宿主→界面的事件通道要显式授权**：Tauri 2 的 ACL 默认拒绝 `event|listen`（实测报
 `Command plugin:event|listen not allowed by ACL`，表现就是界面收不到任何回灌、像死了一样）。
 `src-tauri/capabilities/main.json` 给主窗口开 `core:default` 之后才通。
 
-### 待接通（44）
+### 待接通（42）
 
 **播放控制（5）**：`track-end` `speed` `sleep` `session-clear` `clear`
 
@@ -65,7 +68,7 @@ Rust 侧只做一层转接：`{cmd}` 进来，`{type}` 出去。界面不知道�
 
 **音效（6）**：`eq` `import-preset` `export-preset` `keep-pitch` `pitch-shift` `ab-loop`
 
-**偏好与杂项（9）**：`prefs` `fonts` `get-cover` `stats` `log` `dbg` `open-notices` `a` `b`
+**偏好与杂项（7）**：`fonts` `get-cover` `log` `dbg` `open-notices` `a` `b`
 
 ## 三、已知的未实现（不许假装实现）
 

@@ -6,7 +6,7 @@
 use std::fs::File;
 use std::io::BufReader;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player};
 use serde_json::{json, Value};
@@ -24,6 +24,10 @@ struct Eng {
     volume: u8,
     /// 上一次 seek 带的号，原样回灌给界面（前端靠它对回执）
     sid: Option<i64>,
+    /// 账本的三个节拍：累加、落盘、落续播位置
+    last_tick: Instant,
+    last_stats_save: Instant,
+    last_session_save: Instant,
 }
 
 static ENG: Mutex<Option<Eng>> = Mutex::new(None);
@@ -42,10 +46,25 @@ pub fn start_ticker(win: WebviewWindow) {
 
 fn tick(win: &WebviewWindow) {
     let ended = {
-        let guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(e) = guard.as_ref() else { return };
+        let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(e) = guard.as_mut() else { return };
         if e.track.path.is_empty() {
             return;
+        }
+        let now = Instant::now();
+        let delta = now.duration_since(e.last_tick).as_secs_f64();
+        e.last_tick = now;
+        // 听歌时长：只累加「真在出声」的这段，delta 异常大说明机器睡过去了，跨过它
+        if e.playing && delta > 0.0 && delta < 5.0 {
+            crate::stats::add(Some(&e.track.path), delta);
+        }
+        if e.playing && now.duration_since(e.last_session_save) >= Duration::from_secs(3) {
+            e.last_session_save = now;
+            crate::session::save(&e.track.path, e.player.get_pos().as_millis() as u64);
+        }
+        let save_stats = now.duration_since(e.last_stats_save) >= Duration::from_secs(15);
+        if save_stats {
+            e.last_stats_save = now;
         }
         let mut pos = json!({
             "type": "pos",
@@ -57,11 +76,36 @@ fn tick(win: &WebviewWindow) {
             pos["sid"] = json!(sid);
         }
         push(win, pos);
-        e.playing && e.player.empty()
+        let ended = e.playing && e.player.empty();
+        (ended, save_stats)
     };
-    if ended {
+    if ended.0 {
         crate::library::step(win, 1);
     }
+    if ended.1 {
+        crate::stats::save();
+        crate::stats::push(win);
+    }
+}
+
+/// 正在（或暂停着）的这一首的路径：扫盘结束时用来把队列索引对回来。
+pub fn current_path() -> Option<String> {
+    let guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().map(|e| e.track.path.clone())
+}
+
+/// 退出前落续播位置：路径 + 当前毫秒
+pub fn current_pos() -> Option<(String, u64)> {
+    let guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .as_ref()
+        .map(|e| (e.track.path.clone(), e.player.get_pos().as_millis() as u64))
+}
+
+/// 当前是不是真在出声（防睡眠要用）
+pub fn is_playing() -> bool {
+    let guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().is_some_and(|e| e.playing)
 }
 
 fn state_json(e: &Eng) -> Value {
@@ -77,13 +121,6 @@ fn state_json(e: &Eng) -> Value {
             "album": e.track.album, "path": e.track.path,
         },
     })
-}
-
-fn push_state(win: &WebviewWindow) {
-    let guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(e) = guard.as_ref() {
-        push(win, state_json(e));
-    }
 }
 
 fn push_track(win: &WebviewWindow, e: &Eng) {
@@ -123,6 +160,7 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
         };
         let player = Player::connect_new(sink.mixer());
         player.set_volume(0.8);
+        let now = Instant::now();
         *guard = Some(Eng {
             _sink: sink,
             player,
@@ -131,6 +169,9 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
             playing: true,
             volume: 80,
             sid: None,
+            last_tick: now,
+            last_stats_save: now,
+            last_session_save: now,
         });
     }
     let Some(e) = guard.as_mut() else { return };
@@ -141,6 +182,47 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
     e.track = track.clone();
     e.index = index;
     e.playing = true;
+    e.last_tick = Instant::now();
+    crate::stats::touch(&track.path, &track.title, &track.artist);
+    crate::session::save(&track.path, 0);
+    push_track(win, e);
+    push(win, state_json(e));
+    drop(guard);
+    crate::prefs::apply_sleep_block();
+}
+
+/// 续播：把上次那一首摆上去，定位到上次那一秒，但保持暂停（用户按播放才出声）。
+pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
+    let Ok(file) = File::open(&track.path) else { return };
+    let Ok(src) = Decoder::new(BufReader::new(file)) else { return };
+
+    let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        let Ok(sink) = DeviceSinkBuilder::open_default_sink() else { return };
+        let player = Player::connect_new(sink.mixer());
+        player.set_volume(0.8);
+        let now = Instant::now();
+        *guard = Some(Eng {
+            _sink: sink,
+            player,
+            track: track.clone(),
+            index,
+            playing: false,
+            volume: 80,
+            sid: None,
+            last_tick: now,
+            last_stats_save: now,
+            last_session_save: now,
+        });
+    }
+    let Some(e) = guard.as_mut() else { return };
+    e.player.stop();
+    e.player.append(src);
+    let _ = e.player.try_seek(Duration::from_millis(ms));
+    e.player.pause();
+    e.track = track.clone();
+    e.index = index;
+    e.playing = false;
     push_track(win, e);
     push(win, state_json(e));
 }
@@ -162,6 +244,7 @@ pub fn toggle(win: &WebviewWindow) {
     let v = state_json(e);
     drop(guard);
     push(win, v);
+    crate::prefs::apply_sleep_block();
 }
 
 pub fn set_playing(win: &WebviewWindow, on: bool) {
@@ -176,9 +259,11 @@ pub fn set_playing(win: &WebviewWindow, on: bool) {
         e.player.pause();
     }
     e.playing = on;
+    e.last_tick = Instant::now();
     let v = state_json(e);
     drop(guard);
     push(win, v);
+    crate::prefs::apply_sleep_block();
 }
 
 pub fn seek(win: &WebviewWindow, ms: u64, sid: Option<i64>) {

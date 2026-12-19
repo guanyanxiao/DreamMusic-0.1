@@ -3,16 +3,19 @@
 //! 只做"把本地文件变成界面能吃的数据"，出声那部分是下一步（播放链）。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use base64::Engine;
 use lofty::prelude::*;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{Emitter, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 /// 一首歌在界面上的样子。字段名与前端 `library` 里用的完全一致。
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Track {
     pub title: String,
     pub artist: String,
@@ -66,26 +69,12 @@ pub fn ready(win: &WebviewWindow) {
         "abA": -1, "abB": -1,
         "sleepTrackEnd": false, "sleepLeftMs": -1
     }));
-    push(win, json!({ "type": "prefs",
-        "closeToTray": true, "preventSleep": false, "autoStart": false,
-        "scanOnStart": true, "resumeOnStart": true }));
+    crate::prefs::push(win);
     push(win, json!({ "type": "winstate",
         "media": false, "registered": false, "exts": 0, "total": 12, "defaults": 0 }));
-    push(win, json!({ "type": "stats",
-        "todaySeconds": 0, "weekSeconds": 0, "totalSeconds": 0, "trackCount": 0,
-        "days": week_days() }));
+    crate::stats::push(win);
     push_library(win);
-}
-
-fn week_days() -> Value {
-    // 统计账本还没做，先给 7 个空的柱子，界面不至于报错。
-    let names = ["一", "二", "三", "四", "五", "六", "日"];
-    Value::Array(
-        names
-            .iter()
-            .map(|n| json!({ "date": "", "weekday": n, "seconds": 0 }))
-            .collect(),
-    )
+    resume(win);
 }
 
 pub fn push_library(win: &WebviewWindow) {
@@ -122,6 +111,8 @@ pub fn open_files(win: &WebviewWindow) {
                 return;
             }
             set_queue(&w2, tracks, 0);
+            // 用户是「打开这些文件来听」的，摆好队列就直接起播第一首
+            play_current(&w2);
         });
     });
 }
@@ -164,10 +155,16 @@ fn scan_into(win: &WebviewWindow, dirs: Vec<PathBuf>) {
             save_dirs(&d);
         }
         push_library(&w);
-        // 曲库到位后把队列也摆成整个曲库，点播放就能直接出声
+        save_cache();
+        // 曲库到位后把队列也摆成整个曲库，点播放就能直接出声。
+        // 索引要跟着正在放的那一首走：续播着扫完盘，不能把选中项跳回第一首。
         let all = LIB.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if !all.is_empty() {
-            *QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = (all, 0);
+            let cur = crate::audio::current_path();
+            let idx = cur
+                .and_then(|p| all.iter().position(|t| t.path == p))
+                .unwrap_or(0) as i32;
+            *QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = (all, idx);
             push_queue(&w);
         }
         toast(&w, &format!("扫描完成，曲库 {n} 首"));
@@ -230,13 +227,12 @@ fn thumb_data_url(bytes: &[u8]) -> String {
     )
 }
 
+/// 只摆队列、不出声：扫盘收尾、换一整队歌都走这里。
+/// 出声必须由用户动作触发（`select` / `open-files` 之后的 `play_current`），
+/// 否则每次启动扫完盘都会自己从第一首放起来。
 pub fn set_queue(win: &WebviewWindow, items: Vec<Track>, index: i32) {
-    let track = items.get(index.max(0) as usize).cloned();
     *QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = (items, index);
     push_queue(win);
-    if let Some(t) = track {
-        play(win, index, &t);
-    }
 }
 
 pub fn push_queue(win: &WebviewWindow) {
@@ -315,23 +311,83 @@ pub fn queue_from_lib(win: &WebviewWindow, indices: &[usize]) {
     set_queue(win, items, 0);
 }
 
-/// 启动时把上次扫过的目录接回来（扫盘要读标签，放后台，不挡开窗）
+/// 启动：先把上次的曲库缓存摆上（几千首也秒开），再按偏好决定要不要重扫、要不要续播。
 pub fn startup(win: &WebviewWindow) {
-    let dirs = load_dirs();
-    if dirs.is_empty() {
-        return;
+    let cached = load_cache();
+    if !cached.is_empty() {
+        let idx = 0;
+        *QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = (cached.clone(), idx);
+        *LIB.lock().unwrap_or_else(|e| e.into_inner()) = cached;
+        push_library(win);
+        push_queue(win);
     }
-    let paths: Vec<PathBuf> = dirs.into_iter().map(PathBuf::from).collect();
-    scan_into(win, paths);
+
+    let dirs = load_dirs();
+    if !dirs.is_empty() && crate::prefs::get().scan_on_start {
+        let paths: Vec<PathBuf> = dirs.into_iter().map(PathBuf::from).collect();
+        scan_into(win, paths);
+    }
 }
 
-fn config_path() -> Option<PathBuf> {
+/// 续播：把上次那一首摆回去、定位到那一秒，但保持暂停。
+/// 必须等界面 `ready` 之后再调用——建窗那一刻页面还没挂监听，推什么都是丢的。
+fn resume(win: &WebviewWindow) {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if !crate::prefs::get().resume_on_start {
+        return;
+    }
+    let Some(s) = crate::session::load() else { return };
+    let found = {
+        let lib = LIB.lock().unwrap_or_else(|e| e.into_inner());
+        lib.iter()
+            .position(|t| t.path == s.path)
+            .map(|i| (i as i32, lib[i].clone()))
+    };
+    let Some((index, track)) = found else { return };
+    QUEUE.lock().unwrap_or_else(|e| e.into_inner()).1 = index;
+    push_queue(win);
+    crate::audio::load_paused(win, index, &track, s.position_ms);
+}
+
+/// 曲库缓存沿用旧版的文件名与形状（裸数组），两边互相能读。
+fn cache_path() -> Option<PathBuf> {
+    app_dir().map(|d| d.join("library-cache.json"))
+}
+
+fn save_cache() {
+    let Some(p) = cache_path() else { return };
+    let items = LIB.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let _ = std::fs::write(p, serde_json::to_string(&items).unwrap_or_default());
+}
+
+fn load_cache() -> Vec<Track> {
+    let Some(txt) = cache_path().and_then(|p| std::fs::read_to_string(p).ok()) else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&txt) else { return Vec::new() };
+    // 旧版是裸数组，万一以后包成 {items:[…]} 也认
+    let arr = match v.get("items") {
+        Some(items) => items.clone(),
+        None => v,
+    };
+    serde_json::from_value::<Vec<Track>>(arr).unwrap_or_default()
+}
+
+/// `%APPDATA%\DreamMusic`：曲库、偏好、账本、续播位置都放这一层。
+pub fn app_dir() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
     let dir = base.join("DreamMusic");
     std::fs::create_dir_all(&dir).ok()?;
-    Some(dir.join("library.json"))
+    Some(dir)
+}
+
+fn config_path() -> Option<PathBuf> {
+    app_dir().map(|d| d.join("library.json"))
 }
 
 fn load_dirs() -> Vec<String> {
