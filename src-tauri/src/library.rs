@@ -300,7 +300,9 @@ pub fn step(win: &WebviewWindow, dir: i32) {
     play(win, next, &t);
 }
 
-/// `queue {indices}`：按曲库下标换一队歌
+/// `queue {indices}`：按曲库下标换一队歌，并从第一首开始放。
+/// 界面点曲库任意一行、点「播放全部」走的都是这条（它把"从这首往后"整队发过来，
+/// 所以第一项就该响）。仅摆队列不出声的场合（扫盘收尾）走 `set_queue`，不要走这里。
 pub fn queue_from_lib(win: &WebviewWindow, indices: &[usize]) {
     let lib = LIB.lock().unwrap_or_else(|e| e.into_inner());
     let items: Vec<Track> = indices.iter().filter_map(|i| lib.get(*i).cloned()).collect();
@@ -309,6 +311,7 @@ pub fn queue_from_lib(win: &WebviewWindow, indices: &[usize]) {
         return;
     }
     set_queue(win, items, 0);
+    play_current(win);
 }
 
 /// 启动：先把上次的曲库缓存摆上（几千首也秒开），再按偏好决定要不要重扫、要不要续播。

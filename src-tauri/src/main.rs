@@ -13,8 +13,11 @@ mod library;
 mod prefs;
 mod session;
 mod stats;
+mod sysmedia;
+mod thumbar;
+mod tray;
 
-use tauri::{WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 fn main() {
     tauri::Builder::default()
@@ -52,6 +55,24 @@ fn main() {
                 let _ = win.center();
             }
             win.show()?;
+            // 托盘：关窗收进来之后，用户从这里回去、或是直接放/暂停、退出
+            tray::init(win.app_handle())?;
+            // 点 × 要不要真退，看偏好；不要真退就藏起来，进程和播放都留着
+            let w = win.clone();
+            win.on_window_event(move |event| {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    if crate::prefs::get().close_to_tray {
+                        api.prevent_close();
+                        let _ = w.hide();
+                    }
+                }
+            });
+            // 系统媒体会话：让 Windows 的媒体键、媒体卡片、锁屏认得这个播放器
+            if let Ok(hwnd) = win.hwnd() {
+                sysmedia::init(win.app_handle(), hwnd.0 as isize);
+                // 任务栏缩略图上的三个按钮（上一首 / 播放·暂停 / 下一首）
+                thumbar::init(win.app_handle(), hwnd);
+            }
             // 上次扫过的目录接回来（读标签在后台线程，不挡开窗）
             library::startup(&win);
             // 进度回灌（250ms 一次），顺带处理一首放完换下一首

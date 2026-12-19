@@ -8,7 +8,7 @@ description = "梦之音乐 —— Rust 宿主（界面沿用原 wwwroot，不�
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 walkdir = "3.1.1"
@@ -21,3 +21,16 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
+# 系统媒体会话（SMTC）：媒体键 / 音量面板媒体卡片 / 锁屏 / 任务栏媒体预览
+windows = { version = "0.62", features = [
+    "Media",
+    "Storage_Streams",
+    "Security_Cryptography",
+    "Win32_Foundation",
+    "Win32_System_WinRT",
+    "Win32_System_Com",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-future = "0.3"

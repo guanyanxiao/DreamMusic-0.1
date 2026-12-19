@@ -1,0 +1,230 @@
+//! Windows 系统媒体会话（SMTC）。
+//!
+//! 接上之后系统这边就认得「梦之音乐」在放什么：键盘媒体键、音量键弹出的媒体卡片、
+//! 锁屏、蓝牙耳机/车机的 AVRCP、Win11 任务栏的媒体预览，都走这一条通道。
+//!
+//! 这里只"播报状态 + 收按键"，解码与出声仍然在 `audio`，不换播放引擎。
+//! 所有 WinRT 对象都活在本模块自己的线程里（WinRT 对象不是 Send），
+//! 外面只通过 channel 递消息，出错一律静默降级——系统集成坏掉不能影响放歌。
+
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use tauri::{AppHandle, Manager};
+use windows::core::{factory, HSTRING};
+use windows::Foundation::{TimeSpan, TypedEventHandler, Uri};
+use windows::Media::{
+    MediaPlaybackStatus, MediaPlaybackType, PlaybackPositionChangeRequestedEventArgs,
+    SystemMediaTransportControls, SystemMediaTransportControlsButton,
+    SystemMediaTransportControlsButtonPressedEventArgs, SystemMediaTransportControlsTimelineProperties,
+};
+use windows::Storage::Streams::RandomAccessStreamReference;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::WinRT::ISystemMediaTransportControlsInterop;
+
+/// 系统媒体键触发的动作，跟界面按钮走同一套函数，不另开一份逻辑
+fn dispatch(app: &AppHandle, cmd: &str, value: Option<u64>) {
+    let Some(win) = app.get_webview_window("main") else { return };
+    match cmd {
+        "play" => crate::audio::set_playing(&win, true),
+        "pause" => crate::audio::set_playing(&win, false),
+        "next" => crate::library::step(&win, 1),
+        "prev" => crate::library::step(&win, -1),
+        "seek" => {
+            if let Some(ms) = value {
+                crate::audio::seek(&win, ms, None);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 给系统的封面：页面里那份是 data URL，解成字节落一个小文件，再把 file:// 交给系统。
+/// 系统只认 URI 或流，而流要等异步写完（这一版 WinRT 绑定没给阻塞等待），
+/// 落临时文件最省事，失败就只不给封面，标题歌手照常显示。
+fn thumbnail(data_url: &str) -> Option<RandomAccessStreamReference> {
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data_url.split_once(',')?.1).ok()?;
+    let dir = std::env::temp_dir().join("DreamMusic");
+    std::fs::create_dir_all(&dir).ok()?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+    let path = dir.join(format!("smtc-cover-{stamp}.jpg"));
+    std::fs::write(&path, &bytes).ok()?;
+    // CreateUri 只吃合法 URI：反斜杠换正斜杠，非 ASCII 与空格逐个转义
+    let mut enc = String::new();
+    for b in path.to_string_lossy().replace('\\', "/").bytes() {
+        if b.is_ascii_alphanumeric() || ":/._-".contains(b as char) {
+            enc.push(b as char);
+        } else {
+            enc.push_str(&format!("%{b:02X}"));
+        }
+    }
+    let uri = Uri::CreateUri(&HSTRING::from(format!("file:///{enc}"))).ok()?;
+    RandomAccessStreamReference::CreateFromUri(&uri).ok()
+}
+
+enum Cmd {
+    Track {
+        title: String,
+        artist: String,
+        album: String,
+        thumb: Option<String>,
+    },
+    Playback {
+        playing: bool,
+        pos_ms: u64,
+        dur_ms: u64,
+    },
+}
+
+static TX: OnceLock<Sender<Cmd>> = OnceLock::new();
+
+pub fn set_track(title: &str, artist: &str, album: &str, thumb: &str) {
+    if let Some(tx) = TX.get() {
+        let _ = tx.send(Cmd::Track {
+            title: title.to_string(),
+            artist: artist.to_string(),
+            album: album.to_string(),
+            thumb: if thumb.is_empty() { None } else { Some(thumb.to_string()) },
+        });
+    }
+}
+
+pub fn set_playback(playing: bool, pos_ms: u64, dur_ms: u64) {
+    if let Some(tx) = TX.get() {
+        let _ = tx.send(Cmd::Playback { playing, pos_ms, dur_ms });
+    }
+}
+
+pub fn init(app: &AppHandle, hwnd: isize) {
+    let (tx, rx) = channel::<Cmd>();
+    if TX.set(tx).is_err() {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || run(app, hwnd, rx));
+}
+
+fn run(app: AppHandle, hwnd: isize, rx: Receiver<Cmd>) {
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+    let Ok(interop) = factory::<SystemMediaTransportControls, ISystemMediaTransportControlsInterop>()
+    else {
+        return;
+    };
+    let Ok(smtc) = (unsafe { interop.GetForWindow::<SystemMediaTransportControls>(hwnd) }) else {
+        return;
+    };
+    if smtc.SetIsEnabled(true).is_err() {
+        return;
+    }
+    let _ = smtc.SetIsPlayEnabled(true);
+    let _ = smtc.SetIsPauseEnabled(true);
+    let _ = smtc.SetIsStopEnabled(true);
+    let _ = smtc.SetIsNextEnabled(true);
+    let _ = smtc.SetIsPreviousEnabled(true);
+    let _ = smtc.SetShuffleEnabled(false);
+    let _ = smtc.SetPlaybackStatus(MediaPlaybackStatus::Closed);
+    if let Ok(up) = smtc.DisplayUpdater() {
+        let _ = up.SetType(MediaPlaybackType::Music);
+        let _ = up.SetAppMediaId(&HSTRING::from("DreamMusic"));
+        let _ = up.Update();
+    }
+
+    // 两个回调必须一直拿着，否则监听就断了
+    let app1 = app.clone();
+    let on_button = TypedEventHandler::<
+        SystemMediaTransportControls,
+        SystemMediaTransportControlsButtonPressedEventArgs,
+    >::new(move |_, args| {
+        if let Some(a) = args.as_ref() {
+            if let Ok(b) = a.Button() {
+                let cmd = match b {
+                    SystemMediaTransportControlsButton::Play => "play",
+                    SystemMediaTransportControlsButton::Pause => "pause",
+                    SystemMediaTransportControlsButton::Stop => "pause",
+                    SystemMediaTransportControlsButton::Next => "next",
+                    SystemMediaTransportControlsButton::Previous => "prev",
+                    _ => "",
+                };
+                if !cmd.is_empty() {
+                    dispatch(&app1, cmd, None);
+                }
+            }
+        }
+        Ok(())
+    });
+    let app2 = app.clone();
+    let on_seek = TypedEventHandler::<
+        SystemMediaTransportControls,
+        PlaybackPositionChangeRequestedEventArgs,
+    >::new(move |_, args| {
+        if let Some(a) = args.as_ref() {
+            if let Ok(t) = a.RequestedPlaybackPosition() {
+                // TimeSpan 是 100ns 计数
+                let ms = (t.Duration / 10_000).max(0) as u64;
+                dispatch(&app2, "seek", Some(ms));
+            }
+        }
+        Ok(())
+    });
+    if smtc.ButtonPressed(&on_button).is_err() || smtc.PlaybackPositionChangeRequested(&on_seek).is_err() {
+        return;
+    }
+
+    // 进度最多每秒刷一次，刷太勤系统面板会跟着抖；暂停/播放切换不等节拍，立刻刷
+    let mut last_tick = Instant::now().checked_sub(Duration::from_secs(5)).unwrap_or_else(Instant::now);
+    let mut last_playing: Option<bool> = None;
+
+    while let Ok(cmd) = rx.recv() {
+        match cmd {
+            Cmd::Track { title, artist, album, thumb } => {
+                let Ok(up) = smtc.DisplayUpdater() else { continue };
+                let _ = up.SetType(MediaPlaybackType::Music);
+                if let Ok(m) = up.MusicProperties() {
+                    let _ = m.SetTitle(&HSTRING::from(title));
+                    let _ = m.SetArtist(&HSTRING::from(artist));
+                    let _ = m.SetAlbumTitle(&HSTRING::from(album));
+                }
+                match thumb.as_deref().and_then(thumbnail) {
+                    Some(t) => {
+                        let _ = up.SetThumbnail(&t);
+                    }
+                    None => {
+                        let _ = up.SetThumbnail(None::<&RandomAccessStreamReference>);
+                    }
+                }
+                let _ = up.Update();
+            }
+            Cmd::Playback { playing, pos_ms, dur_ms } => {
+                let _ = smtc.SetPlaybackStatus(if playing {
+                    MediaPlaybackStatus::Playing
+                } else {
+                    MediaPlaybackStatus::Paused
+                });
+                let _ = smtc.SetIsPlayEnabled(!playing);
+                let _ = smtc.SetIsPauseEnabled(playing);
+
+                let changed = last_playing != Some(playing);
+                last_playing = Some(playing);
+                if !changed && last_tick.elapsed() < Duration::from_secs(1) {
+                    continue;
+                }
+                last_tick = Instant::now();
+                if dur_ms == 0 {
+                    continue;
+                }
+                if let Ok(t) = SystemMediaTransportControlsTimelineProperties::new() {
+                    let d = TimeSpan { Duration: (dur_ms * 10_000) as i64 };
+                    let p = TimeSpan { Duration: (pos_ms.min(dur_ms) * 10_000) as i64 };
+                    let _ = t.SetStartTime(TimeSpan { Duration: 0 });
+                    let _ = t.SetMinSeekTime(TimeSpan { Duration: 0 });
+                    let _ = t.SetPosition(p);
+                    let _ = t.SetMaxSeekTime(d);
+                    let _ = t.SetEndTime(d);
+                    let _ = smtc.UpdateTimelineProperties(&t);
+                }
+            }
+        }
+    }
+}

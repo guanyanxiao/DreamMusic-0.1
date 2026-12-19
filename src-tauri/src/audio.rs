@@ -66,16 +66,20 @@ fn tick(win: &WebviewWindow) {
         if save_stats {
             e.last_stats_save = now;
         }
+        let position_ms = e.player.get_pos().as_millis() as u64;
+        let duration_ms = e.track.duration_ms;
         let mut pos = json!({
             "type": "pos",
-            "positionMs": e.player.get_pos().as_millis() as u64,
-            "durationMs": e.track.duration_ms,
+            "positionMs": position_ms,
+            "durationMs": duration_ms,
             "playing": e.playing,
         });
         if let Some(sid) = e.sid {
             pos["sid"] = json!(sid);
         }
         push(win, pos);
+        crate::sysmedia::set_playback(e.playing, position_ms, duration_ms as u64);
+        crate::thumbar::set_playing(e.playing);
         let ended = e.playing && e.player.empty();
         (ended, save_stats)
     };
@@ -130,6 +134,7 @@ fn push_track(win: &WebviewWindow, e: &Eng) {
                 "artist": e.track.artist, "album": e.track.album,
                 "path": e.track.path, "cover": e.track.thumb }),
     );
+    crate::sysmedia::set_track(&e.track.title, &e.track.artist, &e.track.album, &e.track.thumb);
 }
 
 /// 装载并立刻播放队列里的第 index 首。
