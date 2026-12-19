@@ -124,23 +124,13 @@ body.light #bgAur i { mix-blend-mode: multiply; opacity: 0.32; }
 /* ---------------- 3. 毛玻璃 ----------------
    只给「浮在画布上的面板」加，不给 .np__side：播放页右栏是整块画布的一半，
    一加 backdrop-filter 就在中间切出一条模糊的竖直色块，画面被劈成两半。 */
-body[data-glass="on"]:not([data-profile="clear"]) .rail,
-body[data-glass="on"]:not([data-profile="clear"]) .player,
-body[data-glass="on"]:not([data-profile="clear"]) .sgroup,
-body[data-glass="on"]:not([data-profile="clear"]) .statcard,
-body[data-glass="on"]:not([data-profile="clear"]) .qpanel,
-body[data-glass="on"]:not([data-profile="clear"]) .fx-pop,
-body[data-glass="on"]:not([data-profile="clear"]) .info-pop,
-body[data-glass="on"]:not([data-profile="clear"]) .dpanel {
-  backdrop-filter: blur(var(--glass-px)) saturate(132%);
-  -webkit-backdrop-filter: blur(var(--glass-px)) saturate(132%);
-}
-
-body[data-glass="on"]:not([data-profile="clear"]) .rail {
-  background: color-mix(in oklab, var(--theme-panel) 70%, transparent);
-}
-body[data-glass="on"]:not([data-profile="clear"]) .player {
-  background: color-mix(in oklab, var(--player-bg) 76%, transparent);
+/* 面板（侧栏/播放条/抽屉/面板）的底色与模糊已经归 profiles.css 的材质层管，
+   这里只留给不归材质档管的浮窗；--glass-px 会被材质层叠加使用，
+   所以「毛玻璃」滑块现在是"在最浓处再加一点糊"，不会再盖掉档位底色。 */
+body[data-glass="on"]:not([data-profile="clear"]):not([data-profile="custom"]) .fx-pop,
+body[data-glass="on"]:not([data-profile="clear"]):not([data-profile="custom"]) .info-pop {
+  backdrop-filter: var(--mat-filter, blur(var(--glass-px)) saturate(132%));
+  -webkit-backdrop-filter: var(--mat-filter, blur(var(--glass-px)) saturate(132%));
 }
 
 /* ---------------- 4. 设置页：背景模式 / 预设色卡 ---------------- */

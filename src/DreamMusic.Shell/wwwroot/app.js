@@ -3419,7 +3419,7 @@ function viewSettings() {
 
     <section class="sgroup" data-sg="look">
       <h2>外观</h2>
-      <p class="snote">六套材质方案，和下面的配色正交。外观管背景来源、模糊开关、遮罩强度、浮起高度；配色管主题底色、强调色和配色预设。</p>
+      <p class="snote">八套材质方案，和下面的配色正交。外观管材质浓淡、模糊、遮罩强度、浮起高度；配色管主题底色、强调色和配色预设。</p>
       ${window.DMProfile ? window.DMProfile.render() : ''}
       <div class="srow"><span>明暗</span>
         <div class="seg">

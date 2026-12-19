@@ -9,6 +9,7 @@
   var KEY_BG = 'dm.profile.bg';
   var KEY_SCRIM = 'dm.profile.scrim';
   var KEY_BLUR = 'dm.profile.blur';
+  var KEY_MAT = 'dm.profile.mat';      /* 材质强度：0.4–1.4，乘在面板浓度和模糊上 */
   var KEY_INK = 'dm.clear.ink';       /* 全透明档的字色：auto | white | black | theme */
   var KEY_WALL = 'dm.clear.wall';     /* 全透明档的壁纸开关：on | off */
 
@@ -22,26 +23,34 @@
      ------------------------------------------------------------ */
   var PROFILES = [
     {
-      id: 'card', name: '悬浮卡片', pipe: 'B', cost: '低开销', desc: '纯色底，面板半透明加描边，卡片 hover 轻轻浮起来',
+      id: 'card', name: '实色卡片', pipe: 'B', cost: '低开销', desc: '面板几乎不透明（98%），投影最重、悬停上浮最明显，和别的档一眼能分开',
       bgSource: 'solid', panelBlur: 'off', floatBlur: 'off', scrim: 'none', elevation: 'strong'
     },
     {
-      id: 'mica', name: '云母 Mica', pipe: 'A', cost: '低开销', desc: '系统材质打底，面板扁平只靠描边分层，不带任何上浮',
-      bgSource: 'system', panelBlur: 'off', floatBlur: 'off', scrim: 'none', elevation: 'flat'
-    },
-    {
-      id: 'translucent', name: '半透明', pipe: 'B', cost: '开销最低', desc: '面板纯 rgba 透明，全程不碰 backdrop-filter，最省性能',
+      id: 'translucent', name: '半透明', pipe: 'B', cost: '开销最低', desc: '面板 38% 透明，看得穿背景但不碰任何模糊，最省性能',
       bgSource: 'solid', panelBlur: 'off', floatBlur: 'off', scrim: 'optional', elevation: 'medium'
     },
     {
-      id: 'acrylic', name: '磨砂 Acrylic', pipe: 'B', cost: '中开销', desc: '普通面板半透明，只有播放条和抽屉吃 20px 模糊',
-      bgSource: 'solid', panelBlur: 'off', floatBlur: 'on', scrim: 'none', elevation: 'medium'
+      id: 'acrylic', name: '磨砂', pipe: 'B', cost: '中开销', desc: '面板 62% 透明 + 18px 模糊 + 一层细噪点，像磨砂玻璃',
+      bgSource: 'solid', panelBlur: 'on', floatBlur: 'on', scrim: 'none', elevation: 'medium'
+    },
+    {
+      id: 'mica', name: '云母', pipe: 'B', cost: '低开销', desc: '面板 46% 透明 + 斜向丝光，全扁平不出投影、不上浮',
+      bgSource: 'solid', panelBlur: 'off', floatBlur: 'off', scrim: 'none', elevation: 'flat'
+    },
+    {
+      id: 'paper', name: '纸质', pipe: 'B', cost: '低开销', desc: '面板 93% 暖白 + 细网格纹理，像一张印刷纸，不出模糊',
+      bgSource: 'solid', panelBlur: 'off', floatBlur: 'off', scrim: 'none', elevation: 'medium'
+    },
+    {
+      id: 'glass', name: '玻璃', pipe: 'B', cost: '中开销', desc: '面板 16% 透明 + 26px 强模糊 + 斜向反光，最透最亮',
+      bgSource: 'solid', panelBlur: 'on', floatBlur: 'on', scrim: 'none', elevation: 'medium'
     },
     {
       id: 'clear', name: '全透明', pipe: 'A', cost: '低开销', desc: '页面不放任何底色，桌面 100% 透出；靠描边和投影勾形状，字色可换白/黑/主题色',
       bgSource: 'transparent', panelBlur: 'off', floatBlur: 'off', scrim: 'optional', elevation: 'flat'
     },
-        {
+    {
       id: 'custom', name: '自定义背景图', pipe: 'B', cost: '中开销', desc: '自己的图铺满并整体模糊一次，加可调遮罩，浮层磨砂',
       bgSource: 'image', panelBlur: 'off', floatBlur: 'on', scrim: 'required', elevation: 'medium'
     }
@@ -114,15 +123,19 @@
       document.documentElement.style.setProperty('--blur-amount', blur + 'px');
     }
 
+    /* 材质强度：只乘在面板浓度和模糊上，档位本身的材质不变 */
+    var mat = parseFloat(load(KEY_MAT));
+    if (isNaN(mat)) mat = 1;
+    document.body.style.setProperty('--mat-k', String(mat.toFixed(2)));
+
     var hint = document.getElementById('titlebarHint');
     if (hint) hint.textContent = '本地音乐 · ' + p.name;
 
     // 真透明：把整个客户区交给 DWM，并且**不加任何材质**。
-    // 用 mica/acrylic 的话系统会把桌面模糊成一片灰玻璃，看着就像"上面糊了层板"；
-    // 用 none 又会把扩展撤掉、窗口变回实心。所以这里走专门的 glass 档。
-    var backdrop = p.bgSource === 'transparent' ? 'glass'
-                 : p.bgSource === 'system' ? 'mica'
-                 : 'none';
+    // 建窗已经带 WS_EX_NOREDIRECTIONBITMAP，DWM 没有重定向表面可用，
+    // 系统 mica/acrylic 既画不出来、又会把蓝条带回来，所以只有 clear 走 glass，
+    // 其余档的材质全部在页面里自绘（见 profiles.css 开头那层）。
+    var backdrop = p.bgSource === 'transparent' ? 'glass' : 'none';
     try { window.chrome?.webview?.postMessage({ cmd: 'backdrop', mode: backdrop }); } catch (e) {}
 
     // 一帧后再放回去，等重排结束
@@ -184,8 +197,10 @@
     var bg = load(KEY_BG);
     var scrim = parseFloat(load(KEY_SCRIM));
     var blur = parseFloat(load(KEY_BLUR));
+    var mat = parseFloat(load(KEY_MAT));
     if (isNaN(scrim)) scrim = p.id === 'custom' ? 0.28 : p.bgSource === 'transparent' ? 0.55 : 0.10;
     if (isNaN(blur)) blur = 30;
+    if (isNaN(mat)) mat = 1;
 
     var cards = PROFILES.map(function (x) {
       return (
@@ -251,11 +266,19 @@
       );
     }
 
+    if (p.bgSource !== 'transparent' && p.bgSource !== 'image') {
+      opts.push(
+        '<div class="srow"><span>材质强度</span>' +
+        '<input type="range" min="40" max="140" step="5" value="' + Math.round(mat * 100) + '" class="srange" id="matRange" />' +
+        '<b class="tnum">' + Math.round(mat * 100) + '%</b></div>' +
+        '<p class="snote">同时调面板浓度和模糊：往左更清透、往右更厚。六档通用，各自记住自己那格值。</p>'
+      );
+    }
     if (p.bgSource === 'system') {
       opts.push('<p class="snote snote--warn">当前模式不支持自定义背景图。</p>');
     }
     if (p.floatBlur === 'off' && p.bgSource !== 'transparent') {
-      opts.push('<p class="snote">当前模式不启用浮层模糊，播放条和抽屉都是实色。</p>');
+      opts.push('<p class="snote">当前材质不带模糊，播放条和抽屉都是实色；想要模糊就换「磨砂」或「玻璃」。</p>');
     }
 
     return (
@@ -321,6 +344,12 @@
         return;
       }
 
+      if (e.target && e.target.id === 'matRange') {
+        store(KEY_MAT, String(Number(e.target.value) / 100));
+        apply(current().id);
+        return;
+      }
+
       if (e.target && e.target.id === 'scrimRange') {
         store(KEY_SCRIM, String(Number(e.target.value) / 100));
         apply(current().id);
@@ -332,6 +361,9 @@
     });
 
     document.addEventListener('input', function (e) {
+      if (e.target && e.target.id === 'matRange') {
+        document.body.style.setProperty('--mat-k', (Number(e.target.value) / 100).toFixed(2));
+      }
       if (e.target && e.target.id === 'scrimRange') {
         document.documentElement.style.setProperty('--scrim-a', String(Number(e.target.value) / 100));
       }

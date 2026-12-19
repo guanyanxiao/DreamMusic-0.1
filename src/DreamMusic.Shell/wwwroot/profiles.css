@@ -1,5 +1,5 @@
 /* =============================================================
-   profiles.css —— 6 套外观 Profile（材质层）
+   profiles.css —— 8 套外观 Profile（材质层）
    与 themes.css（强调色/底色）正交：本文件只负责
    背景来源、面板透明度、模糊开关、遮罩强度、层级阴影、上浮位移。
    ============================================================= */
@@ -67,101 +67,232 @@ body.light {
 }
 
 /* =============================================================
-   1 · 悬浮卡片（管线 B / solid / 无模糊 / 强层级）
+   材质层（各档共用）
+   —— 每一档只声明 --mat-* 参数；底色、纹理、模糊、投影统一在这里落到面板上。
+      这样档与档之间只差「数值」，不会再有第二套规则把它们盖成同一个样子。
+
+   精确 alpha：主题面板色自己带透明度，color-mix 会把它乘第二遍
+   （写 96% 实际只剩 74%，六档全挤成一片），所以用相对颜色语法把 alpha 定死。
+
+   --mat-k     材质强度（设置里的滑块，0.4–1.4）
+   --mat-boost 省电档的衰减系数：自动降档减半，省电档归零
+   ============================================================= */
+
+body[data-profile]:not([data-profile="clear"]) {
+  --mat-k: 1;
+  --mat-boost: 1;
+  --mat-filter: blur(calc((var(--mat-blur0, 0px) * var(--mat-k) * var(--mat-boost)) + var(--glass-px, 0px)))
+                saturate(var(--mat-sat, 1));
+}
+body.perf-down { --mat-boost: .5; }
+body.perf-eco  { --mat-boost: 0; }
+
+@supports (color: oklab(from red l a b / 1)) {
+  body[data-profile]:not([data-profile="clear"]) {
+    --mat-fill:  oklab(from var(--theme-panel, var(--surface)) l a b / calc(var(--mat-a0, 1) * var(--mat-k)));
+    --mat-fill2: oklab(from var(--theme-panel, var(--surface)) l a b / calc(var(--mat-a2, 1) * var(--mat-k)));
+    --np-fill:   oklab(from var(--theme-panel, var(--surface)) l a b / calc(var(--mat-a0, 1) * var(--mat-k) * .58));
+  }
+}
+@supports not (color: oklab(from red l a b / 1)) {
+  body[data-profile]:not([data-profile="clear"]) {
+    --mat-fill:  color-mix(in srgb, var(--theme-panel, var(--surface)) calc(var(--mat-a0, 1) * var(--mat-k) * 100%), transparent);
+    --mat-fill2: color-mix(in srgb, var(--theme-panel, var(--surface)) calc(var(--mat-a2, 1) * var(--mat-k) * 100%), transparent);
+    --np-fill:   color-mix(in srgb, var(--theme-panel, var(--surface)) calc(var(--mat-a0, 1) * var(--mat-k) * 58%), transparent);
+  }
+}
+
+/* 面板：材质底色 + 材质纹理。custom 档有自己的图，不在这里掺和。 */
+body[data-profile]:not([data-profile="clear"]):not([data-profile="custom"]) .player,
+body[data-profile]:not([data-profile="clear"]):not([data-profile="custom"]) .qpanel,
+body[data-profile]:not([data-profile="clear"]):not([data-profile="custom"]) .dpanel,
+body[data-profile]:not([data-profile="clear"]):not([data-profile="custom"]) .search,
+body[data-profile]:not([data-profile="clear"]):not([data-profile="custom"]) .sgroup,
+body[data-profile]:not([data-profile="clear"]):not([data-profile="custom"]) .statcard,
+body[data-profile]:not([data-profile="clear"]):not([data-profile="custom"]) .panel {
+  background-color: var(--mat-fill);
+  background-image: var(--mat-tex, none);
+}
+body[data-profile]:not([data-profile="clear"]):not([data-profile="custom"]) .rail,
+body[data-profile]:not([data-profile="clear"]):not([data-profile="custom"]) .titlebar {
+  background-color: var(--mat-fill2);
+  background-image: var(--mat-tex, none);
+}
+
+/* 模糊：只给真正带模糊的档位挂。!important 是为了干过 styles.css 里
+   body.perf-down * / body.perf-eco * 的一刀切 —— 那两条会把材质模糊静默清零，
+   用户选了磨砂却看到半透明就是这个原因。省电改由 --mat-boost 按比例降。 */
+body[data-profile="acrylic"] .player,
+body[data-profile="acrylic"] .rail,
+body[data-profile="acrylic"] .qpanel,
+body[data-profile="acrylic"] .dpanel,
+body[data-profile="acrylic"] .search,
+body[data-profile="acrylic"] .np,
+body[data-profile="glass"] .player,
+body[data-profile="glass"] .rail,
+body[data-profile="glass"] .qpanel,
+body[data-profile="glass"] .dpanel,
+body[data-profile="glass"] .search,
+body[data-profile="glass"] .np {
+  backdrop-filter: var(--mat-filter, none) !important;
+  -webkit-backdrop-filter: var(--mat-filter, none) !important;
+}
+body[data-profile="card"] .player,
+body[data-profile="card"] .rail,
+body[data-profile="translucent"] .player,
+body[data-profile="translucent"] .rail,
+body[data-profile="mica"] .player,
+body[data-profile="mica"] .rail,
+body[data-profile="paper"] .player,
+body[data-profile="paper"] .rail,
+body[data-profile="paper"] .np,
+body[data-profile="card"] .np,
+body[data-profile="translucent"] .np,
+body[data-profile="mica"] .np {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* 六档的材质纹理（都在面板内，不挡内容、不吃指针） */
+body[data-profile="acrylic"] {
+  --mat-tex: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='.055'/%3E%3C/svg%3E");
+}
+body[data-profile="mica"] {
+  --mat-tex: repeating-linear-gradient(112deg, rgb(255 255 255 / .05) 0 1px, transparent 1px 5px);
+}
+body[data-profile="paper"] {
+  --mat-tex: repeating-linear-gradient(0deg, rgb(255 255 255 / .045) 0 1px, transparent 1px 3px),
+             repeating-linear-gradient(90deg, rgb(255 255 255 / .035) 0 1px, transparent 1px 3px);
+}
+body[data-profile="glass"] {
+  --mat-tex: linear-gradient(116deg, rgb(255 255 255 / .14) 0%, transparent 26%, transparent 62%, rgb(255 255 255 / .06) 100%);
+}
+
+/* =============================================================
+   1 · 实色卡片：97% 上下、几乎不透明，靠投影和上浮分层
    ============================================================= */
 body[data-profile="card"] {
-  --panel-bg: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 96%, transparent);
+  --mat-a0: .98;
+  --mat-a2: .965;
+  --mat-blur0: 0px;
   --panel-blur: none;
   --float-blur: none;
-  --player-bg: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 97%, transparent);
   --scrim-a: 0;
   --lift-hover: -2px;
   --card-shadow: 0 1px 2px rgba(0, 0, 0, .30), 0 12px 30px -20px rgba(0, 0, 0, .75);
   --card-shadow-hover: 0 2px 6px rgba(0, 0, 0, .34), 0 22px 44px -22px rgba(0, 0, 0, .85);
 }
-body[data-profile="card"] .rail { background: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 96%, transparent); }
-body[data-profile="card"] .titlebar { background: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 92%, transparent); }
+/* 纯色底：不加任何光晕，跟下面几档拉开 */
+body[data-profile="card"] .app-bg { background-image: none; }
 
-/* 纯色打底的三种模式，共用一层极淡的强调色光晕：
-   不然"半透明"和"磨砂"透出来的还是同一个纯色，看不出区别。 */
-body[data-profile="card"] .app-bg,
-body[data-profile="translucent"] .app-bg,
-body[data-profile="acrylic"] .app-bg {
+/* =============================================================
+   2 · 半透明：38% 上下，看得穿但完全不碰 backdrop-filter（最省性能）
+   ============================================================= */
+body[data-profile="translucent"] {
+  --mat-a0: .38;
+  --mat-a2: .30;
+  --mat-blur0: 0px;
+  --panel-blur: none;
+  --float-blur: none;
+  --scrim-a: 0;
+  --lift-hover: -2px;
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, .22), 0 10px 22px -18px rgba(0, 0, 0, .6);
+  --card-shadow-hover: 0 2px 5px rgba(0, 0, 0, .26), 0 16px 32px -20px rgba(0, 0, 0, .7);
+}
+body[data-profile="translucent"] .app-bg {
   background-image:
-    radial-gradient(72% 58% at 82% 2%, color-mix(in srgb, var(--theme-accent, var(--accent)) 20%, transparent), transparent 68%),
-    radial-gradient(58% 52% at 12% 100%, color-mix(in srgb, var(--theme-accent, var(--accent)) 12%, transparent), transparent 72%);
+    radial-gradient(80% 62% at 84% 0%, color-mix(in srgb, var(--theme-accent, var(--accent)) 26%, transparent), transparent 68%);
 }
 
 /* =============================================================
-   2 · 云母 Mica（管线 A / system / 全扁平 / 禁上浮 / 禁自定义背景图）
+   3 · 磨砂：62% + 18px 模糊 + 噪点。模糊是本档的主体，不是附赠
+   ============================================================= */
+body[data-profile="acrylic"] {
+  --mat-a0: .62;
+  --mat-a2: .55;
+  --mat-blur0: 18px;
+  --mat-sat: 1.35;
+  --panel-blur: on;
+  --float-blur: var(--mat-filter);
+  --scrim-a: 0;
+  --lift-hover: -1px;
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, .26), 0 12px 30px -22px rgba(0, 0, 0, .72);
+  --card-shadow-hover: 0 2px 6px rgba(0, 0, 0, .3), 0 20px 42px -24px rgba(0, 0, 0, .8);
+}
+body[data-profile="acrylic"] .app-bg {
+  background-image:
+    radial-gradient(72% 58% at 82% 0%, color-mix(in srgb, var(--theme-accent, var(--accent)) 34%, transparent), transparent 66%),
+    radial-gradient(58% 52% at 12% 100%, color-mix(in srgb, var(--theme-accent, var(--accent)) 20%, transparent), transparent 72%);
+}
+
+/* =============================================================
+   4 · 云母：46% + 斜向丝光，全扁平，不出投影、不上浮
    ============================================================= */
 body[data-profile="mica"] {
-  --panel-bg: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 50%, transparent);
+  --mat-a0: .46;
+  --mat-a2: .40;
+  --mat-blur0: 0px;
   --panel-blur: none;
   --float-blur: none;
-  --player-bg: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 56%, transparent);
   --scrim-a: 0;
   --lift-hover: 0px;
   --card-shadow: none;
   --card-shadow-hover: none;
 }
-/* 系统壁纸采样的模拟：拿主题底色做几团柔和色斑，不是随机噪声 */
 body[data-profile="mica"] .app-bg {
   background-image:
     radial-gradient(90% 72% at 10% -12%, color-mix(in srgb, var(--theme-accent, var(--accent)) 42%, transparent), transparent 64%),
     radial-gradient(76% 66% at 94% 4%, color-mix(in srgb, var(--theme-accent, var(--accent)) 22%, transparent), transparent 68%),
     radial-gradient(120% 90% at 46% 112%, color-mix(in srgb, #000 42%, transparent), transparent 72%);
 }
-body[data-profile="mica"] .rail { background: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 34%, transparent); }
-body[data-profile="mica"] .player { background: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 44%, transparent); }
-body[data-profile="mica"] .titlebar { background: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 30%, transparent); }
 
 /* =============================================================
-   3 · 半透明（管线 B / rgba / 完全禁用 backdrop-filter / 中等层级）
+   5 · 纸质：93% 暖白压一层细网格，像一张印刷纸，不出模糊
    ============================================================= */
-body[data-profile="translucent"] {
-  --panel-bg: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 38%, transparent);
+body[data-profile="paper"] {
+  --mat-a0: .93;
+  --mat-a2: .90;
+  --mat-blur0: 0px;
   --panel-blur: none;
   --float-blur: none;
-  --player-bg: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 54%, transparent);
   --scrim-a: 0;
-  --lift-hover: -2px;
-  --card-shadow: 0 1px 2px rgba(0, 0, 0, .22), 0 10px 22px -18px rgba(0, 0, 0, .6);
-  --card-shadow-hover: 0 2px 5px rgba(0, 0, 0, .26), 0 16px 32px -20px rgba(0, 0, 0, .7);
+  --lift-hover: -1px;
+  --card-shadow: 0 1px 1px rgba(0, 0, 0, .18), 0 8px 20px -16px rgba(0, 0, 0, .55);
+  --card-shadow-hover: 0 2px 5px rgba(0, 0, 0, .22), 0 14px 30px -20px rgba(0, 0, 0, .62);
 }
-body[data-profile="translucent"] .rail { background: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 30%, transparent); }
-body[data-profile="translucent"] .titlebar { background: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 26%, transparent); }
-/* 该模式明确禁用一切毛玻璃：性能优先 */
-body[data-profile="translucent"] .player,
-body[data-profile="translucent"] .qpanel,
-body[data-profile="translucent"] .dpanel,
-body[data-profile="translucent"] .search {
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
+/* 纸面：偏暖的一层极薄填色 + 四角轻微压暗，不是纯灰 */
+body[data-profile="paper"] .app-bg {
+  background-image:
+    radial-gradient(120% 90% at 50% -20%, color-mix(in srgb, #fff6e6 16%, transparent), transparent 62%),
+    radial-gradient(100% 80% at 50% 120%, color-mix(in srgb, #3a2c18 16%, transparent), transparent 70%);
+}
+body[data-profile="paper"] .player,
+body[data-profile="paper"] .rail,
+body[data-profile="paper"] .qpanel,
+body[data-profile="paper"] .dpanel,
+body[data-profile="paper"] .search {
+  box-shadow: inset 0 0 0 1px rgb(120 96 64 / .16);
 }
 
 /* =============================================================
-   4 · 磨砂 Acrylic（管线 B / 普通面板半透明 / 仅浮层 blur(20px)）
+   6 · 玻璃：16% 上下 + 26px 强模糊 + 斜向反光，最透最亮
    ============================================================= */
-body[data-profile="acrylic"] {
-  --panel-bg: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 74%, transparent);
-  --panel-blur: none;
-  --float-blur: blur(20px) saturate(140%);
-  --player-bg: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 62%, transparent);
+body[data-profile="glass"] {
+  --mat-a0: .16;
+  --mat-a2: .13;
+  --mat-blur0: 26px;
+  --mat-sat: 1.8;
+  --panel-blur: on;
+  --float-blur: var(--mat-filter);
   --scrim-a: 0;
-  --lift-hover: -1px;
-  --card-shadow: 0 1px 2px rgba(0, 0, 0, .26), 0 10px 26px -20px rgba(0, 0, 0, .7);
-  --card-shadow-hover: 0 2px 6px rgba(0, 0, 0, .3), 0 18px 38px -22px rgba(0, 0, 0, .78);
+  --lift-hover: -2px;
+  --card-shadow: 0 2px 6px rgba(0, 0, 0, .3), 0 26px 52px -28px rgba(0, 0, 0, .85);
+  --card-shadow-hover: 0 3px 10px rgba(0, 0, 0, .34), 0 34px 64px -30px rgba(0, 0, 0, .9);
 }
-body[data-profile="acrylic"] .rail { background: color-mix(in srgb, var(--theme-panel, var(--theme-surface, var(--surface))) 66%, transparent); }
-/* 只有浮层吃模糊：播放条、抽屉、详情面板、搜索框、弹出菜单 */
-body[data-profile="acrylic"] .player,
-body[data-profile="acrylic"] .qpanel,
-body[data-profile="acrylic"] .dpanel,
-body[data-profile="acrylic"] .search,
-body[data-profile="acrylic"] .theme-grid {
-  backdrop-filter: blur(20px) saturate(140%);
-  -webkit-backdrop-filter: blur(20px) saturate(140%);
+body[data-profile="glass"] .app-bg {
+  background-image:
+    linear-gradient(150deg, color-mix(in srgb, var(--theme-accent, var(--accent)) 55%, transparent) 0%, transparent 46%),
+    radial-gradient(70% 60% at 90% 100%, color-mix(in srgb, var(--theme-accent, var(--accent)) 40%, transparent), transparent 70%);
 }
 
 /* =============================================================
@@ -759,14 +890,18 @@ body[data-profile="clear"] .npl:not(.is-cur) { color: rgb(255 255 255 / .78); }
      半透明 18% → 几乎就是背景原色，最清透
      云母   34% → 一层雾面的材质味，不带模糊
      磨砂   52% → 最浓，背后还吃 blur，最"雾" */
-body[data-profile="mica"] .np,
+/* 六档统一走 --np-fill（面板浓度的 0.58 倍）。
+   以前这里写死 18/34/52 三个台阶，跟上面的材质参数各走一套，
+   改了一边另一边不动，档与档自然就分不开。 */
+body[data-profile="card"] .np,
 body[data-profile="translucent"] .np,
+body[data-profile="mica"] .np,
 body[data-profile="acrylic"] .np,
-body[data-profile="custom"] .np {
-  background: color-mix(in oklab, var(--theme-panel, var(--theme-surface, var(--surface))) 34%, transparent);
+body[data-profile="paper"] .np,
+body[data-profile="glass"] .np {
+  background: var(--np-fill);
+  background-image: var(--mat-tex, none);
 }
-body[data-profile="translucent"] .np { background: color-mix(in oklab, var(--theme-panel, var(--theme-surface, var(--surface))) 18%, transparent); }
-body[data-profile="acrylic"] .np,
 body[data-profile="custom"] .np {
   background: color-mix(in oklab, var(--theme-panel, var(--theme-surface, var(--surface))) 52%, transparent);
   backdrop-filter: blur(var(--glass-px, 12px)) saturate(128%);
