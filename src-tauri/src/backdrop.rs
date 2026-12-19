@@ -11,14 +11,19 @@
 //!    带着 WS_CAPTION / WS_THICKFRAME / WS_SYSMENU / WS_MINIMIZEBOX；只要其中有边框类
 //!    的位，一旦 extend frame，Win11 就把顶部当标题栏，画出一条带强调色的系统标题栏
 //!    （原生 — ▢ ✕，和前端的按钮重叠），客户区还被当玻璃边框糊成亚克力。
-//!    C# 版是 FormBorderStyle.None，样式里这些位一个都没有，同样的 DWM 代码在那边原样透出。
+//!    实测 C# 版的样式位跟这里**一样**（都是 0x16010000），所以差别不在样式位本身，
+//!    而在下面第 3 条的 extend 顺序；样式位照样要摘，否则冷启动就带蓝条。
 //! 2. tao 每次窗口状态变化（最小化/还原/最大化）都会用自己缓存的样式位重写
 //!    `GWL_STYLE`，这些位又回来了。所以要挂子类过程：`WM_STYLECHANGING` 里直接改掉
 //!    待写入的 style_new，`WM_SIZE`/`WM_WINDOWPOSCHANGED` 之后再兜一次。
 //! 4. wry 建窗时还会挂一层 acrylic 强调色策略，DWM 因此给客户区加"模糊 + 17% 压暗"，
 //!    透明像素只有 83% 透光。必须用 `SetWindowCompositionAttribute` 把它置 0。
-//! 3. `glass` 不是"什么都不做"。只 extend frame 不挂玻璃，DWM 会把客户区填成纯黑；
-//!    必须 `DwmEnableBlurBehindWindow` + 空区域，这才是"标记成玻璃、但不要模糊"。
+//! 3. 别再 extend frame，也别再挂 blur-behind。只要窗口被声明成"玻璃窗"，DWM 就有
+//!    地方画那条强调色系统标题栏（Win11 激活态才画，所以冷启动干净、一切换窗口就冒出
+//!    一条横贯窗口顶部的蓝条，且内容是缓存的位图、改窗口标题都不跟着变）。
+//!    根治办法是建窗就带 `WS_EX_NOREDIRECTIONBITMAP`（main.rs 的 no_redirection_bitmap），
+//!    窗口没有重定向表面，DWM 连画边框/标题栏的地方都没有，网页 alpha=0 的像素直接透出
+//!    桌面，也不经玻璃层压暗。build28 起走这条路，extend/blur/NCRP 全部撤掉。
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -30,14 +35,6 @@ struct Margins {
     right: i32,
     top: i32,
     bottom: i32,
-}
-
-#[repr(C)]
-struct BlurBehind {
-    flags: i32,
-    enable: i32,
-    region: isize,
-    transition_on_maximized: i32,
 }
 
 #[repr(C)]
@@ -86,15 +83,8 @@ fn set_window_composition(hwnd: isize, data: *mut WindowCompositionAttribData) -
 
 #[link(name = "dwmapi")]
 extern "system" {
-    fn DwmEnableBlurBehindWindow(hwnd: isize, bb: *const BlurBehind) -> i32;
     fn DwmExtendFrameIntoClientArea(hwnd: isize, margins: *const Margins) -> i32;
     fn DwmSetWindowAttribute(hwnd: isize, attr: u32, value: *const i32, size: u32) -> i32;
-}
-
-#[link(name = "gdi32")]
-extern "system" {
-    fn CreateRectRgn(l: i32, t: i32, r: i32, b: i32) -> isize;
-    fn DeleteObject(obj: isize) -> i32;
 }
 
 #[link(name = "user32")]
@@ -110,8 +100,6 @@ extern "system" {
     fn DefSubclassProc(hwnd: isize, msg: u32, wp: usize, lp: isize) -> isize;
 }
 
-const DWM_BB_ENABLE: i32 = 0x1;
-const DWM_BB_BLURREGION: i32 = 0x2;
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
 const DWMSBT_NONE: i32 = 1;
@@ -136,6 +124,8 @@ const SWP_FRAMECHANGED: u32 = 0x0020;
 const WM_ERASEBKGND: u32 = 0x0014;
 const WM_SIZE: u32 = 0x0005;
 const WM_WINDOWPOSCHANGED: u32 = 0x0047;
+const WM_ACTIVATE: u32 = 0x0006;
+const WM_NCACTIVATE: u32 = 0x0086;
 const WM_STYLECHANGING: u32 = 0x007C;
 
 /// `STYLESTRUCT`，GWL_STYLE 的改写在 WM_STYLECHANGING 里就能拦下。
@@ -183,6 +173,14 @@ unsafe extern "system" fn wnd_subclass(hwnd: isize, msg: u32, wp: usize, lp: isi
         (*ss).style_new =
             ((*ss).style_new & !(FRAME_BITS as u32)) | (WS_CLIPCHILDREN as u32);
     }
+    // 被别的窗口盖住再切回来时，DWM 会按"激活态"重画一次非客户区，
+    // 那条强调色系统标题栏就是这么冒出来的（截图里横贯顶部的那条蓝条）。
+    // 激活消息里先把样式位和强调层压回去，DWM 这次就没东西可画。
+    if (msg == WM_NCACTIVATE || msg == WM_ACTIVATE) && !FIXING.swap(true, Ordering::SeqCst) {
+        drop_frame(hwnd);
+        kill_accent(hwnd);
+        FIXING.store(false, Ordering::SeqCst);
+    }
     let r = DefSubclassProc(hwnd, msg, wp, lp);
     if msg == WM_WINDOWPOSCHANGED || msg == WM_SIZE {
         if !FIXING.swap(true, Ordering::SeqCst) {
@@ -224,32 +222,12 @@ fn full_margins() -> Margins {
 }
 
 fn glass(hwnd: isize) {
-    // 绝不能 extend frame。只要 extend，DWM 就把客户区顶部当标题栏：用强调色画一条
-    // 系统标题栏（窗口标题"梦之音乐"顶在左上角，就是那条蓝条），并且把整块客户区
-    // 按玻璃边框合成——实测透光率只剩 83%、带模糊和染色，就是"半透明"的来源。
-    // 真正的百分百透明只有一条路：不 extend，只留 blur-behind + 空区域，
-    // 让 DWM 把 alpha=0 的像素原样透出桌面（tao 建透明窗口本来就是这么做的）。
-    unsafe {
-        let zero = Margins {
-            left: 0,
-            right: 0,
-            top: 0,
-            bottom: 0,
-        };
-        DwmExtendFrameIntoClientArea(hwnd, &zero);
-        DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &DWMSBT_NONE, 4);
-
-        // 空区域 = 玻璃里没有任何模糊块：客户区原样透出桌面，不糊不染色
-        let region = CreateRectRgn(0, 0, -1, -1);
-        let bb = BlurBehind {
-            flags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
-            enable: 1,
-            region,
-            transition_on_maximized: 0,
-        };
-        DwmEnableBlurBehindWindow(hwnd, &bb);
-        DeleteObject(region);
-    }
+    // 窗口建窗时就带 WS_EX_NOREDIRECTIONBITMAP（main.rs 的 no_redirection_bitmap），
+    // 没有重定向表面，DWM 连画边框/标题栏的地方都没有：激活、还原、被盖住再切回
+    // 都不会再冒那条蓝条，网页 alpha=0 的像素也原样透出桌面，不经玻璃层压暗。
+    // 所以这里 extend/blur/NCRP 一概不做——只要一 extend，就等于把窗口重新声明成
+    // "玻璃窗"，DWM 又会去画那条标题栏（build21/27 的蓝条就是这么回来的）。
+    // 唯一要做的还是把 wry 挂的 acrylic 强调层压掉。
     kill_accent(hwnd);
 }
 

@@ -21,6 +21,10 @@ fn main() {
                 .min_inner_size(880.0, 560.0)
                 .decorations(false)
                 .transparent(true)
+                // 关键：建窗就带 WS_EX_NOREDIRECTIONBITMAP。窗口没有重定向表面，
+                // DWM 就没地方画边框/标题栏（那条激活后冒出来的蓝条就是它画的），
+                // 网页 alpha=0 的像素直接透出桌面，也不会被玻璃层压暗。
+                .no_redirection_bitmap(true)
                 // 先建不可见窗口：样式修正必须赶在 DWM 第一次合成之前，
                 // 否则它会按"带标题栏的玻璃窗"先合成一帧，蓝条和压暗就留在缓存里。
                 .visible(false)
