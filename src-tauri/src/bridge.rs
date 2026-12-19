@@ -8,15 +8,16 @@ use serde_json::Value;
 
 /// 注入到页面最前面的 shim。命中顺序与原 WebView2 一致，前端探测
 /// `window.chrome && chrome.webview` 会直接通过。
+///
+/// 坑：Tauri 在 Windows 上的内核就是 WebView2，`chrome.webview` 是**它自己的宿主对象**，
+/// 直接整体赋值可能静默失败（宿主对象上的属性不一定可写）。所以这里按三级降级去装：
+/// 改写实例方法 → 在 chrome 上重定义 → 整个 chrome 换成普通对象。装完才算数。
 pub const SHIM_JS: &str = r#"
 (function () {
-  // WebView2 内核自带一个 chrome.webview（那个 postMessage 没有宿主接收），
-  // 所以不能只看它存不存在就退出，必须先确认自己在 Tauri 里，再接管。
   if (!window.__TAURI__ && window.chrome && window.chrome.webview) return;
-  var listeners = [];
 
-  window.chrome = window.chrome || {};
-  window.chrome.webview = {
+  var listeners = [];
+  var api = {
     postMessage: function (msg) {
       try {
         var c = window.__TAURI__ && window.__TAURI__.core;
@@ -33,6 +34,41 @@ pub const SHIM_JS: &str = r#"
     }
   };
 
+  var how = 'pending';
+  function install() {
+    if (how === 'instance' || how === 'define' || how === 'chrome') return how;
+
+    var w = window.chrome && window.chrome.webview;
+    if (w) {
+      try {
+        w.postMessage = api.postMessage;
+        w.addEventListener = api.addEventListener;
+        w.removeEventListener = api.removeEventListener;
+        if (w.postMessage === api.postMessage) { how = 'instance'; return how; }
+      } catch (e) {}
+    }
+    try {
+      window.chrome = window.chrome || {};
+      Object.defineProperty(window.chrome, 'webview', {
+        value: api, configurable: true, writable: true
+      });
+      if (window.chrome.webview === api) { how = 'define'; return how; }
+    } catch (e) {}
+    try {
+      Object.defineProperty(window, 'chrome', {
+        value: { webview: api }, configurable: true, writable: true
+      });
+      if (window.chrome && window.chrome.webview === api) { how = 'chrome'; return how; }
+    } catch (e) {}
+    how = 'fail';
+    return how;
+  }
+
+  install();
+  document.addEventListener('DOMContentLoaded', install);
+  setTimeout(install, 0);
+  setTimeout(install, 300);
+
   var ev = window.__TAURI__ && window.__TAURI__.event;
   if (ev) {
     ev.listen('dm://msg', function (e) {
@@ -41,6 +77,7 @@ pub const SHIM_JS: &str = r#"
       }
     });
   }
+
 })();
 "#;
 

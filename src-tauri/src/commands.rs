@@ -45,8 +45,7 @@ pub fn dispatch(win: &tauri::WebviewWindow, msg: &Value) {
     }
 }
 
-fn toggle_max(win: &tauri::WebviewWindow) {
-    let _ = if win.is_maximized().unwrap_or(false) {
+fn toggle_max(win: &tauri::WebviewWindow) {    let _ = if win.is_maximized().unwrap_or(false) {
         win.unmaximize()
     } else {
         win.maximize()
