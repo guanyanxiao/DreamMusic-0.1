@@ -788,3 +788,8 @@ body[data-profile="clear"]::after {
   border: 1px solid color-mix(in srgb, var(--clear-ink, var(--ink, #fff)) 72%, transparent);
   box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.16);
 }
+
+/* clear 档不画大面积氛围光：这两块是不透明度 0.62/0.95 的全屏渐变，
+   铺上去整窗就像蒙了一层纱，"全透明"立刻变"半透明"。 */
+body[data-profile="clear"] .canvas__glow,
+body[data-profile="clear"] .ly__aura { display: none; }

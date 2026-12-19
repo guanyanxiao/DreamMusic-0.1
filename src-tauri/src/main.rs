@@ -21,9 +21,14 @@ fn main() {
                 .min_inner_size(880.0, 560.0)
                 .decorations(false)
                 .transparent(true)
+                // 先建不可见窗口：样式修正必须赶在 DWM 第一次合成之前，
+                // 否则它会按"带标题栏的玻璃窗"先合成一帧，蓝条和压暗就留在缓存里。
+                .visible(false)
                 .initialization_script(bridge::SHIM_JS)
                 .build()?;
             backdrop::init(&win);
+            backdrop::apply(&win, "glass");
+            win.show()?;
             Ok(())
         })
         .run(tauri::generate_context!())
