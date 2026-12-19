@@ -22,15 +22,14 @@
 2. 因使用或无法使用本软件造成的间接损失（例如播放中断、文件被其它程序占用、
    系统设置被更改后未恢复），作者不承担赔偿责任；因作者故意或重大过失造成的
    损失，依法处理。
-3. 你自行修改、替换软件文件（例如替换内置的第三方 DLL）后产生的问题，
+3. 你自行修改、替换软件文件后产生的问题，
    不在支持范围内。
 
 四、第三方组件
-本软件使用 NAudio（MIT）、TagLibSharp（LGPL-2.1）、Microsoft Edge WebView2
-（微软许可）、.NET 8 桌面运行时（MIT），界面字体 DM Sans 与 Playfair Display
-（SIL OFL 1.1）。各组件的完整许可全文见安装目录下的 THIRD-PARTY-NOTICES.txt，
-也可在软件内“设置 → 关于 → 声明”打开。
-TagLibSharp 以独立 DLL 形式内置，你可自行用官方同版本 DLL 替换。
+本软件使用 Tauri 2（MIT / Apache-2.0）、Microsoft Edge WebView2（微软许可），
+界面字体 DM Sans 与 Playfair Display（SIL OFL 1.1）。各组件的完整许可全文见
+随程序分发的 THIRD-PARTY-NOTICES.txt，也可在软件内“设置 → 关于 → 声明”打开。
+WebView2 运行时由微软提供：Win11 自带，Win10 若缺失需你自行到微软官网安装。
 
 五、其它
 1. 本协议不排除、不限制你依法享有的权利。

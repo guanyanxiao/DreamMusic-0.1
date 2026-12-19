@@ -3781,22 +3781,17 @@ function viewSettings() {
 
     <section class="sgroup" data-sg="about">
       <h2>关于</h2>
-      <div class="srow"><span>版本</span><b>${appVersion ? `梦之音乐 v${appVersion}` : '梦之音乐'} · 内核 NAudio + WebView2</b></div>
+      <div class="srow"><span>版本</span><b>${appVersion ? `梦之音乐 v${appVersion}` : '梦之音乐'} · 内核 Tauri 2 + WebView2</b></div>
     </section>
 
     <section class="sgroup" data-sg="about">
       <h2>运行时与第三方</h2>
-      <p class="snote">全部第三方均为 MIT、LGPL-2.1、微软允许再分发的运行时或 SIL OFL 字体。前两项是运行必需，本机没装的话点右边按钮去官网装，本程序不会自动下载或静默安装。</p>
-      <div class="srow"><span>.NET 8 桌面运行时</span>
-        <span class="sdimb">MIT · 没装就打不开程序</span>
-        <button class="btn" data-act="open-ext" data-url="https://dotnet.microsoft.com/download/dotnet/8.0">官方下载</button>
-      </div>
+      <p class="snote">全部第三方均为 MIT / Apache-2.0、微软允许再分发的运行时或 SIL OFL 字体。只有 WebView2 运行时是运行必需：Win11 自带，Win10 可能没有，点右边按钮去微软官网装，本程序不会自动下载或静默安装。</p>
       <div class="srow"><span>WebView2 运行时</span>
         <span class="sdimb">微软许可 · 可再分发 · Win11 自带，Win10 可能没有</span>
         <button class="btn" data-act="open-ext" data-url="https://developer.microsoft.com/microsoft-edge/webview2/">官方下载</button>
       </div>
-      <div class="srow"><span>NAudio 2.2.1</span><span class="sdimb">MIT · 音频解码与输出 · 已内置</span></div>
-      <div class="srow"><span>TagLibSharp 2.3.0</span><span class="sdimb">LGPL-2.1 · 读标签与内嵌封面 · 已内置，可用官方 DLL 替换</span></div>
+      <div class="srow"><span>Tauri 2</span><span class="sdimb">MIT / Apache-2.0 · 应用宿主（窗口、WebView2 承载、前后端通信）· 已内置</span></div>
       <div class="srow"><span>DM Sans / Playfair Display</span><span class="sdimb">SIL OFL 1.1 · 界面字体 · 已内置</span></div>
     </section>
 
