@@ -15,7 +15,7 @@ fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![bridge::bridge_msg])
         .setup(|app| {
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("梦之音乐")
                 .inner_size(1180.0, 760.0)
                 .min_inner_size(880.0, 560.0)
@@ -23,6 +23,7 @@ fn main() {
                 .transparent(true)
                 .initialization_script(bridge::SHIM_JS)
                 .build()?;
+            backdrop::init(&win);
             Ok(())
         })
         .run(tauri::generate_context!())

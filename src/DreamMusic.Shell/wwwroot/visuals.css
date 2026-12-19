@@ -78,7 +78,7 @@ body:not([data-profile="clear"]):not([data-bgimg="1"])[data-bgmode="aurora"] .ap
   opacity: 0;
   transition: opacity 480ms ease;
 }
-body[data-bgmode="aurora"] #bgAur { opacity: 1; }
+body:not([data-profile="clear"])[data-bgmode="aurora"] #bgAur { opacity: 1; }
 
 #bgAur i {
   position: absolute;
