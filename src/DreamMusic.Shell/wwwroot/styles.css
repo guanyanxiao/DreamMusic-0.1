@@ -64,7 +64,7 @@
   --font-editorial: "Playfair Display", Georgia, "Songti SC", serif;
 
   /* 尺寸 */
-  --rail-w: 80px;
+  --rail-w: 66px;
   --titlebar-h: 40px;
   --topbar-h: 80px;
 }
@@ -739,8 +739,10 @@ body.is-playing .cta__glyph .cta__pause { display: block; }
 /* ---------------- 全局播放栏：整个窗口底部一条，从左贯穿到右 ---------------- */
 .player {
   flex: 0 0 auto;
-  width: auto;                       /* 交给 flex 拉伸，留出左右外边距 */
-  margin: 0 12px 12px;               /* 左右下留边 → 卡片浮起来 */
+  /* flex 里给了左右 auto 外边距就会变成按内容收缩，所以宽必须显式写着 */
+  width: calc(100% - 24px);          /* 比内容区窄 24px，两边各留 12px */
+  max-width: var(--player-max, 1040px);   /* 宽度上限：满屏窗口下也不再横贯到底；设置 → 界面里可调 */
+  margin: 0 auto 12px;               /* 居中 + 下留边 → 卡片浮起来 */
   border-radius: 20px;
   border: 1px solid var(--hairline-strong);
   background: var(--player-bg, var(--surface));
@@ -760,7 +762,7 @@ body[data-profile="translucent"] .player { backdrop-filter: none !important; -we
 .player__seek {
   position: relative;
   height: 22px;
-  margin: 0 34px 4px 34px;
+  margin: 0 var(--player-pad, 34px) 4px;
   cursor: pointer;
 }
 .player__seek-track {
@@ -825,13 +827,14 @@ body[data-seekfx="wave"] .player__seek.is-drag { cursor: grabbing; }
   align-items: center;
   gap: 14px;
   /* 左右同宽：左边封面、右边最后一枚工具键才能和上下两条轨道真正对齐 */
-  padding: 0 34px;
+  padding: 0 var(--player-pad, 34px);
 }
 .player__left {
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
+  overflow: hidden;      /* 播放栏被调窄时，左块自己收，绝不挤到中间的控制键上 */
 }
 .player__aside {
   display: flex;
@@ -844,12 +847,12 @@ body[data-seekfx="wave"] .player__seek.is-drag { cursor: grabbing; }
 
 .player__now { display: flex; align-items: center; gap: 16px; min-width: 0; flex: 1 1 auto; max-width: none; }
 .player__cover { width: 84px; height: 84px; border-radius: 21px; flex: 0 0 auto; }
-.player__meta { display: flex; flex-direction: column; gap: 5px; width: 200px; max-width: 220px; }
+.player__meta { display: flex; flex-direction: column; gap: 5px; width: auto; flex: 1 1 auto; min-width: 0; max-width: 200px; }
 .player__title {
   font-size: 16px; font-weight: 600; letter-spacing: -0.01em;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.player__artist { font-size: 13px; color: var(--ink-3); }
+.player__artist { font-size: 13px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .badge-line {
   font-size: 10.5px;
   font-weight: 600;
@@ -921,6 +924,52 @@ body.is-playing .playbtn__pause { display: block; stroke: currentColor; stroke-w
   background: var(--accent);
 }
 .volume__num { font-size: 12.5px; color: var(--ink-3); width: 34px; }
+
+/* ---------------- 播放栏自适应分级（app.js 用 ResizeObserver 打 data-fit） ----------------
+   这条栏现在可以被「界面尺寸」调窄，所以宽度必须分级：
+   放不下先收文字（省略号），再收次要键，最后才收封面。
+   分级只决定「谁让位」，不改变中控三列的网格结构 —— 任何宽度下都不会重叠或溢出。 */
+.player[data-fit="1"] { --player-pad: 22px; }
+.player[data-fit="1"] .player__body { gap: 10px; }
+.player[data-fit="1"] .player__meta { max-width: 150px; }
+.player[data-fit="1"] .volume__num { display: none; }
+
+.player[data-fit="2"] { --player-pad: 16px; }
+.player[data-fit="2"] .player__body { gap: 8px; }
+.player[data-fit="2"] .volume { display: none; }
+.player[data-fit="2"] #btnAudioInfo { display: none; }
+.player[data-fit="2"] .player__meta { max-width: 120px; }
+.player[data-fit="2"] .player__cover { width: 68px; height: 68px; border-radius: 18px; }
+
+.player[data-fit="3"] { --player-pad: 12px; }
+.player[data-fit="3"] .player__body { gap: 6px; }
+.player[data-fit="3"] .player__meta { max-width: 96px; }
+.player[data-fit="3"] .player__cover { width: 56px; height: 56px; border-radius: 15px; }
+.player[data-fit="3"] .player__controls { gap: 10px; }
+.player[data-fit="3"] #btnExpand,
+.player[data-fit="3"] #btnMiniBar,
+.player[data-fit="3"] #btnQueuePanel { display: none; }
+
+.player[data-fit="4"] .player__cover { display: none; }
+/* 时间数字本来贴在轨道两端外侧（34px 留白刚好放得下）。留白被调小后，
+   改成贴到行内、轨道两端各让出 38px，精确到数字不会顶出卡片边缘。 */
+.player[data-fit="1"] .player__seek-track,
+.player[data-fit="2"] .player__seek-track,
+.player[data-fit="3"] .player__seek-track,
+.player[data-fit="4"] .player__seek-track { inset: 9px 38px auto 38px; }
+.player[data-fit="1"] .player__time--now,
+.player[data-fit="2"] .player__time--now,
+.player[data-fit="3"] .player__time--now,
+.player[data-fit="4"] .player__time--now { left: 0; right: auto; text-align: left; }
+.player[data-fit="1"] .player__time--end,
+.player[data-fit="2"] .player__time--end,
+.player[data-fit="3"] .player__time--end,
+.player[data-fit="4"] .player__time--end { left: auto; right: 0; text-align: right; }
+.player[data-fit="4"] .player__meta { max-width: 90px; }
+.player[data-fit="4"] #btnFx,
+.player[data-fit="4"] #btnAudioInfo,
+.player[data-fit="4"] #btnMiniBar,
+.player[data-fit="4"] .volume { display: none; }
 
 /* 音频信息弹层 —— 原来那条底部状态栏整条收到这里 */
 .info-pop {
@@ -1102,8 +1151,10 @@ body.is-playing .playbtn__pause { display: block; stroke: currentColor; stroke-w
 
 /* ================= 侧栏折叠 ================= */
 .rail { transition: width 280ms var(--ease), flex-basis 280ms var(--ease), opacity 180ms var(--ease); }
+body.rail-drag .rail { transition: none; }   /* 手拖的时候必须跟手，不能有 280ms 缓动 */
 body.rail-collapsed .rail {
   width: 0; flex-basis: 0;
+  margin: 0;                        /* 收起后连 8px 外边距一起收，别留一条空缝 */
   opacity: 0;
   overflow: hidden;
   pointer-events: none;
@@ -1314,19 +1365,22 @@ body[data-seekfx="wave"] .np__snake { display: block; }
 
 /* ================= 队列抽屉 ================= */
 .qpanel {
-  position: fixed;
-  right: 18px;
-  bottom: 108px;
-  z-index: 55;
-  width: 400px;
-  max-height: min(62vh, 560px);
+  /* 右侧停靠栏（Spotify / Apple Music / YouTube Music 的队列都是这么放的）：
+     进主布局当第三列，和左边图标栏对称；打开时把内容区挤窄，不在内容上盖一张卡，
+     关掉后内容自己长回来，不会留一块空的深色区域。 */
+  position: static;
+  flex: 0 0 auto;
+  align-self: stretch;
+  min-width: 0;
+  min-height: 0;
+  width: var(--queue-w, 320px);
+  margin: 8px 8px 8px 0;
   display: flex;
   flex-direction: column;
-  border-radius: 18px;
+  border-radius: 24px;
   background: color-mix(in srgb, var(--surface) 92%, transparent);
   backdrop-filter: blur(28px) saturate(1.2);
   box-shadow: 0 30px 70px -30px rgb(0 0 0 / 0.85), inset 0 0 0 1px var(--hairline-strong);
-  animation: np-in 240ms var(--ease) both;
   overflow: hidden;
 }
 .qpanel[hidden] { display: none; }

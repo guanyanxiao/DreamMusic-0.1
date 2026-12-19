@@ -1616,6 +1616,136 @@ const setRail = (collapsed) => {
 railToggle.addEventListener('click', () => setRail(!document.body.classList.contains('rail-collapsed')));
 try { if (localStorage.getItem('dm.rail') === '1') setRail(true); } catch {}
 
+/* ---------- 界面尺寸：侧栏宽度 / 播放栏左右留白 ----------
+   只写两个 CSS 变量（--rail-w / --player-max），不动任何布局结构。
+   播放栏另外按自身实测宽度分级（data-fit）：放不下就先收文字、再收次要键、
+   最后才收封面，保证任何宽度下都不会把按钮挤在一起。 */
+const UI_RAILW_KEY = 'dm.ui.railw';
+const UI_WMAX_KEY = 'dm.ui.playermax';
+const UI_QW_KEY = 'dm.ui.queuew';
+const UI_WMAX_DEF = 1040;
+
+function railDefaultW() {
+  const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--rail-w'));
+  return isFinite(v) ? Math.round(v) : 80;
+}
+function uiSizeNow() {
+  try { localStorage.removeItem('dm.ui.playergap'); } catch {}   /* 旧键作废，别留幽灵值 */
+  let rw = parseFloat(localStorage.getItem(UI_RAILW_KEY));
+  let wm = parseFloat(localStorage.getItem(UI_WMAX_KEY));
+  if (!isFinite(rw) || rw < 56 || rw > 160) rw = 0;   /* 0 = 跟随响应式默认宽度 */
+  if (!isFinite(wm)) wm = UI_WMAX_DEF;
+  wm = Math.min(1400, Math.max(640, wm));
+  return { rail: rw, wmax: wm };
+}
+function applyUiSize() {
+  const { rail, wmax } = uiSizeNow();
+  const st = document.documentElement.style;
+  if (rail > 0) st.setProperty('--rail-w', rail + 'px');
+  else st.removeProperty('--rail-w');
+  st.setProperty('--player-max', wmax + 'px');
+  const qw = parseFloat(localStorage.getItem(UI_QW_KEY));
+  if (isFinite(qw) && qw >= 240 && qw <= 520) st.setProperty('--queue-w', qw + 'px');
+  else st.removeProperty('--queue-w');
+  fitPlayerBar();
+}
+applyUiSize();
+
+/* 播放栏分级：按它自己的宽度选档（1180 窗口下默认落在 0 档，和以前完全一样） */
+function fitPlayerBar() {
+  const el = document.querySelector('.player');
+  if (!el) return;
+  const w = el.clientWidth;
+  const t = String(w >= 1000 ? 0 : w >= 880 ? 1 : w >= 780 ? 2 : w >= 680 ? 3 : 4);
+  if (el.dataset.fit !== t) el.dataset.fit = t;
+}
+try { new ResizeObserver(fitPlayerBar).observe(document.querySelector('.player')); } catch {}
+fitPlayerBar();
+
+/* 侧栏右边缘直接拖动改宽：56–160，松手记住。不需要额外的把手元素，
+   栏本身就带 8px 外边距和胶囊圆角，压住最外 8px 就能拉；栏内是图标按钮，
+   最外那几像素是空的，不会误触。 */
+(function bindRailDrag() {
+  const rail = document.querySelector('.rail');
+  if (!rail) return;
+  let drag = false;
+  const paint = (w) => {
+    document.documentElement.style.setProperty('--rail-w', w + 'px');
+    const s = document.getElementById('uiRailW');
+    if (s) s.value = String(w);
+    const n = document.getElementById('uiRailWNum');
+    if (n) n.textContent = w + 'px';
+  };
+  const onEdge = (e) => rail.getBoundingClientRect().right - e.clientX <= 8;
+  rail.addEventListener('pointermove', (e) => {
+    if (drag) {
+      paint(Math.round(Math.min(160, Math.max(56, e.clientX - rail.getBoundingClientRect().left))));
+      return;
+    }
+    rail.style.cursor = onEdge(e) ? 'col-resize' : '';
+  });
+  rail.addEventListener('pointerdown', (e) => {
+    if (!onEdge(e)) return;
+    e.preventDefault();
+    drag = true;
+    document.body.classList.add('rail-drag');
+    rail.setPointerCapture(e.pointerId);
+  });
+  const end = () => {
+    if (!drag) return;
+    drag = false;
+    document.body.classList.remove('rail-drag');
+    rail.style.cursor = '';
+    const v = Math.round(parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--rail-w')) || 0);
+    if (v >= 56) { try { localStorage.setItem(UI_RAILW_KEY, String(v)); } catch {} }
+  };
+  rail.addEventListener('pointerup', end);
+  rail.addEventListener('pointercancel', end);
+})();
+
+/* 把队列面板搬进主布局，做成一列右侧停靠栏（原来 fixed 在右下角，宽度 400 在 1920 上占掉五分之一） */
+(function dockQueue() {
+  const q = document.querySelector('.qpanel');
+  const body = document.querySelector('.app-body');
+  if (!q || !body || q.parentElement === body) return;
+  body.appendChild(q);
+})();
+
+/* 播放队列面板（右侧那块）拖左边缘改宽：240–520，松手记住。
+   之前写死 400px，满屏 1920 上就是屏幕的五分之一，太占地方。 */
+(function bindQueueDrag() {
+  const q = document.querySelector('.qpanel');
+  if (!q) return;
+  let drag = false;
+  const onEdge = (e) => e.clientX - q.getBoundingClientRect().left <= 8;
+  q.addEventListener('pointermove', (e) => {
+    if (drag) {
+      const r = q.getBoundingClientRect();
+      document.documentElement.style.setProperty('--queue-w',
+        Math.round(Math.min(520, Math.max(240, r.right - e.clientX))) + 'px');
+      return;
+    }
+    q.style.cursor = onEdge(e) ? 'col-resize' : '';
+  });
+  q.addEventListener('pointerdown', (e) => {
+    if (!onEdge(e)) return;
+    e.preventDefault();
+    drag = true;
+    document.body.classList.add('qpanel-drag');
+    q.setPointerCapture(e.pointerId);
+  });
+  const end = () => {
+    if (!drag) return;
+    drag = false;
+    document.body.classList.remove('qpanel-drag');
+    q.style.cursor = '';
+    const v = Math.round(parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--queue-w')) || 0);
+    if (v >= 240) { try { localStorage.setItem(UI_QW_KEY, String(v)); } catch {} }
+  };
+  q.addEventListener('pointerup', end);
+  q.addEventListener('pointercancel', end);
+})();
+
 /* ---------- 明暗主题 ---------- */
 const btnTheme = $('#btnTheme');
 const setLight = (on) => {
@@ -3402,6 +3532,7 @@ function viewPodcast() {
 function viewSettings() {
   const isLight = document.body.classList.contains('light');
   const railOff = document.body.classList.contains('rail-collapsed');
+  const uiSz = Object.assign(uiSizeNow(), { railDef: railDefaultW() });
   return `
     <header class="vhead"><div><h1>设置</h1><p class="vhead__meta">左边选一类，右边只显示这一类</p></div></header>
 
@@ -3450,6 +3581,19 @@ function viewSettings() {
     </section>
 
     <div class="ssetblock" data-sg="lyric">${window.DMLyricSource ? window.DMLyricSource.render() : ''}</div>
+
+    <section class="sgroup" data-sg="ui">
+      <h2>界面尺寸</h2>
+      <p class="snote">播放栏不再是横贯到底的一条：默认最宽 1040px，两边留白、居中浮起。往左拖更窄更轻，往右拖更长。拖窄时它会自己让位（先收音量数字，再收音量条和次要按钮，最后才收封面），按钮不会叠在一起。</p>
+      <div class="srow"><span>侧栏宽度</span>
+        <input type="range" id="uiRailW" class="srange" min="56" max="160" step="1" value="${uiSz.rail > 0 ? uiSz.rail : uiSz.railDef}" />
+        <b class="tnum" id="uiRailWNum">${uiSz.rail > 0 ? uiSz.rail + 'px' : '默认 ' + uiSz.railDef + 'px'}</b></div>
+      <div class="srow"><span>播放栏宽度</span>
+        <input type="range" id="uiWMax" class="srange" min="640" max="1400" step="10" value="${uiSz.wmax}" />
+        <b class="tnum" id="uiWMaxNum">${uiSz.wmax}px</b></div>
+      <div class="srow"><span>改乱了</span>
+        <button class="btn btn--ghost" data-act="ui-size-reset">恢复默认尺寸</button></div>
+    </section>
 
     <section class="sgroup" data-sg="ui">
       <h2>侧边栏按钮</h2>
@@ -3686,6 +3830,26 @@ function bindSettingsNav() {
   });
 }
 
+/* 界面尺寸的两个滑杆：拖的时候只改 CSS 变量，不重建面板（不然滑块会被重建回去） */
+function bindUiSize() {
+  const rw = document.getElementById('uiRailW');
+  const wm = document.getElementById('uiWMax');
+  if (rw) rw.addEventListener('input', () => {
+    const v = Math.min(160, Math.max(56, Number(rw.value) || 66));
+    try { localStorage.setItem(UI_RAILW_KEY, String(v)); } catch {}
+    applyUiSize();
+    const n = document.getElementById('uiRailWNum');
+    if (n) n.textContent = v + 'px';
+  });
+  if (wm) wm.addEventListener('input', () => {
+    const v = Math.min(1400, Math.max(640, Number(wm.value) || UI_WMAX_DEF));
+    try { localStorage.setItem(UI_WMAX_KEY, String(v)); } catch {}
+    applyUiSize();
+    const n = document.getElementById('uiWMaxNum');
+    if (n) n.textContent = v + 'px';
+  });
+}
+
 /* 设置页里的「你的称呼」输入框：改一个字，首页立刻跟着变 */
 function bindHomeSettings() {
   const inp = $('#setNick');
@@ -3739,6 +3903,7 @@ function renderView(view) {
   if (base === 'settings') bindRailEditor();
   if (base === 'settings' && window.DMLyricSource) window.DMLyricSource.bind();
   if (base === 'settings') bindHomeSettings();
+  if (base === 'settings') bindUiSize();
   if (base === 'settings') { bindSettingsNav(); applySettingsCat(); }
   /* 进设置页顺便问一次 Windows 集成现状，别拿旧数据糊人 */
   if (base === 'settings') send('win-state');
@@ -4019,6 +4184,11 @@ $('#viewRoot').addEventListener('click', (e) => {
         if (window.DMTheme) window.DMTheme.apply(tid, true);
       }
     } catch {}
+    return window.DMRepaintSettings();
+  }
+  if (a === 'ui-size-reset') {
+    try { localStorage.removeItem(UI_RAILW_KEY); localStorage.removeItem(UI_WMAX_KEY); } catch {}
+    applyUiSize();
     return window.DMRepaintSettings();
   }
   if (a === 'rail:show') { setRail(false); return window.DMRepaintSettings(); }
