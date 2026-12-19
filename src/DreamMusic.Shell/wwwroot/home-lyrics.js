@@ -3,6 +3,7 @@
   var box = null;
   var list = null;
   var lastKey = '';
+  var lastEf = '';
   var askedPath = '';
   var WIN = 5;   /* 显示 5 行，当前行在中间 */
 
@@ -90,6 +91,10 @@
   /* 逐词扫描：把这一行的时间跨度换算成 0→1 的进度，写到当前行的 --p 上，
    样式那边用 background-clip 刷出一道从左到右的高亮。
    每 200ms 调一次，只改一个 CSS 变量，不重建 DOM。 */
+  function perChar() {
+    return typeof window.DMLyricPerChar === 'function' ? window.DMLyricPerChar() : false;
+  }
+
   function sweep(lines, idx, ms) {
     if (!list) return;
     var row = list.querySelector('.hlyric__row.is-cur');
@@ -106,7 +111,14 @@
       var span = Math.max(600, t1 - t0);
       pr = { p: Math.max(0, Math.min(1, (ms - t0) / span)), span: span };
     }
-    if (pr.w) {
+    if (row.classList.contains('is-pc')) {
+      /* 逐字特效：按字点亮，不再挂扫光 */
+      delete row.dataset.k;
+      if (typeof window.DMLyricSungOf === 'function') {
+        var sung = window.DMLyricSungOf(lines[idx], ms);
+        if (sung >= 0) window.DMLyricMarkChars(row, sung);
+      }
+    } else if (pr.w) {
       row.dataset.k = '1';
       row.style.setProperty('--p', (isFinite(pr.p) ? pr.p : 0).toFixed(3));
     } else {
@@ -141,6 +153,8 @@
     /* 先刷扫描进度：这一步每 200ms 都要跑，不能跟着下面那个"内容没变就跳过"一起被跳过 */
     sweep(lines, idx, ms);
 
+    var efNow = perChar() ? '1' : '0';
+    if (efNow !== lastEf) { lastEf = efNow; lastKey = ''; }
     /* 指纹要带内容：两首歌行数一样时只比长度会漏刷新 */
     var key = lines.length + '|' + idx + '|' + (lines.length ? lines[0].text + '#' + lines[lines.length - 1].text : '');
     if (key === lastKey) return;
@@ -161,7 +175,13 @@
       var cls = 'hlyric__row';
       if (k === idx) cls += ' is-cur';
       else if (Math.abs(k - idx) === 1) cls += ' is-near';
-      html += '<div class="' + cls + '" data-i="' + k + '">' + esc(lines[k].text) + '</div>';
+      var inner = esc(lines[k].text);
+      if (k === idx && perChar() && typeof window.DMLyricCharHtml === 'function' &&
+          lines[k].w && lines[k].w.length > 1) {
+        cls += ' is-pc';
+        inner = window.DMLyricCharHtml(lines[k].text);
+      }
+      html += '<div class="' + cls + '" data-i="' + k + '">' + inner + '</div>';
     }
     list.innerHTML = html;
     fitRows();

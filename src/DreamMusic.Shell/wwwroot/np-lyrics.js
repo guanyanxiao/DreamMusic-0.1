@@ -34,6 +34,7 @@
 
   var lastKey = '';
   var lastIdx = -1;
+  var lastEf = '';
   var askedPath = '';
   var off = 0;          /* 歌词层已经上移多少像素 */
   var userOff = 0;      /* 用户手动滚动叠加的位移 */
@@ -462,6 +463,8 @@
       else break;
     }
 
+    var efNow = view.getAttribute('data-lyreffect') || 'none';
+    if (efNow !== lastEf) { lastEf = efNow; lastKey = ''; }
     var key = lines.length + '|' + idx + '|' + (lines.length ? lines[0].text + '#' + lines[lines.length - 1].text : '');
     /* 一次跨两行以上＝跳转（拖进度条、点歌词）。这种时候不能让列表慢慢滑过去：
        动画那半秒画面上还是旧的那几句，听着就是"歌词跟不上"。 */
@@ -484,7 +487,14 @@
         var cls = 'npl';
         if (k === idx) cls += ' is-cur';
         else if (Math.abs(k - idx) === 1) cls += ' is-near';
-        html += '<div class="' + cls + '" data-i="' + k + '">' + esc(lines[k].text) + '</div>';
+        var inner = esc(lines[k].text);
+        /* 逐字特效：这一行有字级时间戳才拆字；没有就让它整行高亮，不冒充满 */
+        if (k === idx && perChar() && typeof window.DMLyricCharHtml === 'function' &&
+            lines[k].w && lines[k].w.length > 1) {
+          cls += ' is-pc';
+          inner = window.DMLyricCharHtml(lines[k].text);
+        }
+        html += '<div class="' + cls + '" data-i="' + k + '">' + inner + '</div>';
       }
       list.innerHTML = html;
       list.style.height = '';
@@ -504,7 +514,14 @@
       var pr = (typeof window.DMLyricProgress === 'function')
         ? window.DMLyricProgress(lines[idx], lines[idx + 1] ? lines[idx + 1].t : 0, ms)
         : null;
-      if (pr && pr.w) {
+      if (curEl.classList.contains('is-pc')) {
+        /* 逐字：已唱到的字点亮，剩下的是未唱色；不再挂扫光 */
+        delete curEl.dataset.k;
+        if (typeof window.DMLyricSungOf === 'function') {
+          var sung = window.DMLyricSungOf(lines[idx], ms);
+          if (sung >= 0) window.DMLyricMarkChars(curEl, sung);
+        }
+      } else if (pr && pr.w) {
         curEl.dataset.k = '1';
         curEl.style.setProperty('--p', pr.p.toFixed(3));
       } else {
@@ -583,6 +600,10 @@
      歌词可点可滚：点哪一行就跳到那一行，滚轮 / 拖动能上下翻看
      —— 手动翻看期间不跟唱，松手 4 秒后自动滚回当前行。
      ================================================================== */
+
+  function perChar() {
+    return typeof window.DMLyricPerChar === 'function' ? window.DMLyricPerChar() : false;
+  }
 
   function lyricWrap() { return list.parentElement; }
 

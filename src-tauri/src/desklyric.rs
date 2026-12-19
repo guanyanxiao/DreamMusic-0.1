@@ -456,18 +456,27 @@ fn line_json(l: &Line, sung: i64) -> Value {
 }
 
 /// 这一句唱到 ms 时已经点亮几个字；没有真实字级时间戳返回 -1（整句一个颜色）
+///
+/// 每条标记记的是「这个时间点开始时，前面已经有几个字」——即标记所属的那一段字
+/// 从这一刻起开始唱。所以已点亮的字数要取「最后一个已开始的标记的下一条标记」的
+/// 累计字数；直接取当前标记自己的累计数会永远慢一个字，句子最后一个字永远不亮。
 fn sung_chars(l: &Line, ms: u64) -> i64 {
-    if l.words.is_empty() {
+    let w = &l.words;
+    if w.is_empty() {
         return -1;
     }
-    let mut n = 0usize;
-    for (t, c) in &l.words {
-        if *t > ms {
+    let total = l.text.chars().count();
+    let mut last: Option<usize> = None;
+    for (i, (t, _)) in w.iter().enumerate() {
+        if *t <= ms {
+            last = Some(i);
+        } else {
             break;
         }
-        n = *c;
     }
-    n.min(l.text.chars().count()) as i64
+    let Some(i) = last else { return 0 };
+    let started = if i + 1 < w.len() { w[i + 1].1 } else { total };
+    started.min(total) as i64
 }
 
 /// 设置窗与主窗口都改这一份：合并字段 → 落盘 → 重排 → 通知歌词窗

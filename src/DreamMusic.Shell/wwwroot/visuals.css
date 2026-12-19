@@ -535,15 +535,15 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
 #nowPlaying[data-lyralign="right"] .np__poster-lyr { text-align: right; }
 
 /* ---- 歌词特效：跳动 / 变色 ---- */
-#nowPlaying[data-lyreffect="bounce"] .npl.is-cur { animation: lyrBounce 1.5s ease-in-out infinite; }
+#nowPlaying[data-lyreffect="bounce"] .npl.is-cur:not(.is-pc) { animation: lyrBounce 1.5s ease-in-out infinite; }
 @keyframes lyrBounce {
   0%, 100% { transform: translateY(0) scale(1); }
   30% { transform: translateY(-7px) scale(1.035); }
   55% { transform: translateY(0) scale(1); }
   70% { transform: translateY(-3px) scale(1.015); }
 }
-#nowPlaying[data-lyreffect="hue"] .npl.is-cur,
-#nowPlaying[data-lyreffect="both"] .npl.is-cur {
+#nowPlaying[data-lyreffect="hue"] .npl.is-cur:not(.is-pc),
+#nowPlaying[data-lyreffect="both"] .npl.is-cur:not(.is-pc) {
   background-image: linear-gradient(92deg, #fff 0%, var(--theme-accent) 30%, #7be7ff 55%, #ffb46b 78%, #fff 100%);
   background-size: 300% 100%;
   -webkit-background-clip: text;
@@ -552,12 +552,12 @@ body[data-vfx="reduced"] .np__blob .blob { animation: none !important; filter: b
   text-shadow: none;
   animation: lyrHue 5.5s linear infinite;
 }
-#nowPlaying[data-lyreffect="both"] .npl.is-cur { animation: lyrHue 5.5s linear infinite, lyrBounce 1.5s ease-in-out infinite; }
+#nowPlaying[data-lyreffect="both"] .npl.is-cur:not(.is-pc) { animation: lyrHue 5.5s linear infinite, lyrBounce 1.5s ease-in-out infinite; }
 /* 浅色档：上面这条流光的两端是 #fff，压在浅底上整行发虚、像没上色。
    浅色下换一套深色停靠点——色相照旧（强调色 / 青 / 橙），只把亮度压下来，
    动画位移与节奏一个字不动。全透明档除外：它是深色玻璃，亮版才看得见。 */
-body.light:not([data-profile="clear"]) #nowPlaying[data-lyreffect="hue"] .npl.is-cur,
-body.light:not([data-profile="clear"]) #nowPlaying[data-lyreffect="both"] .npl.is-cur {
+body.light:not([data-profile="clear"]) #nowPlaying[data-lyreffect="hue"] .npl.is-cur:not(.is-pc),
+body.light:not([data-profile="clear"]) #nowPlaying[data-lyreffect="both"] .npl.is-cur:not(.is-pc) {
   background-image: linear-gradient(92deg,
     var(--ink) 0%, var(--theme-accent-strong) 30%, #0e7c8c 55%, #a85a12 78%, var(--ink) 100%);
 }
@@ -565,6 +565,46 @@ body.light:not([data-profile="clear"]) #nowPlaying[data-lyreffect="both"] .npl.i
   0% { background-position: 0% 50%; }
   100% { background-position: 300% 50%; }
 }
+
+/* ---- 逐字：一行拆成每字一个 span，首页卡 / 歌词页 / 播放页共用 ----
+   .lych.on 的颜色与动效由 body[data-pceff] 控制：
+   bounce = 唱到就上跳一下，hue = 每个字按序错相做色相流动，both = 两者叠加。
+   没有字级时间戳的句子不带 .is-pc，走整行高亮/扫光，不冒充逐字。 */
+.lych { display: inline-block; white-space: pre; }
+/* 只压暗"正在唱的那行"里还没唱到的字，别把整句、整页都压灰 */
+.hlyric__row.is-pc.is-cur .lych,
+.ly__line.is-pc.is-on .lych,
+.npl.is-pc.is-cur .lych { opacity: .55; }
+.lych.on { opacity: 1; }
+/* 只有"正在唱的这行"才上强调色和光，避免整页旧词全变高亮色 */
+.hlyric__row.is-pc.is-cur .lych.on,
+.ly__line.is-pc.is-on .lych.on,
+.npl.is-pc.is-cur .lych.on {
+  opacity: 1;
+  color: color-mix(in srgb, var(--theme-accent) 40%, #fff);
+  text-shadow: 0 0 .45em color-mix(in srgb, currentColor 65%, transparent);
+}
+@keyframes chPop {
+  0% { transform: translateY(0) scale(1); }
+  35% { transform: translateY(-.16em) scale(1.14); }
+  100% { transform: translateY(0) scale(1); }
+}
+@keyframes chHue {
+  0% { color: color-mix(in srgb, var(--theme-accent) 40%, #fff); }
+  33% { color: hsl(196 100% 78%); }
+  66% { color: hsl(272 100% 82%); }
+  100% { color: color-mix(in srgb, var(--theme-accent) 40%, #fff); }
+}
+body[data-pceff="bounce"] .lych.on { animation: chPop .26s ease-out; }
+body[data-pceff="hue"] .lych.on { animation: chHue 4s linear infinite; animation-delay: calc(var(--ci, 0) * -.09s); }
+body[data-pceff="both"] .lych.on {
+  animation: chPop .26s ease-out, chHue 4s linear infinite;
+  animation-delay: 0s, calc(var(--ci, 0) * -.09s);
+}
+/* 浅色档：未唱压到 .5，已唱保持明亮 */
+body.light .hlyric__row.is-pc.is-cur .lych,
+body.light .ly__line.is-pc.is-on .lych,
+body.light .npl.is-pc.is-cur .lych { opacity: .5; }
 
 /* ---- 歌词字体：跟随用户指定的本机字体 ---- */
 #nowPlaying[data-npfont="1"] .np__lyric .npl,

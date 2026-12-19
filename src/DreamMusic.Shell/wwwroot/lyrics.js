@@ -192,6 +192,51 @@
   }
 
   window.DMLyricProgress = lineProgress;
+
+  /* ------------------------------------------------------------------
+     逐字（三个歌词区共用）
+     ------------------------------------------------------------------
+     只有这一行真的有字级时间戳才拆成每个字一个 span；没有就照旧整行扫光/整行高亮，
+     不拿"按字宽均分"去冒充逐字——那会在唱得慢的地方提前跑到字前面。 */
+  function lyricCharHtml(text) {
+    var arr = Array.from(text || '');
+    var out = '';
+    for (var i = 0; i < arr.length; i++) {
+      var c = arr[i];
+      out += '<span class="lych" style="--ci:' + i + '">' + (c === ' ' ? ' ' : esc(c)) + '</span>';
+    }
+    return out;
+  }
+
+  /* 这一行到 ms 已经唱到第几个字（不含半个字）；没有字级戳返回 -1 */
+  function sungCharsOf(line, ms) {
+    var w = line && line.w;
+    if (!w || w.length < 2) return -1;
+    var n = 0;
+    for (var i = 0; i < w.length; i++) {
+      if (w[i].t <= ms) n += w[i].s.length;
+      else break;
+    }
+    var total = Array.from(line.text || '').length;
+    return Math.min(n, total);
+  }
+
+  function markChars(root, n) {
+    var ch = root.querySelectorAll('.lych');
+    for (var i = 0; i < ch.length; i++) {
+      var on = i < n;
+      if (ch[i].classList.contains('on') !== on) ch[i].classList.toggle('on', on);
+    }
+  }
+
+  window.DMLyricCharHtml = lyricCharHtml;
+  window.DMLyricSungOf = sungCharsOf;
+  window.DMLyricMarkChars = markChars;
+  /* 逐字开关：设置里选了任意一种特效就三个歌词区一起逐字 */
+  window.DMLyricPerChar = function () {
+    var v = document.body.dataset.pceff || 'none';
+    return v !== 'none';
+  };
   /* 本曲有没有真实字级时间戳：设置页据此说明逐字会不会生效 */
   window.DMLyricHasWord = function () {
     for (var i = 0; i < LYRICS.length; i++) {
@@ -503,10 +548,12 @@
       els.list.style.transform = 'translate3d(0,0,0)';
       return;
     }
+    var pcOn = (typeof window.DMLyricPerChar === 'function') && window.DMLyricPerChar();
     var html = LYRICS.map(function (x, i) {
+      var pc = pcOn && x.w && x.w.length > 1 && typeof window.DMLyricCharHtml === 'function';
       return (
-        '<li class="ly__line is-future" data-i="' + i + '">' +
-        '<span class="ly__txt">' + esc(x.text) + '</span>' +
+        '<li class="ly__line is-future' + (pc ? ' is-pc' : '') + '" data-i="' + i + '">' +
+        '<span class="ly__txt">' + (pc ? window.DMLyricCharHtml(x.text) : esc(x.text)) + '</span>' +
         (x.tr ? '<span class="ly__tr">' + esc(x.tr) + '</span>' : '') +
         '</li>'
       );
@@ -534,7 +581,13 @@
     if (curLi && idx >= 0 && LYRICS[idx]) {
       var nextT = LYRICS[idx + 1] ? LYRICS[idx + 1].t : 0;
       var pr = lineProgress(LYRICS[idx], nextT, ms);
-      if (pr.w) {
+      if (curLi.classList.contains('is-pc')) {
+        delete curLi.dataset.k;
+        if (typeof window.DMLyricSungOf === 'function') {
+          var sung = window.DMLyricSungOf(LYRICS[idx], ms);
+          if (sung >= 0) window.DMLyricMarkChars(curLi, sung);
+        }
+      } else if (pr.w) {
         curLi.dataset.k = '1';
         curLi.style.setProperty('--p', pr.p.toFixed(3));
       } else {
@@ -742,6 +795,14 @@
       }
     });
   }
+
+  /* 设置里换逐字特效：整份列表要按"要不要拆字"重建一次 */
+  document.addEventListener('dm:pceff', function () {
+    if (!els) return;
+    paintList();
+    curIdx = -1;
+    if (isOpen) sync(posMs(), true);
+  });
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();

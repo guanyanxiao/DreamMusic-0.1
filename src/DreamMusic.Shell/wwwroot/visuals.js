@@ -296,6 +296,14 @@
     if (!np) return;
     np.setAttribute('data-lyralign', npAlign());
     np.setAttribute('data-lyreffect', npEffect());
+    /* 逐字特效是所有歌词区共用的：挂在 body 上，首页卡 / 歌词页 / 播放页一起认 */
+    var ef = npEffect();
+    if (document.body.dataset.pceff !== ef) {
+      document.body.dataset.pceff = ef;
+      try { document.dispatchEvent(new CustomEvent('dm:pceff', { detail: ef })); } catch (e) {}
+    } else {
+      document.body.dataset.pceff = ef;
+    }
     var f = npFont();
     if (f) {
       np.style.setProperty('--np-font', '"' + f + '"');
@@ -564,7 +572,7 @@
       '<button class="btn btn--ghost" data-act="npfontclear">清空</button>' +
       '</div>' +
       '<p class="snote" id="npFontHint">' + fontHint() + '</p>' +
-      '<p class="snote">对齐和特效只作用于播放页的大字歌词，四种形态一起跟。</p>' +
+      '<p class="snote">对齐只作用于播放页的大字歌词。特效是逐字的：首页卡、歌词页、播放页一起跟；歌词里没有字级时间戳的句子会自动退化成整行高亮，不冒充逐字。</p>' +
 
       '<div class="ssub">封面形状</div>' +
       '<div class="disc-grid">' +
