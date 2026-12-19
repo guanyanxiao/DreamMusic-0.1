@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
+    WebviewWindowBuilder, WindowEvent,
 };
 
 const LBL: &str = "lyric";
@@ -205,6 +205,20 @@ fn relayout(w: &WebviewWindow, st: &Style) {
     *BADGE.lock().unwrap_or_else(|e| e.into_inner()) = (bx, by, bw, bw);
 }
 
+static LAST_SAVE: LazyLock<Mutex<std::time::Instant>> =
+    LazyLock::new(|| Mutex::new(std::time::Instant::now()));
+
+/// 拖动时 Moved 事件一串串来，落盘按 600ms 节流；内存里的坐标始终是最新的
+fn save_style_throttled() {
+    let mut last = LAST_SAVE.lock().unwrap_or_else(|e| e.into_inner());
+    if last.elapsed() < std::time::Duration::from_millis(600) {
+        return;
+    }
+    *last = std::time::Instant::now();
+    drop(last);
+    save_style();
+}
+
 /// 原生拖动是阻塞的，拖完才回来，正好在这里读一次坐标落盘
 pub fn remember(w: &WebviewWindow) {
     let Ok(p) = w.outer_position() else { return };
@@ -253,6 +267,23 @@ pub fn init(app: &AppHandle) {
     }
     relayout(&w, &st);
     LOCKED.store(st.locked, Ordering::Relaxed);
+
+    // 坐标跟着窗口真走。拖动走的是原生 HTCAPTION 模态循环，start_dragging 返回时读到的
+    // 往往还是拖之前的坐标，之后一锁定 relayout 就按旧坐标把条"拉回去"。
+    // 这里直接吃窗口的 Moved，内存里的 x/y 永远等于窗口实际位置。
+    {
+        let wc = w.clone();
+        w.on_window_event(move |e| {
+            if let WindowEvent::Moved(p) = e {
+                if let Ok(sc) = wc.scale_factor() {
+                    let mut st = STYLE.lock().unwrap_or_else(|e| e.into_inner());
+                    st.x = (p.x as f64 / sc).round() as i32;
+                    st.y = (p.y as f64 / sc).round() as i32;
+                }
+                save_style_throttled();
+            }
+        });
+    }
 
     // 设置窗同样先建好藏着：在命令里现建窗口会把主线程卡住（build 等事件循环），
     // 表现就是弹出一个空白窗、invoke 不返回。这里跟歌词条/迷你条一个做法。
@@ -325,6 +356,8 @@ fn hook_render(w: &WebviewWindow) -> bool {
 
 pub fn set_locked(w: &WebviewWindow, on: bool) {
     if on {
+        // 先按窗口当前位置记账，再排版——不然锁定会按旧坐标把条挪回去
+        remember(w);
         relayout(w, &style());
     }
     // 挂不上渲染子窗口就退回整窗穿透（那样条上点不了，只能从托盘「解锁桌面歌词」解）
