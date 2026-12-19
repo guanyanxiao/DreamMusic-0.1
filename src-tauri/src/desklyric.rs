@@ -1,46 +1,228 @@
-//! 桌面歌词：另开一个置顶透明窗口，只画当前一句 + 下一句。
+//! 桌面歌词：另开一个置顶透明窗口，口径照 C# 版 `Lyric/LyricWindow.cs`。
 //!
-//! C# 版是 `Lyric/LyricWindow.cs` 用一张分层窗口自绘文字；这里换成 WebView，
-//! 好处是字号/颜色/透明度直接用 CSS 调，不必再写一遍 GDI 排版。
-//! 行定位在 Rust 侧算：播放线程每 250ms 把 `(路径, 进度)` 喂进来，切行才推消息，
-//! 不跟着 250ms 抖。
+//! C# 是分层窗口 GDI 自绘；这里把排版交给 WebView（CSS 做描边/逐字/竖排比 GDI 省事），
+//! 但**结构和交互保持一致**：
+//!   · 贴顶窄条（宽度=屏幕比例），可拖，位置记忆
+//!   · 悬停浮出底部控制条：上一首 / 播放暂停 / 下一首 / 锁定 / 设置 / 关闭（46px 高，六枚圆按钮）
+//!   · 锁定后逐点穿透（WM_NCHITTEST 返回 HTTRANSPARENT），只在右上角留一枚小锁
+//!   · 单行/双行、已播/当前/未播三色、逐字高亮、字号字体粗斜体、透明度、描边、竖排
+//! 设置窗是第二个 webview（`lyricset`），改动实时生效并落盘。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 
-use serde_json::json;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 
 const LBL: &str = "lyric";
+const LBL_SET: &str = "lyricset";
+/// 控制条高度（C# 的 BarH）
+const BAR_H: f64 = 46.0;
 const WM_ERASEBKGND: u32 = 0x0014;
+const WM_NCHITTEST: u32 = 0x0084;
+const HTTRANSPARENT: isize = -1;
+const HTCLIENT: isize = 1;
+
+#[repr(C)]
+struct Point {
+    x: i32,
+    y: i32,
+}
 
 extern "system" {
     fn SetWindowSubclass(hwnd: isize, proc_: usize, id: usize, data: usize) -> i32;
     fn DefSubclassProc(hwnd: isize, msg: u32, wp: usize, lp: isize) -> isize;
+    fn EnumChildWindows(hwnd: isize, proc_: usize, l: isize) -> i32;
+    fn GetClassNameW(hwnd: isize, buf: *mut u16, n: i32) -> i32;
+    fn ScreenToClient(hwnd: isize, pt: *mut Point) -> i32;
 }
 
-unsafe extern "system" fn no_erase(hwnd: isize, msg: u32, wp: usize, lp: isize, _id: usize, _d: usize) -> isize {
-    if msg == WM_ERASEBKGND {
-        return 1;
+// ---------------- 样式（字段和 C# LyricStyle 一一对应） ----------------
+
+fn d_true() -> bool {
+    true
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Style {
+    pub font_family: String,
+    pub font_size: f64,
+    pub bold: bool,
+    pub italic: bool,
+    /// 1 = 单行，2 = 双行
+    pub line_count: i32,
+    /// next = 当前句 + 下一句，prev = 上一句 + 当前句
+    pub two_line_layout: String,
+    pub color_past: String,
+    pub color_current: String,
+    pub color_future: String,
+    pub color_word_sung: String,
+    pub color_word_unsung: String,
+    pub opacity: f64,
+    pub locked: bool,
+    pub vertical: bool,
+    pub width_ratio: f64,
+    pub x: i32,
+    pub y: i32,
+    pub show_translation: bool,
+    pub word_highlight: bool,
+    pub stroke_width: f64,
+    pub color_stroke: String,
+    pub bar_auto_hide: bool,
+    pub show_backdrop: bool,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        // 默认值和 C# LyricStyle 的初始化完全对齐
+        Self {
+            font_family: "Microsoft YaHei UI".into(),
+            font_size: 30.0,
+            bold: true,
+            italic: false,
+            line_count: 2,
+            two_line_layout: "next".into(),
+            color_past: "#FFFFFF8C".into(),
+            color_current: "#FFFFFFFF".into(),
+            color_future: "#FFFFFF9E".into(),
+            color_word_sung: "#FFFFFFFF".into(),
+            color_word_unsung: "#FFFFFF9E".into(),
+            opacity: 0.96,
+            locked: false,
+            vertical: false,
+            width_ratio: 0.50,
+            x: -1,
+            y: -1,
+            show_translation: true,
+            word_highlight: true,
+            stroke_width: 2.6,
+            color_stroke: "#000000CC".into(),
+            bar_auto_hide: true,
+            show_backdrop: true,
+        }
     }
-    DefSubclassProc(hwnd, msg, wp, lp)
 }
 
+static STYLE: LazyLock<Mutex<Style>> = LazyLock::new(|| Mutex::new(load_style().unwrap_or_default()));
 static SHOWN: AtomicBool = AtomicBool::new(false);
-/// (这首歌的路径, 解析好的行)；换歌才重解析
-static LINES: LazyLock<Mutex<(String, Vec<(u64, String)>)>> =
-    LazyLock::new(|| Mutex::new((String::new(), Vec::new())));
-/// 条子的位置：拖动结束后由原生侧读回来，下次开窗照它摆
-static POS: LazyLock<Mutex<Option<(i32, i32)>>> = LazyLock::new(|| Mutex::new(None));
+static LOCKED: AtomicBool = AtomicBool::new(false);
+/// 歌词行：(这首歌的路径, 行)；换歌才重解析
+static LINES: LazyLock<Mutex<(String, Vec<Line>)>> = LazyLock::new(|| Mutex::new((String::new(), Vec::new())));
+/// 锁定态里那枚小锁的客户区矩形（物理像素），给 WM_NCHITTEST 用
+static BADGE: LazyLock<Mutex<(i32, i32, i32, i32)>> = LazyLock::new(|| Mutex::new((0, 0, 0, 0)));
+static HOOKED: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Serialize)]
+pub struct Line {
+    pub t: u64,
+    pub text: String,
+    /// 逐字时间戳：(毫秒, 到这里已唱几个字)；空 = 本句只有整句戳
+    pub words: Vec<(u64, usize)>,
+    /// 同时间戳的第二条 = 译文
+    pub tr: String,
+}
 
 fn state_file() -> Option<std::path::PathBuf> {
     let base = std::env::var("APPDATA").ok()?;
     Some(std::path::Path::new(&base).join("DreamMusic").join("desklyric.json"))
 }
 
+fn load_style() -> Option<Style> {
+    let txt = std::fs::read_to_string(state_file()?).ok()?;
+    serde_json::from_str(&txt).ok()
+}
+
+fn save_style() {
+    let Some(f) = state_file() else { return };
+    if let Some(d) = f.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let txt = serde_json::to_string_pretty(&*STYLE.lock().unwrap_or_else(|e| e.into_inner()))
+        .unwrap_or_default();
+    let _ = std::fs::write(f, txt);
+}
+
+fn style() -> Style {
+    STYLE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+// ---------------- 尺寸 / 位置 ----------------
+
+fn work_area(w: &WebviewWindow) -> (f64, f64, f64) {
+    if let Ok(Some(m)) = w.current_monitor() {
+        let sc = m.scale_factor();
+        let s = m.size().to_logical::<f64>(sc);
+        let p = m.position().to_logical::<f64>(sc);
+        return (p.x + s.width, p.y + s.height, sc);
+    }
+    (1600.0, 900.0, 1.0)
+}
+
+fn body_height(st: &Style) -> f64 {
+    let fs = st.font_size;
+    if st.line_count <= 1 {
+        fs * 1.62 + fs * 0.36
+    } else {
+        fs * 1.30 + fs * 0.92 + fs * 0.42
+    }
+}
+
+/// 照 C# Relayout：横排宽度取屏幕比例、高度=正文+控制条；竖排固定高度、宽度按字号。
+fn relayout(w: &WebviewWindow, st: &Style) {
+    let (aw, ah, sc) = work_area(w);
+    let (lw, lh) = if st.vertical {
+        let h = ah * 0.62;
+        let wide = st.font_size * if st.line_count == 2 { 4.6 } else { 2.6 } + 28.0;
+        (wide, h)
+    } else {
+        (aw * st.width_ratio.clamp(0.28, 0.98), body_height(st) + BAR_H)
+    };
+    let _ = w.set_size(LogicalSize::new(lw.max(120.0), lh.max(60.0)));
+
+    // 位置：记过就用记的（并夹回屏幕内），没记过就贴顶居中
+    let (x, y) = if st.x < 0 || st.y < 0 {
+        if st.vertical {
+            (aw - lw - 24.0, (ah - lh) / 2.0)
+        } else {
+            ((aw - lw) / 2.0, 2.0)
+        }
+    } else {
+        (st.x as f64, st.y as f64)
+    };
+    let x = x.min((aw - lw).max(0.0)).max(0.0);
+    let y = y.min((ah - lh).max(0.0)).max(0.0);
+    let _ = w.set_position(LogicalPosition::new(x, y));
+
+    // 小锁矩形：右上角 30x30，离右边 10、离顶 8（C# LockHintRect）
+    let bw = (30.0 * sc).round() as i32;
+    let bx = (lw * sc - bw as f64 - 10.0 * sc).round() as i32;
+    let by = (8.0 * sc).round() as i32;
+    *BADGE.lock().unwrap_or_else(|e| e.into_inner()) = (bx, by, bw, bw);
+}
+
+/// 原生拖动是阻塞的，拖完才回来，正好在这里读一次坐标落盘
+pub fn remember(w: &WebviewWindow) {
+    let Ok(p) = w.outer_position() else { return };
+    let sc = w.scale_factor().unwrap_or(1.0);
+    {
+        let mut st = STYLE.lock().unwrap_or_else(|e| e.into_inner());
+        st.x = (p.x as f64 / sc).round() as i32;
+        st.y = (p.y as f64 / sc).round() as i32;
+    }
+    save_style();
+}
+
+// ---------------- 建窗 ----------------
+
 pub fn init(app: &AppHandle) {
+    let st = style();
     let Ok(w) = WebviewWindowBuilder::new(app, LBL, WebviewUrl::App("desklyric.html".into()))
-        .title("桌面歌词")
+        .title("梦之音乐 · 桌面歌词")
         .inner_size(920.0, 132.0)
         .decorations(false)
         .transparent(true)
@@ -69,56 +251,114 @@ pub fn init(app: &AppHandle) {
             SetWindowSubclass(hwnd.0 as isize, no_erase as usize, 0x4C59, 0);
         }
     }
-    // 位置：优先用上次拖到的地方
-    if let Some((x, y)) = load_pos() {
-        *POS.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y));
-        let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
-        return;
-    }
-    // 贴顶居中：位置只是首次默认值
-    if let Ok(Some(m)) = w.current_monitor() {
-        let sc = m.scale_factor();
-        let area = m.size().to_logical::<f64>(sc);
-        let x = ((area.width - 920.0) / 2.0).max(0.0);
-        let _ = w.set_position(tauri::LogicalPosition::new(x, 12.0));
-    }
+    relayout(&w, &st);
+    LOCKED.store(st.locked, Ordering::Relaxed);
+
+    // 设置窗同样先建好藏着：在命令里现建窗口会把主线程卡住（build 等事件循环），
+    // 表现就是弹出一个空白窗、invoke 不返回。这里跟歌词条/迷你条一个做法。
+    let _ = WebviewWindowBuilder::new(app, LBL_SET, WebviewUrl::App("desklyric-set.html".into()))
+        .title("桌面歌词设置")
+        .inner_size(460.0, 640.0)
+        .resizable(false)
+        .always_on_top(true)
+        .visible(false)
+        .center()
+        .initialization_script(crate::bridge::SHIM_JS)
+        .build();
 }
 
-fn load_pos() -> Option<(i32, i32)> {
-    let txt = std::fs::read_to_string(state_file()?).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&txt).ok()?;
-    Some((v.get("x")?.as_i64()? as i32, v.get("y")?.as_i64()? as i32))
+unsafe extern "system" fn no_erase(hwnd: isize, msg: u32, wp: usize, lp: isize, _id: usize, _d: usize) -> isize {
+    if msg == WM_ERASEBKGND {
+        return 1;
+    }
+    DefSubclassProc(hwnd, msg, wp, lp)
 }
 
-/// 原生拖动是阻塞的，拖完才回来，正好在这里读一次坐标落盘
-pub fn remember(w: &WebviewWindow) {
-    let Ok(p) = w.outer_position() else { return };
-    *POS.lock().unwrap_or_else(|e| e.into_inner()) = Some((p.x, p.y));
-    if let Some(f) = state_file() {
-        if let Some(dir) = f.parent() {
-            let _ = std::fs::create_dir_all(dir);
+// ---------------- 锁定：逐点穿透 ----------------
+
+static FOUND: AtomicIsize = AtomicIsize::new(0);
+
+unsafe extern "system" fn find_render(hwnd: isize, _l: isize) -> i32 {
+    let mut buf = [0u16; 128];
+    let n = GetClassNameW(hwnd, buf.as_mut_ptr(), 128);
+    let name = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+    if name.contains("Chrome_RenderWidgetHostHWND") {
+        FOUND.store(hwnd, Ordering::Relaxed);
+        return 0;
+    }
+    1
+}
+
+/// 锁定时只有小锁那一小块认鼠标，其余位置一律 HTTRANSPARENT（点得到底下的东西）。
+/// 必须挂到 WebView2 的渲染子窗口上——鼠标消息是发给最深的子窗口的，
+/// 挂在顶层窗口上永远轮不到它判定。
+unsafe extern "system" fn hit_lock(hwnd: isize, msg: u32, wp: usize, lp: isize, _id: usize, _d: usize) -> isize {
+    if msg == WM_NCHITTEST && LOCKED.load(Ordering::Relaxed) {
+        let mut p = Point { x: (lp as i32) << 16 >> 16, y: ((lp as i32) >> 16) as i16 as i32 };
+        ScreenToClient(hwnd, &mut p);
+        let (bx, by, bw, bh) = *BADGE.lock().unwrap_or_else(|e| e.into_inner());
+        if p.x >= bx && p.x < bx + bw && p.y >= by && p.y < by + bh {
+            return HTCLIENT;
         }
-        let _ = std::fs::write(f, json!({ "x": p.x, "y": p.y }).to_string());
+        return HTTRANSPARENT;
     }
+    DefSubclassProc(hwnd, msg, wp, lp)
 }
 
-/// 开 / 关桌面歌词，返回开关后的状态。
+fn hook_render(w: &WebviewWindow) -> bool {
+    if HOOKED.load(Ordering::Relaxed) {
+        return true;
+    }
+    let Ok(hwnd) = w.hwnd() else { return false };
+    FOUND.store(0, Ordering::Relaxed);
+    unsafe {
+        EnumChildWindows(hwnd.0 as isize, find_render as usize, 0);
+        let child = FOUND.load(Ordering::Relaxed);
+        if child == 0 {
+            return false;
+        }
+        SetWindowSubclass(child, hit_lock as usize, 0x4C5A, 0);
+    }
+    HOOKED.store(true, Ordering::Relaxed);
+    true
+}
+
+pub fn set_locked(w: &WebviewWindow, on: bool) {
+    if on {
+        relayout(w, &style());
+    }
+    // 挂不上渲染子窗口就退回整窗穿透（那样条上点不了，只能从托盘「解锁桌面歌词」解）
+    let hooked = hook_render(w);
+    LOCKED.store(on, Ordering::Relaxed);
+    if on && !hooked {
+        let _ = w.set_ignore_cursor_events(true);
+    } else if !on {
+        let _ = w.set_ignore_cursor_events(false);
+    }
+    {
+        let mut st = STYLE.lock().unwrap_or_else(|e| e.into_inner());
+        st.locked = on;
+    }
+    save_style();
+    let _ = w.emit("dm://lyric-style", style_json());
+}
+
+// ---------------- 开关 ----------------
+
 pub fn toggle(app: &AppHandle) -> bool {
     let Some(w) = app.get_webview_window(LBL) else { return false };
     let on = !SHOWN.load(Ordering::Relaxed);
     SHOWN.store(on, Ordering::Relaxed);
     if on {
+        let st = style();
+        relayout(&w, &st);
         let _ = w.show();
+        let _ = w.emit("dm://lyric-style", style_json());
     } else {
         let _ = w.hide();
     }
     let _ = app.emit("dm://msg", json!({ "type": "desktop-lyric", "on": on }));
     on
-}
-
-/// 锁 / 解锁：锁上就整窗穿透鼠标，点不到也拖不动（C# 版是逐点放行，这里更彻底）。
-pub fn set_locked(w: &WebviewWindow, on: bool) {
-    let _ = w.set_ignore_cursor_events(on);
 }
 
 /// 桌面歌词条上的 × ：只收窗口，不动主程序。
@@ -128,12 +368,19 @@ pub fn hide(w: &WebviewWindow) {
     let _ = w.app_handle().emit("dm://msg", json!({ "type": "desktop-lyric", "on": false }));
 }
 
-/// 给桌面歌词条拉取状态用：谁在唱、唱到第几句、下一句是什么。
+pub fn style_json() -> Value {
+    serde_json::to_value(style()).unwrap_or(Value::Null)
+}
+
+// ---------------- 命令 ----------------
+
+/// 给桌面歌词条拉取状态用：谁在唱、唱到哪句、这句已经唱了几个字。
 #[tauri::command]
-pub fn lyric_state() -> serde_json::Value {
+pub fn lyric_state() -> Value {
     let playing = crate::audio::is_playing();
     let (path, pos_ms) = crate::audio::current_pos().unwrap_or_default();
-    let (cur, next, has) = {
+    let st = style();
+    let (idx, cur, second, has) = {
         let mut g = LINES.lock().unwrap_or_else(|e| e.into_inner());
         if g.0 != path {
             let (txt, _) = crate::lyric::text_for(&path);
@@ -141,25 +388,167 @@ pub fn lyric_state() -> serde_json::Value {
             g.0 = path;
         }
         let lines = &g.1;
-        let idx = lines
-            .iter()
-            .rposition(|(t, _)| *t <= pos_ms)
-            .map(|i| i as i64)
-            .unwrap_or(-1);
-        let cur = if idx >= 0 { lines[idx as usize].1.clone() } else { String::new() };
-        let next = lines
-            .get((idx + 1).max(0) as usize)
-            .map(|x| x.1.clone())
-            .unwrap_or_default();
-        (cur, next, !lines.is_empty())
+        if lines.is_empty() {
+            (0i64, Value::Null, Value::Null, false)
+        } else {
+            let idx = lines
+                .iter()
+                .rposition(|l| l.t <= pos_ms)
+                .map(|i| i as i64)
+                .unwrap_or(-1);
+            let cur_i = idx.max(0) as usize;
+            let two = st.line_count >= 2;
+            let sec_i = if st.two_line_layout == "prev" { cur_i as i64 - 1 } else { cur_i as i64 + 1 };
+            let sung = if idx < 0 { -1 } else { sung_chars(&lines[cur_i], pos_ms) };
+            let second = if two && sec_i >= 0 && (sec_i as usize) < lines.len() {
+                line_json(&lines[sec_i as usize], -1)
+            } else {
+                Value::Null
+            };
+            (idx, line_json(&lines[cur_i], sung), second, true)
+        }
     };
-    json!({ "type": "desk-lyric", "cur": cur, "next": next,
-            "playing": playing, "has": has, "on": SHOWN.load(Ordering::Relaxed) })
+    json!({
+        "type": "desk-lyric",
+        "idx": idx, "cur": cur, "second": second,
+        "playing": playing, "has": has,
+        "style": serde_json::to_value(&st).unwrap_or(Value::Null),
+        "on": SHOWN.load(Ordering::Relaxed),
+    })
 }
 
-/// LRC → 按时间升序的 (毫秒, 文本)。一行多个时间戳会展开成多条。
-fn parse(text: &str) -> Vec<(u64, String)> {
-    let mut out: Vec<(u64, String)> = Vec::new();
+fn line_json(l: &Line, sung: i64) -> Value {
+    json!({ "text": l.text, "tr": l.tr, "words": l.words, "sung": sung })
+}
+
+/// 这一句唱到 ms 时已经点亮几个字；没有真实字级时间戳返回 -1（整句一个颜色）
+fn sung_chars(l: &Line, ms: u64) -> i64 {
+    if l.words.is_empty() {
+        return -1;
+    }
+    let mut n = 0usize;
+    for (t, c) in &l.words {
+        if *t > ms {
+            break;
+        }
+        n = *c;
+    }
+    n.min(l.text.chars().count()) as i64
+}
+
+/// 设置窗与主窗口都改这一份：合并字段 → 落盘 → 重排 → 通知歌词窗
+#[tauri::command]
+pub fn lyric_style(app: AppHandle, value: Value) -> Value {
+    {
+        let mut st = STYLE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut merged: Value = serde_json::to_value(&*st).unwrap_or(Value::Null);
+        if let (Some(dst), Some(src)) = (merged.as_object_mut(), value.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        if let Ok(next) = serde_json::from_value::<Style>(merged) {
+            *st = next;
+        }
+    }
+    save_style();
+    let st = style();
+    if let Some(w) = app.get_webview_window(LBL) {
+        relayout(&w, &st);
+        let _ = w.emit("dm://lyric-style", style_json());
+    }
+    style_json()
+}
+
+/// 设置窗打开时读当前样式（空对象合并 = 不改）
+#[tauri::command]
+pub fn lyric_style_get() -> Value {
+    style_json()
+}
+
+/// 控制条上的动作：上一首 / 播放暂停 / 下一首 / 锁定 / 设置 / 关闭
+#[tauri::command]
+pub fn lyric_act(app: AppHandle, action: String) {
+    let main = app.get_webview_window("main");
+    let lyr = app.get_webview_window(LBL);
+    match action.as_str() {
+        "prev" => {
+            if let Some(m) = &main {
+                crate::library::step(m, -1);
+            }
+        }
+        "next" => {
+            if let Some(m) = &main {
+                crate::library::step(m, 1);
+            }
+        }
+        "toggle" => {
+            if let Some(m) = &main {
+                crate::audio::toggle(m);
+            }
+        }
+        "lock" => {
+            if let Some(w) = &lyr {
+                set_locked(w, true);
+            }
+        }
+        "unlock" => {
+            if let Some(w) = &lyr {
+                set_locked(w, false);
+            }
+        }
+        "close" => {
+            if let Some(w) = &lyr {
+                hide(w);
+            }
+        }
+        "settings" => open_settings(&app),
+        _ => {}
+    }
+}
+
+#[tauri::command]
+pub fn lyric_drag(w: WebviewWindow) {
+    let _ = w.start_dragging();
+    remember(&w);
+}
+
+/// 音量滚轮：C# 版滚一格 ±4
+#[tauri::command]
+pub fn lyric_volume(app: AppHandle, up: bool) {
+    if let Some(m) = app.get_webview_window("main") {
+        crate::audio::bump_volume(&m, if up { 4 } else { -4 });
+    }
+}
+
+pub fn open_settings(app: &AppHandle) {
+    match app.get_webview_window(LBL_SET) {
+        None => {}
+        Some(w) => {
+            let _ = w.show();
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+    }
+}
+
+#[tauri::command]
+pub fn lyric_settings(app: AppHandle) {
+    open_settings(&app);
+}
+
+#[tauri::command]
+pub fn lyric_settings_close(app: AppHandle) {
+    if let Some(w) = app.get_webview_window(LBL_SET) {
+        let _ = w.hide();
+    }
+}
+
+// ---------------- LRC 解析 ----------------
+
+/// LRC → 按时间升序的行。一行多个时间戳展开成多条；同时间戳的第二条当译文。
+fn parse(text: &str) -> Vec<Line> {
+    let mut out: Vec<Line> = Vec::new();
     for raw in text.lines() {
         let mut rest = raw.trim();
         if rest.is_empty() {
@@ -177,33 +566,67 @@ fn parse(text: &str) -> Vec<(u64, String)> {
             };
             times.push(mm * 60_000 + (ss * 1000.0).round() as u64);
         }
-        let txt = strip_word_tags(rest.trim());
+        let (txt, words) = split_words(rest.trim());
         if times.is_empty() || txt.is_empty() {
             continue;
         }
         for t in times {
-            out.push((t, txt.to_string()));
+            out.push(Line { t, text: txt.clone(), words: words.clone(), tr: String::new() });
         }
     }
-    out.sort_by_key(|x| x.0);
-    out
+    out.sort_by_key(|l| l.t);
+
+    // 同时间戳的第二行当译文，并进上一条，不再单独占一行
+    let mut merged: Vec<Line> = Vec::with_capacity(out.len());
+    for l in out {
+        if let Some(last) = merged.last_mut() {
+            if last.t == l.t {
+                if last.tr.is_empty() {
+                    last.tr = l.text;
+                }
+                continue;
+            }
+        }
+        merged.push(l);
+    }
+    merged
 }
 
 /// 逐字歌词（酷狗/LRC 增强格式）把每个字前面都塞一个 `<mm:ss.xxx>`。
-/// 只认带冒号的时间段，别把歌词里正常的尖括号吃掉。
-fn strip_word_tags(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
+/// 返回剥掉标签的正文 + 每个字的时间（累计字数），供逐字高亮用。
+fn split_words(s: &str) -> (String, Vec<(u64, usize)>) {
+    let mut out = String::new();
+    let mut marks: Vec<(u64, usize)> = Vec::new();
+    let mut chars = 0usize;
     let mut rest = s;
     while let Some(i) = rest.find('<') {
+        // 尖括号前那截属于上一个时间戳
+        let seg = &rest[..i];
+        if !seg.is_empty() {
+            out.push_str(seg);
+            chars += seg.chars().count();
+        }
         let Some(j) = rest[i..].find('>') else { break };
         let inner = &rest[i + 1..i + j];
         let timed = inner.contains(':') && inner.starts_with(|c: char| c.is_ascii_digit());
-        out.push_str(&rest[..i]);
-        if !timed {
+        if timed {
+            if let Some(ms) = tag_ms(inner) {
+                marks.push((ms, chars));
+            }
+        } else {
             out.push_str(&rest[i..i + j + 1]);
+            chars += rest[i..i + j + 1].chars().count();
         }
         rest = &rest[i + j + 1..];
     }
     out.push_str(rest);
-    out.trim().to_string()
+    (out.trim().to_string(), marks)
+}
+
+/// `<mm:ss.xxx>` 里的毫秒数
+fn tag_ms(s: &str) -> Option<u64> {
+    let mut it = s.split(':');
+    let mm: u64 = it.next()?.trim().parse().ok()?;
+    let ss: f64 = it.next()?.trim().parse().ok()?;
+    Some(mm * 60_000 + (ss * 1000.0).round() as u64)
 }

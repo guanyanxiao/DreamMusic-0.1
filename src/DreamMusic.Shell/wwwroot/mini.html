@@ -6,22 +6,53 @@
 <link rel="stylesheet" href="mini.css" />
 </head>
 <body>
+  <!-- 尺寸/间距按 C# Mini/MiniWindow.cs；图标照 DrawGlyph() 的矢量画法（三键 26px，附加三键 20px） -->
   <div class="mini" id="m">
     <div class="mini__cover" id="mCoverBox"><img id="mCover" alt="" /></div>
-    <div class="mini__meta">
-      <div class="mini__title" id="mTitle">未在播放</div>
-      <div class="mini__artist" id="mArtist"></div>
-    </div>
-    <div class="mini__btns">
-      <button class="mini__btn" data-act="prev" title="上一首">⏮</button>
-      <button class="mini__btn mini__btn--main" data-act="toggle" id="mPlay" title="播放 / 暂停">▶</button>
-      <button class="mini__btn" data-act="next" title="下一首">⏭</button>
-    </div>
-    <div class="mini__extra">
-      <button class="mini__btn mini__btn--sm" data-act="lyric" title="桌面歌词">词</button>
-      <button class="mini__btn mini__btn--sm" data-act="open" title="展开主窗口">⤢</button>
-      <button class="mini__btn mini__btn--sm" data-act="close" title="关闭迷你条">✕</button>
-    </div>
+    <div class="mini__title" id="mTitle">未在播放</div>
+    <div class="mini__artist" id="mArtist"></div>
+
+    <button class="mini__btn" data-act="prev" id="mPrev" title="上一首">
+      <svg viewBox="0 0 26 26" aria-hidden="true">
+        <rect x="8.05" y="8.7" width="1.8" height="8.6" rx="0.4" />
+        <path d="M17.25 8.7 L10.75 13 L17.25 17.3 Z" />
+      </svg>
+    </button>
+
+    <button class="mini__btn" data-act="toggle" id="mPlay" title="播放 / 暂停">
+      <svg viewBox="0 0 26 26" id="icoPlay" aria-hidden="true">
+        <path d="M9.6 7.6 L18.4 13 L9.6 18.4 Z" />
+      </svg>
+      <svg viewBox="0 0 26 26" id="icoPause" aria-hidden="true">
+        <rect x="9.5" y="7.41" width="2.2" height="11.18" rx="0.6" />
+        <rect x="14.3" y="7.41" width="2.2" height="11.18" rx="0.6" />
+      </svg>
+    </button>
+
+    <button class="mini__btn" data-act="next" title="下一首">
+      <svg viewBox="0 0 26 26" aria-hidden="true">
+        <rect x="16.15" y="8.7" width="1.8" height="8.6" rx="0.4" />
+        <path d="M8.75 8.7 L15.25 13 L8.75 17.3 Z" />
+      </svg>
+    </button>
+
+    <button class="mini__btn mini__btn--ex" data-act="lyric" title="桌面歌词"><span class="txt">词</span></button>
+
+    <button class="mini__btn mini__btn--ex" data-act="open" title="展开主窗口">
+      <svg class="ico-line" viewBox="0 0 26 26" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M9 17 L17 9" />
+        <path d="M17 9 L9 9" />
+        <path d="M17 9 L17 17" />
+      </svg>
+    </button>
+
+    <button class="mini__btn mini__btn--ex" data-act="close" title="关闭迷你条">
+      <svg class="ico-line" viewBox="0 0 26 26" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+        <path d="M8.4 8.4 L17.6 17.6" />
+        <path d="M17.6 8.4 L8.4 17.6" />
+      </svg>
+    </button>
+
     <div class="mini__prog"><i id="mProg"></i></div>
   </div>
   <script src="mini.js"></script>

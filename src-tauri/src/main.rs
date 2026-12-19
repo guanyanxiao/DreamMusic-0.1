@@ -29,8 +29,16 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             bridge::bridge_msg,
             desklyric::lyric_state,
+            desklyric::lyric_style,
+            desklyric::lyric_style_get,
+            desklyric::lyric_act,
+            desklyric::lyric_drag,
+            desklyric::lyric_volume,
+            desklyric::lyric_settings,
+            desklyric::lyric_settings_close,
             mini::mini_state,
-            mini::mini_cover
+            mini::mini_cover,
+            mini::mini_fit
         ])
         .setup(|app| {
             let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))

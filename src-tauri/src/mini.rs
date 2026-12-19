@@ -12,8 +12,17 @@ use serde_json::json;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 const LBL: &str = "mini";
-const W: f64 = 420.0;
-const H: f64 = 56.0;
+// 口径同 C# Mini/MiniWindow.cs：高度固定 52，宽度只由「歌名 + 三键」决定，
+// 悬停时再往右长出附加三键的位置（C# 里是 DesiredWidth() + FitWidth()）。
+const H: f64 = 52.0;
+/// 10 左距 + 32 封面 + 10 间隔 + 歌名 + 12 + 三键(26*3+3*2) + 9 右距 之外的固定部分
+const W_BASE: f64 = 10.0 + 32.0 + 10.0 + 12.0 + (26.0 * 3.0 + 3.0 * 2.0) + 9.0;
+/// 歌名参与宽度的上限（C# 里 Math.Min(tw, 160)）
+const W_TITLE_MAX: f64 = 160.0;
+/// 悬停时附加三键要多出来的宽度：12 间隔 + 20*3 + 2*2 + 9 右距
+const W_EXTRA: f64 = 12.0 + 20.0 * 3.0 + 2.0 * 2.0 + 9.0;
+const W_MIN: f64 = 216.0;
+const W_MAX: f64 = 392.0;
 
 static SHOWN: AtomicBool = AtomicBool::new(false);
 static POS: LazyLock<Mutex<Option<(i32, i32)>>> = LazyLock::new(|| Mutex::new(None));
@@ -26,7 +35,7 @@ fn state_file() -> Option<std::path::PathBuf> {
 pub fn init(app: &AppHandle) {
     let Ok(w) = WebviewWindowBuilder::new(app, LBL, WebviewUrl::App("mini.html".into()))
         .title("梦之音乐 · 迷你条")
-        .inner_size(W, H)
+        .inner_size(W_MIN, H)
         .decorations(false)
         .transparent(true)
         .no_redirection_bitmap(true)
@@ -58,7 +67,7 @@ pub fn init(app: &AppHandle) {
     if let Ok(Some(m)) = w.current_monitor() {
         let sc = m.scale_factor();
         let area = m.size().to_logical::<f64>(sc);
-        let x = area.width - W - 28.0;
+        let x = area.width - W_MAX - 28.0;
         let y = area.height - H - 96.0;
         let _ = w.set_position(tauri::LogicalPosition::new(x.max(0.0), y.max(0.0)));
     }
@@ -126,6 +135,32 @@ pub fn restore(app: &AppHandle) {
 pub fn hide(w: &WebviewWindow) {
     let _ = w.hide();
     SHOWN.store(false, Ordering::Relaxed);
+}
+
+/// 前端量好自己的歌名宽度报上来（CSS 像素），这里换算成窗口宽度。
+/// 收缩态只留「封面 + 歌名 + 三键」，悬停时整条往右长 85px 给附加三键腾位——
+/// 和 C# FitWidth() 一样是右端跟着长，所以文字区宽度始终不变。
+#[tauri::command]
+pub fn mini_fit(w: WebviewWindow, tw: f64, hover: bool) {
+    let Ok(cur) = w.inner_size() else { return };
+    let Ok(sc) = w.scale_factor() else { return };
+    let want = (W_BASE + tw.clamp(0.0, W_TITLE_MAX) + if hover { W_EXTRA } else { 0.0 })
+        .clamp(W_MIN, W_MAX);
+    let wpx = (want * sc).round();
+    if (wpx - cur.width as f64).abs() < 2.0 {
+        return;
+    }
+    let _ = w.set_size(tauri::LogicalSize::new(want, H));
+    // 贴着屏幕右边长出去时往回挪，别让条子跑出屏幕
+    if let (Ok(p), Ok(Some(m))) = (w.outer_position(), w.current_monitor()) {
+        let left = m.position().x;
+        let right = left + m.size().width as i32;
+        if p.x + wpx as i32 > right {
+            let x = (right - wpx as i32).max(left);
+            let _ = w.set_position(tauri::PhysicalPosition::new(x, p.y));
+            *POS.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, p.y));
+        }
+    }
 }
 
 #[tauri::command]

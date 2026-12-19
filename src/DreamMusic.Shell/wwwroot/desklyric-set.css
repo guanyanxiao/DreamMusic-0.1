@@ -1,0 +1,203 @@
+/* 桌面歌词设置：460x640 固定坐标面板，尺寸/坐标照 C# Lyric/LyricSettingsForm.cs 的 LayoutRects()
+   配色同 C#：Bg #0F1014 / Bg2 #1B1C22 / Bg3 #24262E / Line #2E3038 / Ink #F0EEE8
+   / Ink2 #92918A / Ink3 #686762 / Acc #00D492 */
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  width: 460px;
+  height: 640px;
+  overflow: hidden;
+  background: #0f1014;
+  color: #f0eee8;
+  font: 12px/1.45 "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  user-select: none;
+}
+
+/* 所有元素都按 C# 的绝对坐标放，页面不滚动 */
+h1, h2, .sub, .lb, .val, .rng, .sel, .chk, .color, .btn {
+  position: absolute;
+  margin: 0;
+}
+
+h1 {
+  left: 22px;
+  top: 12px;
+  font: 700 20px/1.1 inherit;
+  color: #f0eee8;
+}
+
+.sub {
+  left: 22px;
+  top: 42px;
+  font-size: 11.5px;
+  color: #686762;
+}
+
+/* 分组标题：绿色小字 + 下面一条 1px 分隔线（C# 是 y 到 y+21） */
+h2 {
+  left: 22px;
+  right: 22px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #2e3038;
+  font: 700 11.5px/1.2 inherit;
+  color: #00d492;
+  letter-spacing: 0.6px;
+}
+
+.lb { left: 22px; color: #92918a; }
+.val { right: 22px; color: #00d492; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* 滑杆：4px 圆头轨道 + 16px 白钮，轨道两端各留 8px（C# Track()） */
+.rng {
+  left: 22px;
+  width: 416px;
+  height: 18px;
+  background: transparent;
+  -webkit-appearance: none;
+  appearance: none;
+  outline: none;
+}
+.rng::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: #2e3038;
+}
+.rng::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: #f0f0f4;
+  border: 1px solid rgba(0, 0, 0, 0.24);
+}
+
+/* 下拉：Bg2 底、6px 圆角、1px 描边（C# Combo()） */
+.sel {
+  left: 22px;
+  width: 416px;
+  height: 28px;
+  padding: 0 26px 0 9px;
+  border: 1px solid #2e3038;
+  border-radius: 6px;
+  background: #1b1c22;
+  color: #f0eee8;
+  font: 12px/26px inherit;
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, #686762 50%),
+                    linear-gradient(135deg, #686762 50%, transparent 50%);
+  background-position: calc(100% - 14px) 12px, calc(100% - 10px) 12px;
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+}
+.sel:hover { background-color: #24262e; }
+.sel option { background: #1b1c22; color: #f0eee8; }
+
+/* 复选 / 单选：15px 方块（4px 圆角）或 14px 圆圈，选中填 Acc + 深色勾（C# Chk()/Radio()） */
+.chk {
+  height: 20px;
+  display: flex;
+  align-items: center;
+  color: #92918a;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.chk:hover { color: #f0eee8; }
+.chk input { position: absolute; opacity: 0; width: 0; height: 0; }
+.chk i {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  margin-right: 7px;
+  border-radius: 4px;
+  border: 1px solid #2e3038;
+  background: #1b1c22;
+  position: relative;
+}
+.chk input:checked + i {
+  background: #00d492;
+  border-color: #00d492;
+}
+.chk input:checked + i::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border-right: 1.8px solid #081a14;
+  border-bottom: 1.8px solid #081a14;
+  transform: rotate(40deg);
+}
+.chk.radio i { width: 14px; height: 14px; border-radius: 50%; border-width: 1.4px; }
+.chk.radio input:checked + i::after {
+  left: 3px;
+  top: 3px;
+  width: 6px;
+  height: 6px;
+  border: 0;
+  border-radius: 50%;
+  background: #00d492;
+  transform: none;
+}
+.chk.radio input:checked + i { background: #1b1c22; border-color: #00d492; }
+
+/* 色块：Bg2 底 + 14px 色点（按真实 alpha 叠在面板色上）+ 百分比（C# Swatch()） */
+.color {
+  height: 28px;
+  padding: 0 8px 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid #2e3038;
+  border-radius: 6px;
+  background: #1b1c22;
+  color: #92918a;
+  cursor: pointer;
+  overflow: hidden;
+}
+.color:hover { background: #24262e; }
+.color .pdot {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.27);
+  background: #ffffff;
+}
+.color .pct { font: 11px/1 Consolas, "Cascadia Mono", monospace; }
+.color input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.color { position: absolute; }
+
+/* 底部两个按钮：34px 高、8px 圆角（C# Btn()） */
+.btn {
+  height: 34px;
+  border: 1px solid #2e3038;
+  border-radius: 8px;
+  background: #1b1c22;
+  color: #f0eee8;
+  font: 12.5px/1 inherit;
+  cursor: pointer;
+}
+.btn:hover { background: #24262e; }
+.btn.primary {
+  background: #00d492;
+  border-color: #00d492;
+  color: #081a14;
+  font-weight: 700;
+}
+.btn.primary:hover { background: #16e6a4; }

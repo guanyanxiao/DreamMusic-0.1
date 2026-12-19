@@ -307,6 +307,17 @@ pub fn seek(win: &WebviewWindow, ms: u64, sid: Option<i64>) {
     push(win, v);
 }
 
+/// 滚轮一格 ±4：桌面歌词条上滚音量用（C# 版同一个行为）
+pub fn bump_volume(win: &WebviewWindow, d: i32) {
+    let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(e) = guard.as_mut() else { return };
+    e.volume = (e.volume as i32 + d).clamp(0, 100) as u8;
+    e.player.set_volume(e.volume as f32 / 100.0);
+    let s = state_json(e);
+    drop(guard);
+    push(win, s);
+}
+
 pub fn set_volume(win: &WebviewWindow, v: u8) {
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(e) = guard.as_mut() else { return };

@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>桌面歌词设置</title>
+<link rel="stylesheet" href="desklyric-set.css" />
+</head>
+<body>
+<!-- 版式逐像素照 C# Lyric/LyricSettingsForm.cs 的 LayoutRects()：460x640 固定坐标，不滚动 -->
+<h1>桌面歌词</h1>
+<p class="sub">文字、布局、颜色都会立刻生效</p>
+
+<h2 style="top:66px">文字</h2>
+<span class="lb" style="top:88px">字号</span>
+<span class="val" id="vSize" style="top:88px">30 px</span>
+<input class="rng" type="range" id="rSize" min="16" max="76" step="1" value="30" style="top:108px" />
+
+<span class="lb" style="top:132px">字体</span>
+<select class="sel" id="selFamily" style="top:150px"></select>
+
+<label class="chk" id="lBold" style="left:22px;top:186px;width:74px">
+  <input type="checkbox" id="cbBold" /><i></i>粗体
+</label>
+<label class="chk" id="lItalic" style="left:106px;top:186px;width:74px">
+  <input type="checkbox" id="cbItalic" /><i></i>斜体
+</label>
+
+<h2 style="top:210px">布局</h2>
+<label class="chk radio" id="lOne" style="left:22px;top:236px;width:74px">
+  <input type="radio" name="ln" id="rdOne" /><i></i>单行
+</label>
+<label class="chk radio" id="lTwo" style="left:106px;top:236px;width:74px">
+  <input type="radio" name="ln" id="rdTwo" /><i></i>双行
+</label>
+<select class="sel" id="selLayout" style="left:194px;top:232px;width:244px;height:28px">
+  <option value="next">当前句 + 下一句</option>
+  <option value="prev">上一句 + 当前句</option>
+</select>
+
+<h2 style="top:268px">颜色</h2>
+<span class="lb" style="top:290px">已播 / 当前 / 未播</span>
+<button class="color" id="cPast" style="left:22px;top:314px;width:122px">
+  <span class="pdot"></span><span class="pct">55%</span><input type="color" data-k="colorPast" />
+</button>
+<button class="color" id="cCurrent" style="left:154px;top:314px;width:122px">
+  <span class="pdot"></span><span class="pct">100%</span><input type="color" data-k="colorCurrent" />
+</button>
+<button class="color" id="cFuture" style="left:286px;top:314px;width:122px">
+  <span class="pdot"></span><span class="pct">62%</span><input type="color" data-k="colorFuture" />
+</button>
+
+<span class="lb" style="top:348px">逐字 · 已唱 / 未唱</span>
+<button class="color" id="cWordSung" style="left:22px;top:372px;width:203px">
+  <span class="pdot"></span><span class="pct">100%</span><input type="color" data-k="colorWordSung" />
+</button>
+<button class="color" id="cWordUnsung" style="left:235px;top:372px;width:203px">
+  <span class="pdot"></span><span class="pct">62%</span><input type="color" data-k="colorWordUnsung" />
+</button>
+
+<h2 style="top:420px">外观</h2>
+<span class="lb" style="top:444px">透明度</span>
+<span class="val" id="vOp" style="top:444px">96%</span>
+<input class="rng" type="range" id="rOp" min="15" max="100" step="1" value="96" style="top:468px" />
+
+<span class="lb" style="top:490px">描边</span>
+<span class="val" id="vStroke" style="top:490px">2.6</span>
+<input class="rng" type="range" id="rStroke" min="0" max="50" step="1" value="26" style="top:514px" />
+
+<label class="chk" style="left:22px;top:544px;width:84px">
+  <input type="checkbox" id="cbVertical" /><i></i>竖排
+</label>
+<label class="chk" style="left:116px;top:544px;width:84px">
+  <input type="checkbox" id="cbTr" /><i></i>译文
+</label>
+<label class="chk" style="left:210px;top:544px;width:96px">
+  <input type="checkbox" id="cbBackdrop" /><i></i>底色板
+</label>
+<label class="chk" style="left:316px;top:544px;width:96px">
+  <input type="checkbox" id="cbWord" /><i></i>逐字
+</label>
+
+<button class="btn" id="btnReset" style="left:22px;top:586px;width:120px">恢复默认</button>
+<button class="btn primary" id="btnDone" style="left:318px;top:586px;width:120px">完成</button>
+
+<script src="desklyric-set.js"></script>
+</body>
+</html>

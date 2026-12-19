@@ -1,11 +1,6 @@
-/* 桌面歌词条：整页透明，只有文字和控制条两块有像素。 */
-:root {
-  --size: 30px;
-  --cur: #ffffff;
-  --next: rgba(255, 255, 255, 0.55);
-  --played: #9aa4b2;
-}
-
+/* 桌面歌词条 —— 版式照 C# Lyric/LyricWindow.cs：
+   条体（0..H-46）里排两行词，底部 46px 是悬停才浮出的控制条，锁定时只剩右上角一枚小锁。
+   整页透明；有像素的地方才有命中（锁定态由原生 WM_NCHITTEST 逐点放行）。 */
 * { box-sizing: border-box; }
 
 html, body {
@@ -15,109 +10,201 @@ html, body {
   overflow: hidden;
   user-select: none;
   cursor: default;
-  /* 窗口透明时不能靠 body 背景，否则整块变黑 */
-  -webkit-app-region: no-drag;
 }
 
 .dl {
+  --fs: 30px;                 /* 字号 */
+  --op: 0.96;                 /* 整体透明度 */
+  --sw: 2.6px;                /* 描边宽度 */
+  --sc: rgba(0, 0, 0, 0.8);   /* 描边色 */
+  --cc: #fff;                 /* 当前句 */
+  --fc: rgba(255, 255, 255, 0.62);  /* 未播 */
+  --pc: rgba(255, 255, 255, 0.55);  /* 已播 */
+  --ws: #fff;                 /* 逐字·已唱 */
+  --wu: rgba(255, 255, 255, 0.62);  /* 逐字·未唱 */
+  --ff: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  --fw: 700;
+  --fh: normal;
+
+  position: relative;
   height: 100%;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: flex-start;
-  padding: 4px 10px 0;
-  font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  opacity: var(--op);
 }
 
-/* 文字区就是拖动手柄；锁定后整窗穿透，这里也就点不到了 */
-.dl__lines {
-  width: 100%;
-  text-align: center;
-  line-height: 1.18;
-  padding: 2px 6px 4px;
-  border-radius: 10px;
-  transition: background 0.15s;
+/* 条体：胶囊底（ShowBackdrop 可关） */
+.dl__body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  border-radius: 26px;
+  overflow: hidden;
+  cursor: move;
+}
+
+.dl.has-bg .dl__body {
+  background: rgba(6, 7, 11, 0.90);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.15),
+              inset 0 40px 60px -40px rgba(255, 255, 255, 0.10);
 }
 
 .dl__line {
-  white-space: nowrap;
+  position: absolute;
+  left: calc(var(--fs) * 0.9);
+  right: calc(var(--fs) * 0.9);
+  text-align: center;
+  white-space: pre;
   overflow: hidden;
   text-overflow: ellipsis;
-  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.75), 0 0 2px rgba(0, 0, 0, 0.9);
+  font-family: var(--ff);
+  font-weight: var(--fw);
+  font-style: var(--fh);
+  line-height: 1;
+  text-shadow:
+    calc(var(--sw) * -1) 0 0 var(--sc), var(--sw) 0 0 var(--sc),
+    0 calc(var(--sw) * -1) 0 var(--sc), 0 var(--sw) 0 var(--sc),
+    calc(var(--sw) * -0.7) calc(var(--sw) * -0.7) 0 var(--sc),
+    calc(var(--sw) * 0.7) calc(var(--sw) * -0.7) 0 var(--sc),
+    calc(var(--sw) * -0.7) calc(var(--sw) * 0.7) 0 var(--sc),
+    calc(var(--sw) * 0.7) calc(var(--sw) * 0.7) 0 var(--sc);
 }
 
+/* 双行：主句在上（36% 处），副句在下 */
 .dl__line--cur {
-  font-size: var(--size);
-  font-weight: 700;
-  color: var(--cur);
-  letter-spacing: 0.02em;
+  top: calc(var(--fs) * 0.21);
+  height: calc(var(--fs) * 1.30);
+  font-size: var(--fs);
+  line-height: calc(var(--fs) * 1.30);
+  color: var(--cc);
 }
 
-.dl__line--next {
-  font-size: calc(var(--size) * 0.62);
-  font-weight: 500;
-  color: var(--next);
-  margin-top: 2px;
+.dl__line--sub {
+  top: calc(var(--fs) * 1.57);
+  height: calc(var(--fs) * 0.92);
+  font-size: calc(var(--fs) * 0.74);
+  line-height: calc(var(--fs) * 0.92);
+  color: var(--fc);
 }
 
-.dl.is-empty .dl__line--cur {
-  color: var(--played);
-  font-weight: 500;
+/* 单行：正中一句 */
+.dl.single .dl__line--cur {
+  top: 0;
+  height: 100%;
+  line-height: 100%;
+}
+.dl.single .dl__line--sub { display: none; }
+
+/* 逐字：每个字一个 span，已唱用 --ws，未唱用 --wu */
+.dl__line .ch { color: var(--wu); }
+.dl__line .ch.on { color: var(--ws); }
+/* 没有字级时间戳的句子整句一个颜色 */
+.dl__line.whole { color: var(--cc); }
+.dl__line--sub.whole { color: var(--fc); }
+
+/* ---------------- 竖排（中式混排） ----------------
+   汉字/数字/中文标点正立逐字向下；连续英文整段侧倒横嵌。
+   靠 writing-mode + text-orientation:upright 让中文正立，
+   英文 run 用 .lat 里 text-orientation:mixed 转回侧倒，禁止整框旋转。 */
+.dl.vertical .dl__body {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: flex-start;
+  justify-content: center;
+  gap: calc(var(--fs) * 0.68);
+  padding: calc(var(--fs) * 0.5) 0;
+  border-radius: 22px;
 }
 
-/* 控制条：平时收起，鼠标移上来才浮出（酷狗那种手感） */
+.dl.vertical .dl__line {
+  position: static;
+  left: auto;
+  right: auto;
+  width: auto;
+  height: auto;
+  top: auto;
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  white-space: nowrap;
+  font-size: var(--fs);
+  line-height: calc(var(--fs) * 1.16);
+}
+
+.dl.vertical .dl__line .lat {
+  text-orientation: mixed;
+  display: inline-block;
+}
+
+/* ---------------- 控制条 ---------------- */
 .dl__bar {
-  margin-top: 2px;
+  position: relative;
+  flex: 0 0 46px;
+  height: 46px;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(20, 24, 32, 0.62);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  backdrop-filter: blur(10px);
+  justify-content: center;
+  gap: 7px;
   opacity: 0;
+  transition: opacity 0.16s ease;
+  /* 条藏起来时不要拦鼠标（桌面歌词条体要能拖） */
   pointer-events: none;
-  transform: translateY(-4px);
-  transition: opacity 0.16s ease, transform 0.16s ease;
 }
 
-.dl:hover .dl__bar {
+.dl:hover .dl__bar,
+.dl.bar-pin .dl__bar {
   opacity: 1;
   pointer-events: auto;
-  transform: translateY(0);
+}
+
+.dl__pill {
+  position: absolute;
+  left: min(28px, 5%);
+  right: min(28px, 5%);
+  top: 2px;
+  height: 40px;
+  border-radius: 20px;
+  background: rgba(6, 7, 11, 0.80);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
 }
 
 .dl__btn {
-  width: 26px;
-  height: 24px;
+  position: relative;
+  width: 32px;
+  height: 32px;
+  padding: 0;
   border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.85);
-  font-size: 12px;
-  line-height: 1;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.13);
+  color: rgba(240, 240, 244, 0.86);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.dl__btn:hover { background: rgba(255, 255, 255, 0.22); color: #fff; }
+.dl__btn .mi { font: 12.5px/1 "Segoe MDL2 Assets"; font-style: normal; }
+.dl__btn:hover .mi { color: inherit; }
+
+/* ---------------- 锁定态小锁 ---------------- */
+.dl__badge {
+  position: absolute;
+  right: 10px;
+  top: 8px;
+  width: 30px;
+  height: 30px;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: rgba(6, 7, 11, 0.46);
+  box-shadow: inset 0 0 0 1.2px rgba(255, 255, 255, 0.55);
+  color: rgba(242, 242, 246, 0.92);
   cursor: pointer;
 }
 
-.dl__btn:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
-.dl__btn.is-on { background: rgba(88, 164, 255, 0.28); color: #cfe3ff; }
+.dl__badge .mi { font: 13px/1 "Segoe MDL2 Assets"; font-style: normal; }
 
-.dl__sep { width: 1px; height: 14px; background: rgba(255, 255, 255, 0.18); }
-
-.dl__sel {
-  height: 22px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 6px;
-  background: rgba(0, 0, 0, 0.35);
-  color: rgba(255, 255, 255, 0.85);
-  font-size: 11px;
-  outline: none;
-}
-
-.dl__range {
-  width: 74px;
-  height: 18px;
-  accent-color: #58a4ff;
-  cursor: pointer;
-}
+/* 锁定时：控制条整条不出现（C# 就是"锁上了还能点按钮，锁就白锁"） */
+.dl.locked .dl__bar { display: none; }
+.dl.locked .dl__body { cursor: default; }
+.dl.locked .dl__badge { display: flex; }
+.dl.locked .dl__body { opacity: 1; }

@@ -6,26 +6,25 @@
 <link rel="stylesheet" href="desklyric.css" />
 </head>
 <body>
+  <!-- 结构照 C# LyricWindow：上面条体（两行词），下面 46px 控制条，锁定时右上角一枚小锁 -->
   <div class="dl" id="dl">
-    <div class="dl__lines" id="dlLines" title="按住拖动">
-      <div class="dl__line dl__line--cur" id="dlCur">桌面歌词</div>
-      <div class="dl__line dl__line--next" id="dlNext"></div>
+    <div class="dl__body" id="dlBody" title="按住拖动">
+      <div class="dl__line dl__line--cur" id="lnCur"></div>
+      <div class="dl__line dl__line--sub" id="lnSub"></div>
     </div>
+
     <div class="dl__bar" id="dlBar">
-      <button class="dl__btn" data-act="prev" title="上一首">⏮</button>
-      <button class="dl__btn" data-act="toggle" id="dlPlay" title="播放 / 暂停">▶</button>
-      <button class="dl__btn" data-act="next" title="下一首">⏭</button>
-      <span class="dl__sep"></span>
-      <select class="dl__sel" id="dlSize" title="字号">
-        <option value="24">小</option>
-        <option value="30">中</option>
-        <option value="38">大</option>
-        <option value="48">特大</option>
-      </select>
-      <input class="dl__range" id="dlOpacity" type="range" min="20" max="100" step="5" title="透明度" />
-      <button class="dl__btn" data-act="two" id="dlTwo" title="单行 / 双行">双</button>
-      <button class="dl__btn" data-act="lock" id="dlLock" title="锁定（锁定后整窗穿透，托盘里解锁）">🔒</button>
-      <button class="dl__btn" data-act="close" title="关闭桌面歌词">✕</button>
+      <div class="dl__pill"></div>
+      <button class="dl__btn" data-act="prev" title="上一首"><i class="mi">&#xE892;</i></button>
+      <button class="dl__btn" data-act="toggle" id="btnPlay" title="播放 / 暂停"><i class="mi" id="icoPlay">&#xE768;</i></button>
+      <button class="dl__btn" data-act="next" title="下一首"><i class="mi">&#xE893;</i></button>
+      <button class="dl__btn" data-act="lock" title="锁定（整条鼠标穿透）"><i class="mi">&#xE72E;</i></button>
+      <button class="dl__btn" data-act="settings" title="桌面歌词设置"><i class="mi">&#xE713;</i></button>
+      <button class="dl__btn" data-act="close" title="关闭桌面歌词"><i class="mi">&#xE711;</i></button>
+    </div>
+
+    <div class="dl__badge" id="dlBadge" title="点击解锁">
+      <i class="mi">&#xE72E;</i>
     </div>
   </div>
   <script src="desklyric.js"></script>
