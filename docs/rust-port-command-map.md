@@ -20,19 +20,24 @@ Rust 侧只做一层转接：`{cmd}` 进来，`{type}` 出去。界面不知道�
 - 去重后唯一命令：**62 条**（`play`/`pause`/`next`/`prev`/`seek` 各出现两次，另有 `a`/`b` 这类单字母别名）
 - 全部 62 条如下，按域分组，状态列以本文件为准。
 
-### 已接通（3）
+### 已接通（6）
 
 | 命令 | 行为 |
 | --- | --- |
 | `close` | 关窗即退出进程 |
 | `min` | 最小化 |
 | `max` | 最大化 / 还原（读当前状态切换） |
+| `window` | 按 `action` 分派：`min` `mini` `max` `close` |
+| `drag` | 标题栏按住 → 系统原生拖动（无边框窗口不加这条拖不动） |
+| `backdrop` | 系统背景层：`glass`（透明）/`mica`/`none`，见 `src/backdrop.rs` |
 
-### 待接通（59）
+`mini` 语义与 C# 一致：记下原位置尺寸 → 缩到 780×540（最小 520×360）→ 再点一次还原并恢复最小 1120×720。
+
+### 待接通（56）
 
 **播放控制（12）**：`play` `pause` `next` `prev` `seek` `toggle` `track-end` `volume` `speed` `sleep` `session-clear` `clear`
 
-**窗口与外观（8）**：`window` `win-state` `win-assoc` `win-open-defaults` `mini` `mini-bar` `drag` `backdrop`
+**窗口与外观（5）**：`win-state` `win-assoc` `win-open-defaults` `mini` `mini-bar`
 
 **媒体库（12）**：`ready` `all-tracks` `select` `play-lib` `play-mode` `rescan` `reveal` `reveal-path` `open-files` `open-folder` `open-url` `dupes`
 

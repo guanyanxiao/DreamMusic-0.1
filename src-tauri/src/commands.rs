@@ -1,12 +1,22 @@
 //! 命令分发表。
 //!
-//! 原 `PlayerBridge.cs` 共 67 条 `case`，这里逐条对着补。本轮只接通不含业务状态
-//! 的窗口控制（关/最小化/最大化），其余先留空——空着只是不响应，不会让界面崩，
-//! 因为前端所有 `postMessage` 都有 `try/catch` 包着。
+//! 原 `PlayerBridge.cs` 共 67 条 `case`，这里逐条对着补。本轮接通窗口相关的全部命令
+//! （`window` 的 min/mini/max/close、`drag` 原生拖动，以及各自独立的 close/min/max），
+//! 其余先留空——空着只是不响应，不会让界面崩，因为前端所有 `postMessage` 都有 `try/catch`。
 //!
 //! 完整 67 条对照表见 `docs/rust-port-command-map.md`。
 
+use std::sync::Mutex;
+
 use serde_json::Value;
+use tauri::{LogicalSize, PhysicalPosition, PhysicalSize, Position, Size};
+
+/// 迷你态存下的原位置与原尺寸；`None` 表示当前不是迷你态。
+static MINI: Mutex<Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>> = Mutex::new(None);
+
+const MIN_NORMAL: LogicalSize<f64> = LogicalSize::new(1120.0, 720.0);
+const MIN_MINI: LogicalSize<f64> = LogicalSize::new(520.0, 360.0);
+const MINI_SIZE: LogicalSize<f64> = LogicalSize::new(780.0, 540.0);
 
 pub fn dispatch(win: &tauri::WebviewWindow, msg: &Value) {
     let Some(cmd) = msg.get("cmd").and_then(Value::as_str) else {
@@ -14,19 +24,60 @@ pub fn dispatch(win: &tauri::WebviewWindow, msg: &Value) {
     };
 
     match cmd {
+        // 标题栏按住拖动：交给系统原生拖动，否则无边框窗口根本拖不动
+        "drag" => {
+            let _ = win.start_dragging();
+        }
+        "window" => window_action(
+            win,
+            msg.get("action").and_then(Value::as_str).unwrap_or_default(),
+        ),
         "close" => {
             let _ = win.close();
         }
         "min" => {
             let _ = win.minimize();
         }
-        "max" => {
-            let maximized = win.is_maximized().unwrap_or(false);
-            let _ = if maximized {
-                win.unmaximize()
-            } else {
-                win.maximize()
-            };
+        "max" => toggle_max(win),
+        // 系统背景层：glass/mica/none，外观预设切换时前端会发过来
+        "backdrop" => crate::backdrop::apply(win, msg.get("mode").and_then(Value::as_str).unwrap_or("none")),
+        _ => {}
+    }
+}
+
+fn toggle_max(win: &tauri::WebviewWindow) {
+    let _ = if win.is_maximized().unwrap_or(false) {
+        win.unmaximize()
+    } else {
+        win.maximize()
+    };
+}
+
+fn window_action(win: &tauri::WebviewWindow, action: &str) {
+    match action {
+        "min" => {
+            let _ = win.minimize();
+        }
+        "max" => toggle_max(win),
+        "close" => {
+            let _ = win.close();
+        }
+        // 迷你播放器：记住原大小与位置后缩成紧凑窗口，再点一次还原
+        "mini" => {
+            let mut slot = MINI.lock().unwrap_or_else(|e| e.into_inner());
+            match slot.take() {
+                None => {
+                    let geometry = win.outer_position().ok().zip(win.inner_size().ok());
+                    let _ = win.set_min_size(Some(Size::Logical(MIN_MINI)));
+                    let _ = win.set_size(Size::Logical(MINI_SIZE));
+                    *slot = geometry;
+                }
+                Some((pos, size)) => {
+                    let _ = win.set_size(Size::Physical(size));
+                    let _ = win.set_position(Position::Physical(pos));
+                    let _ = win.set_min_size(Some(Size::Logical(MIN_NORMAL)));
+                }
+            }
         }
         _ => {}
     }

@@ -10,15 +10,18 @@ use serde_json::Value;
 /// `window.chrome && chrome.webview` 会直接通过。
 pub const SHIM_JS: &str = r#"
 (function () {
-  if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) return;
-  var core = window.__TAURI__ && window.__TAURI__.core;
-  var ev = window.__TAURI__ && window.__TAURI__.event;
+  // WebView2 内核自带一个 chrome.webview（那个 postMessage 没有宿主接收），
+  // 所以不能只看它存不存在就退出，必须先确认自己在 Tauri 里，再接管。
+  if (!window.__TAURI__ && window.chrome && window.chrome.webview) return;
   var listeners = [];
 
   window.chrome = window.chrome || {};
   window.chrome.webview = {
     postMessage: function (msg) {
-      try { core.invoke('bridge_msg', { msg: msg }); } catch (e) {}
+      try {
+        var c = window.__TAURI__ && window.__TAURI__.core;
+        if (c) c.invoke('bridge_msg', { msg: msg });
+      } catch (e) {}
     },
     addEventListener: function (type, fn) {
       if (type === 'message' && typeof fn === 'function') listeners.push(fn);
@@ -30,6 +33,7 @@ pub const SHIM_JS: &str = r#"
     }
   };
 
+  var ev = window.__TAURI__ && window.__TAURI__.event;
   if (ev) {
     ev.listen('dm://msg', function (e) {
       for (var i = 0; i < listeners.length; i++) {
