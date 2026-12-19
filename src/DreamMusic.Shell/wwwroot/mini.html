@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>梦之音乐 · 迷你条</title>
+<link rel="stylesheet" href="mini.css" />
+</head>
+<body>
+  <div class="mini" id="m">
+    <div class="mini__cover" id="mCoverBox"><img id="mCover" alt="" /></div>
+    <div class="mini__meta">
+      <div class="mini__title" id="mTitle">未在播放</div>
+      <div class="mini__artist" id="mArtist"></div>
+    </div>
+    <div class="mini__btns">
+      <button class="mini__btn" data-act="prev" title="上一首">⏮</button>
+      <button class="mini__btn mini__btn--main" data-act="toggle" id="mPlay" title="播放 / 暂停">▶</button>
+      <button class="mini__btn" data-act="next" title="下一首">⏭</button>
+    </div>
+    <div class="mini__extra">
+      <button class="mini__btn mini__btn--sm" data-act="lyric" title="桌面歌词">词</button>
+      <button class="mini__btn mini__btn--sm" data-act="open" title="展开主窗口">⤢</button>
+      <button class="mini__btn mini__btn--sm" data-act="close" title="关闭迷你条">✕</button>
+    </div>
+    <div class="mini__prog"><i id="mProg"></i></div>
+  </div>
+  <script src="mini.js"></script>
+</body>
+</html>

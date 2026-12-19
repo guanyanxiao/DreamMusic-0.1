@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>桌面歌词</title>
+<link rel="stylesheet" href="desklyric.css" />
+</head>
+<body>
+  <div class="dl" id="dl">
+    <div class="dl__lines" id="dlLines" title="按住拖动">
+      <div class="dl__line dl__line--cur" id="dlCur">桌面歌词</div>
+      <div class="dl__line dl__line--next" id="dlNext"></div>
+    </div>
+    <div class="dl__bar" id="dlBar">
+      <button class="dl__btn" data-act="prev" title="上一首">⏮</button>
+      <button class="dl__btn" data-act="toggle" id="dlPlay" title="播放 / 暂停">▶</button>
+      <button class="dl__btn" data-act="next" title="下一首">⏭</button>
+      <span class="dl__sep"></span>
+      <select class="dl__sel" id="dlSize" title="字号">
+        <option value="24">小</option>
+        <option value="30">中</option>
+        <option value="38">大</option>
+        <option value="48">特大</option>
+      </select>
+      <input class="dl__range" id="dlOpacity" type="range" min="20" max="100" step="5" title="透明度" />
+      <button class="dl__btn" data-act="two" id="dlTwo" title="单行 / 双行">双</button>
+      <button class="dl__btn" data-act="lock" id="dlLock" title="锁定（锁定后整窗穿透，托盘里解锁）">🔒</button>
+      <button class="dl__btn" data-act="close" title="关闭桌面歌词">✕</button>
+    </div>
+  </div>
+  <script src="desklyric.js"></script>
+</body>
+</html>

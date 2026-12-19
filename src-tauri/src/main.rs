@@ -9,7 +9,9 @@ mod audio;
 mod backdrop;
 mod bridge;
 mod commands;
+mod desklyric;
 mod library;
+mod mini;
 mod lyric;
 mod prefs;
 mod session;
@@ -24,7 +26,12 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![bridge::bridge_msg])
+        .invoke_handler(tauri::generate_handler![
+            bridge::bridge_msg,
+            desklyric::lyric_state,
+            mini::mini_state,
+            mini::mini_cover
+        ])
         .setup(|app| {
             let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("梦之音乐")
@@ -77,6 +84,9 @@ fn main() {
                 // 任务栏缩略图上的三个按钮（上一首 / 播放·暂停 / 下一首）
                 thumbar::init(win.app_handle(), hwnd);
             }
+            // 桌面歌词：第二块置顶透明窗口，先建好藏着，按钮/托盘再叫它出来
+            desklyric::init(&win.app_handle().clone());
+            mini::init(&win.app_handle().clone());
             // 上次扫过的目录接回来（读标签在后台线程，不挡开窗）
             library::startup(&win);
             // 进度回灌（250ms 一次），顺带处理一首放完换下一首

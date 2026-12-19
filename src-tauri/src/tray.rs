@@ -21,8 +21,10 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
     let play = MenuItem::with_id(app, "play", "播放 / 暂停", true, None::<&str>)?;
     let prev = MenuItem::with_id(app, "prev", "上一首", true, None::<&str>)?;
     let next = MenuItem::with_id(app, "next", "下一首", true, None::<&str>)?;
+    let lyric = MenuItem::with_id(app, "lyric", "桌面歌词", true, None::<&str>)?;
+    let unlock = MenuItem::with_id(app, "unlock", "解锁桌面歌词", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &play, &prev, &next, &quit])?;
+    let menu = Menu::with_items(app, &[&show, &play, &prev, &next, &lyric, &unlock, &quit])?;
 
     let mut builder = TrayIconBuilder::with_id("main")
         .tooltip("梦之音乐")
@@ -36,6 +38,15 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
                 "play" => crate::audio::toggle(&win),
                 "prev" => crate::library::step(&win, -1),
                 "next" => crate::library::step(&win, 1),
+                // 锁定后整窗穿透鼠标，条上的按钮点不到，只能从托盘解锁
+                "lyric" => {
+                    crate::desklyric::toggle(app);
+                }
+                "unlock" => {
+                    if let Some(l) = app.get_webview_window("lyric") {
+                        crate::desklyric::set_locked(&l, false);
+                    }
+                }
                 "quit" => app.exit(0),
                 _ => {}
             }

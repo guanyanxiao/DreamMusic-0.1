@@ -1,0 +1,126 @@
+/* 迷你条：平时只有封面 + 歌名 + 三键，鼠标移上来才浮出玻璃底和右侧小键。 */
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  cursor: default;
+}
+
+.mini {
+  position: relative;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 10px;
+  border-radius: 13px;
+  border: 1px solid transparent;
+  background: transparent;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.mini:hover {
+  background: rgba(18, 22, 28, 0.72);
+  border-color: rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(14px);
+}
+
+.mini__cover {
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mini__cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.mini__cover.is-empty img { display: none; }
+.mini__cover.is-empty::after { content: "♪"; color: rgba(255, 255, 255, 0.6); font-size: 18px; }
+
+.mini__meta { flex: 1 1 auto; min-width: 0; }
+
+.mini__title {
+  font: 600 13px/1.25 "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+}
+
+.mini__artist {
+  font: 400 11px/1.3 "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  color: rgba(255, 255, 255, 0.62);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-height: 0;
+  opacity: 0;
+  transition: max-height 0.16s ease, opacity 0.16s ease;
+}
+
+.mini:hover .mini__artist { max-height: 16px; opacity: 1; }
+
+.mini__btns { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; }
+
+.mini__btn {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+}
+
+.mini__btn:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+.mini__btn--main { width: 30px; height: 30px; font-size: 13px; color: #fff; }
+
+.mini__extra {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  width: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition: width 0.16s ease, opacity 0.16s ease;
+}
+
+.mini:hover .mini__extra { width: 84px; opacity: 1; }
+.mini__btn--sm { width: 26px; font-size: 11px; }
+
+/* 底部进度线：七色，宽度跟着播放进度走 */
+.mini__prog {
+  position: absolute;
+  left: 11px;
+  right: 11px;
+  bottom: 3px;
+  height: 2px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.mini:hover .mini__prog { opacity: 1; }
+
+.mini__prog i {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #ff2d55, #ff8a00, #ffe600, #2be86b, #00c2ff, #6a5cff);
+}

@@ -1,0 +1,123 @@
+/* 桌面歌词条：整页透明，只有文字和控制条两块有像素。 */
+:root {
+  --size: 30px;
+  --cur: #ffffff;
+  --next: rgba(255, 255, 255, 0.55);
+  --played: #9aa4b2;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  cursor: default;
+  /* 窗口透明时不能靠 body 背景，否则整块变黑 */
+  -webkit-app-region: no-drag;
+}
+
+.dl {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 4px 10px 0;
+  font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+}
+
+/* 文字区就是拖动手柄；锁定后整窗穿透，这里也就点不到了 */
+.dl__lines {
+  width: 100%;
+  text-align: center;
+  line-height: 1.18;
+  padding: 2px 6px 4px;
+  border-radius: 10px;
+  transition: background 0.15s;
+}
+
+.dl__line {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.75), 0 0 2px rgba(0, 0, 0, 0.9);
+}
+
+.dl__line--cur {
+  font-size: var(--size);
+  font-weight: 700;
+  color: var(--cur);
+  letter-spacing: 0.02em;
+}
+
+.dl__line--next {
+  font-size: calc(var(--size) * 0.62);
+  font-weight: 500;
+  color: var(--next);
+  margin-top: 2px;
+}
+
+.dl.is-empty .dl__line--cur {
+  color: var(--played);
+  font-weight: 500;
+}
+
+/* 控制条：平时收起，鼠标移上来才浮出（酷狗那种手感） */
+.dl__bar {
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(20, 24, 32, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(10px);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-4px);
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.dl:hover .dl__bar {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+.dl__btn {
+  width: 26px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dl__btn:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+.dl__btn.is-on { background: rgba(88, 164, 255, 0.28); color: #cfe3ff; }
+
+.dl__sep { width: 1px; height: 14px; background: rgba(255, 255, 255, 0.18); }
+
+.dl__sel {
+  height: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.35);
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 11px;
+  outline: none;
+}
+
+.dl__range {
+  width: 74px;
+  height: 18px;
+  accent-color: #58a4ff;
+  cursor: pointer;
+}

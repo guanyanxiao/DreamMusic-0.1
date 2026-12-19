@@ -106,6 +106,20 @@ pub fn current_pos() -> Option<(String, u64)> {
         .map(|e| (e.track.path.clone(), e.player.get_pos().as_millis() as u64))
 }
 
+/// 迷你条用：歌名、歌手、是否在出声、进度、总长。没有曲目就返回 None。
+pub fn snapshot() -> Option<(String, String, bool, u64, u64)> {
+    let guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().map(|e| {
+        (
+            e.track.title.clone(),
+            e.track.artist.clone(),
+            e.playing,
+            e.player.get_pos().as_millis() as u64,
+            e.track.duration_ms,
+        )
+    })
+}
+
 /// 当前是不是真在出声（防睡眠要用）
 pub fn is_playing() -> bool {
     let guard = ENG.lock().unwrap_or_else(|e| e.into_inner());

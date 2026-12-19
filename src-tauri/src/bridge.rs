@@ -5,6 +5,7 @@
 //! 任何改动。
 
 use serde_json::Value;
+use tauri::Manager;
 
 /// 注入到页面最前面的 shim。命中顺序与原 WebView2 一致，前端探测
 /// `window.chrome && chrome.webview` 会直接通过。
@@ -69,14 +70,24 @@ pub const SHIM_JS: &str = r#"
   setTimeout(install, 0);
   setTimeout(install, 300);
 
-  var ev = window.__TAURI__ && window.__TAURI__.event;
-  if (ev) {
+  // 第二块窗口（桌面歌词）里，初始化脚本可能比 __TAURI__ 注入得还早，
+  // 一次绑定会静默失败 → 那个窗口此后一条消息都收不到。这里多试几次。
+  var bound = false;
+  function bind() {
+    if (bound) return;
+    var ev = window.__TAURI__ && window.__TAURI__.event;
+    if (!ev || !ev.listen) return;
     ev.listen('dm://msg', function (e) {
       for (var i = 0; i < listeners.length; i++) {
         try { listeners[i]({ data: e.payload }); } catch (err) {}
       }
     });
+    bound = true;
   }
+  bind();
+  setTimeout(bind, 0);
+  setTimeout(bind, 300);
+  setTimeout(bind, 1200);
 
 })();
 "#;
@@ -84,5 +95,52 @@ pub const SHIM_JS: &str = r#"
 /// 前端消息统一入口，等价于原 `PlayerBridge.cs` 的那一个接收入口。
 #[tauri::command]
 pub fn bridge_msg(window: tauri::WebviewWindow, msg: Value) {
-    crate::commands::dispatch(&window, &msg);
+    // 桌面歌词窗口只说三件本地事：拖动自己、锁自己、关自己。
+    // 剩下的（放/暂停/切歌）要走主窗口那套，否则回灌的位置消息会全推到歌词条上。
+    if window.label() == "lyric" {
+        match msg.get("cmd").and_then(Value::as_str).unwrap_or_default() {
+            "drag" => {
+                let _ = window.start_dragging();
+                crate::desklyric::remember(&window);
+                return;
+            }
+            "lyric-lock" => {
+                let on = msg.get("on").and_then(Value::as_bool).unwrap_or(true);
+                crate::desklyric::set_locked(&window, on);
+                return;
+            }
+            "lyric-hidden" => {
+                crate::desklyric::hide(&window);
+                return;
+            }
+            _ => {}
+        }
+    }
+    if window.label() == "mini" {
+        match msg.get("cmd").and_then(Value::as_str).unwrap_or_default() {
+            "drag" => {
+                let _ = window.start_dragging();
+                crate::mini::remember(&window);
+                return;
+            }
+            "mini-close" => {
+                crate::mini::hide(&window);
+                return;
+            }
+            "mini-open" => {
+                crate::mini::restore(window.app_handle());
+                return;
+            }
+            _ => {}
+        }
+    }
+    let target = if window.label() == "main" {
+        window
+    } else {
+        window
+            .app_handle()
+            .get_webview_window("main")
+            .unwrap_or(window)
+    };
+    crate::commands::dispatch(&target, &msg);
 }

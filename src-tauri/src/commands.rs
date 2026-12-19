@@ -9,9 +9,9 @@
 use std::sync::Mutex;
 
 use serde_json::Value;
-use tauri::{LogicalSize, PhysicalPosition, PhysicalSize, Position, Size};
+use tauri::{LogicalSize, Manager, PhysicalPosition, PhysicalSize, Position, Size};
 
-/// 迷你态存下的原位置与原尺寸；`None` 表示当前不是迷你态。
+/// 紧凑态存下的原位置与原尺寸；`None` 表示当前不是紧凑态。
 static MINI: Mutex<Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>> = Mutex::new(None);
 
 const MIN_NORMAL: LogicalSize<f64> = LogicalSize::new(1120.0, 720.0);
@@ -69,6 +69,10 @@ pub fn dispatch(win: &tauri::WebviewWindow, msg: &Value) {
             msg.get("sid").and_then(Value::as_i64),
         ),
         // 歌词：前端点开歌词层、切歌时都会来要一份 LRC 原文
+        // 桌面歌词开/关（主窗口那颗按钮、托盘菜单都走这里）
+        "desktop-lyric" => {
+            crate::desklyric::toggle(win.app_handle());
+        }
         "lyric" => {
             let path = msg.get("path").and_then(Value::as_str).unwrap_or_default();
             let path = if path.is_empty() {
@@ -84,6 +88,11 @@ pub fn dispatch(win: &tauri::WebviewWindow, msg: &Value) {
             msg.get("index").and_then(Value::as_i64).unwrap_or(-1) as i32,
             msg.get("lib").and_then(Value::as_bool).unwrap_or(false),
             msg.get("size").and_then(Value::as_u64).unwrap_or(0) as u32,
+        ),
+        // 迷你播放条：独立的置顶小窗（C# 的 `mini-bar`），跟主窗口的最小化互不影响
+        "mini-bar" => crate::mini::set(
+            win.app_handle(),
+            msg.get("action").and_then(Value::as_str) != Some("hide"),
         ),
         // 系统偏好与听歌账本
         "prefs" => crate::prefs::set_patch(win, msg.get("patch")),
@@ -128,7 +137,7 @@ fn window_action(win: &tauri::WebviewWindow, action: &str) {
         "close" => {
             let _ = win.close();
         }
-        // 迷你播放器：记住原大小与位置后缩成紧凑窗口，再点一次还原
+        // 紧凑窗口：把主窗口缩成一小块，再点一次还原（C# 的 `window mini`）
         "mini" => {
             let mut slot = MINI.lock().unwrap_or_else(|e| e.into_inner());
             match slot.take() {
