@@ -167,7 +167,7 @@ body.is-dragging-win .titlebar { opacity: 1 !important; transition-delay: 0s !im
   align-items: center;
   gap: 3px;
   /* 浮起的一整条圆角胶囊；内容装不下时在这条栏里自己滚，而不是被裁掉 */
-  margin: 8px 0 8px 8px;
+  margin: 8px 0 0 8px;      /* 下边不留缝：左栏底边落在播放条上沿，中间不再露出底色那一条亮线 */
   padding: 6px 0 6px;
   background: var(--panel-bg, var(--surface-0));
   border: 1px solid var(--hairline);
@@ -3597,7 +3597,7 @@ body.is-mini .topbar { height: 56px; }
    （原来 46px×10 + 间距，在 662 高的窗口里会把「设置」裁掉）
    ============================================================= */
 @media (max-height: 820px) {
-  .rail { padding: 4px 0; margin: 6px 0 6px 8px; }
+  .rail { padding: 4px 0; margin: 6px 0 0 8px; }
   .rail__top { gap: 7px; padding: 0 0 4px; }
   .rail .tile { width: 42px; height: 42px; border-radius: 18px; }
   .rail .tile svg { width: 20px; height: 20px; }

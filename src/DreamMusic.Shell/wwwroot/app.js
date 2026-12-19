@@ -3592,7 +3592,7 @@ function viewSettings() {
 
     <section class="sgroup" data-sg="ui">
       <h2>界面尺寸</h2>
-      <p class="snote">播放栏不再是横贯到底的一条：默认最宽 1040px，两边留白、居中浮起。往左拖更窄更轻，往右拖更长。拖窄时它会自己让位（先收音量数字，再收音量条和次要按钮，最后才收封面），按钮不会叠在一起。</p>
+      <p class="snote">播放栏默认横贯整窗，两边各留 12px；左栏底边直接落在播放条上沿，两者同一底色，中间不再露出底色亮线。播放栏往左拖更窄、往右拖更长，拖窄时它会自己让位（先收音量数字，再收音量条和次要按钮，最后才收封面），按钮不会叠在一起。</p>
       <div class="srow"><span>侧栏宽度</span>
         <input type="range" id="uiRailW" class="srange" min="56" max="160" step="1" value="${uiSz.rail > 0 ? uiSz.rail : uiSz.railDef}" />
         <b class="tnum" id="uiRailWNum">${uiSz.rail > 0 ? uiSz.rail + 'px' : '默认 ' + uiSz.railDef + 'px'}</b></div>

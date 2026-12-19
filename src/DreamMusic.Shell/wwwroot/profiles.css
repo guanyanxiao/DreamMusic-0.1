@@ -104,6 +104,7 @@ body.perf-eco  { --mat-boost: 0; }
 
 /* 面板：材质底色 + 材质纹理。custom 档有自己的图，不在这里掺和。 */
 body[data-profile]:not([data-profile="clear"]):not([data-profile="custom"]) .player,
+body[data-profile]:not([data-profile="clear"]):not([data-profile="custom"]) .rail,
 body[data-profile]:not([data-profile="clear"]):not([data-profile="custom"]) .qpanel,
 body[data-profile]:not([data-profile="clear"]):not([data-profile="custom"]) .dpanel,
 body[data-profile]:not([data-profile="clear"]):not([data-profile="custom"]) .search,
@@ -113,7 +114,6 @@ body[data-profile]:not([data-profile="clear"]):not([data-profile="custom"]) .pan
   background-color: var(--mat-fill);
   background-image: var(--mat-tex, none);
 }
-body[data-profile]:not([data-profile="clear"]):not([data-profile="custom"]) .rail,
 body[data-profile]:not([data-profile="clear"]):not([data-profile="custom"]) .titlebar {
   background-color: var(--mat-fill2);
   background-image: var(--mat-tex, none);
