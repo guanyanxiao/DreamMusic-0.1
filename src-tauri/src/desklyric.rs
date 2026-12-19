@@ -225,8 +225,9 @@ pub fn remember(w: &WebviewWindow) {
     let sc = w.scale_factor().unwrap_or(1.0);
     {
         let mut st = STYLE.lock().unwrap_or_else(|e| e.into_inner());
-        st.x = (p.x as f64 / sc).round() as i32;
-        st.y = (p.y as f64 / sc).round() as i32;
+        // 夹到 0 以上：负坐标会被当成"没记过"的哨兵，锁定时就跳到默认位（竖排=右侧）
+        st.x = (p.x as f64 / sc).round().max(0.0) as i32;
+        st.y = (p.y as f64 / sc).round().max(0.0) as i32;
     }
     save_style();
 }
@@ -277,8 +278,8 @@ pub fn init(app: &AppHandle) {
             if let WindowEvent::Moved(p) = e {
                 if let Ok(sc) = wc.scale_factor() {
                     let mut st = STYLE.lock().unwrap_or_else(|e| e.into_inner());
-                    st.x = (p.x as f64 / sc).round() as i32;
-                    st.y = (p.y as f64 / sc).round() as i32;
+                    st.x = (p.x as f64 / sc).round().max(0.0) as i32;
+                    st.y = (p.y as f64 / sc).round().max(0.0) as i32;
                 }
                 save_style_throttled();
             }
