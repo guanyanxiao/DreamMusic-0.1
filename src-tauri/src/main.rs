@@ -10,11 +10,13 @@ mod backdrop;
 mod bridge;
 mod commands;
 mod library;
+mod lyric;
 mod prefs;
 mod session;
 mod stats;
 mod sysmedia;
 mod thumbar;
+mod winsize;
 mod tray;
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -70,6 +72,8 @@ fn main() {
             // 系统媒体会话：让 Windows 的媒体键、媒体卡片、锁屏认得这个播放器
             if let Ok(hwnd) = win.hwnd() {
                 sysmedia::init(win.app_handle(), hwnd.0 as isize);
+                // 无边框窗口的边缘缩放热区（不做这个窗口拉不动）
+                winsize::init(hwnd);
                 // 任务栏缩略图上的三个按钮（上一首 / 播放·暂停 / 下一首）
                 thumbar::init(win.app_handle(), hwnd);
             }

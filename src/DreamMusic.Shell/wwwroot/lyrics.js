@@ -478,7 +478,7 @@
     if (!els) return;
     var title = (t && (t.title || t.name)) || '未在播放';
     var artist = (t && (t.artist || t.author)) || '';
-    var cover = (t && (t.cover || t.coverUrl)) || '';
+    var cover = (t && (t.cover || t.coverUrl)) || (typeof lastCover === 'string' ? lastCover : '');
     if (!cover) {
       var img = document.querySelector('.player img, .player__cover img');
       if (img) cover = img.currentSrc || img.src || '';

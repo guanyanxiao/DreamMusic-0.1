@@ -68,6 +68,16 @@ pub fn dispatch(win: &tauri::WebviewWindow, msg: &Value) {
             msg.get("value").and_then(Value::as_u64).unwrap_or(0),
             msg.get("sid").and_then(Value::as_i64),
         ),
+        // 歌词：前端点开歌词层、切歌时都会来要一份 LRC 原文
+        "lyric" => {
+            let path = msg.get("path").and_then(Value::as_str).unwrap_or_default();
+            let path = if path.is_empty() {
+                crate::audio::current_path().unwrap_or_default()
+            } else {
+                path.to_string()
+            };
+            crate::lyric::push(win, &path);
+        }
         // 封面：前端列表/详情/推荐卡按需拉对应尺寸，库里只存 96px 缩略图
         "get-cover" => crate::library::push_cover(
             win,

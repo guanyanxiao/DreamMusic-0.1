@@ -136,6 +136,8 @@ fn push_track(win: &WebviewWindow, e: &Eng) {
                 // 播放条/沉浸页用的是这张：原图直出，不再拿 96px 缩略图硬撑大图位
                 "cover": crate::library::cover_for(&e.track.path, 0) }),
     );
+    // 切歌顺手把歌词递过去，前端不用再多跑一个来回
+    crate::lyric::push(win, &e.track.path);
     crate::sysmedia::set_track(
         &e.track.title,
         &e.track.artist,
