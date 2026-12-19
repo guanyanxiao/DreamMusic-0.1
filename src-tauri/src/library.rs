@@ -210,14 +210,41 @@ fn read_track(p: &Path) -> Option<Track> {
     })
 }
 
-/// 封面缩成 96px 的 jpeg 再转 data URL：内嵌图动辄几百 KB，整库塞原图会把消息撑爆。
+/// 列表缩略图：96px 就够了，整库塞原图会把 library 消息撑到几十 MB。
 fn thumb_data_url(bytes: &[u8]) -> String {
+    cover_data_url(bytes, 96)
+}
+
+/// 封面缓存：同一首同一尺寸只解一次图；超 64 条整表清空（和 C# 版一个路数）。
+static COVERS: std::sync::LazyLock<Mutex<std::collections::HashMap<(String, u32), String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+/// 取内嵌封面原图字节。lofty 只读文件头部元数据区，120MB 的 FLAC 也是毫秒级。
+pub fn cover_bytes(path: &str) -> Option<Vec<u8>> {
+    let tagged = lofty::read_from_path(path).ok()?;
+    let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
+    tag.pictures().first().map(|p| p.data().to_vec())
+}
+
+/// 封面转 data URL。`size` 为 0 表示原图直出；原图不长于目标尺寸时也原样给字节——
+/// 把 480 的图硬拉到 1024 只会更糊，所以绝不放大。只有原图比目标大时才居中裁方再缩。
+pub fn cover_data_url(bytes: &[u8], size: u32) -> String {
     let Ok(img) = image::load_from_memory(bytes) else {
         return String::new();
     };
-    let small = img.thumbnail(96, 96);
+    let (w, h) = (img.width(), img.height());
+    if size == 0 || (w <= size && h <= size) {
+        let mime = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { "png" } else { "jpeg" };
+        return format!(
+            "data:image/{mime};base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        );
+    }
+    let side = w.min(h);
+    let cropped = img.crop_imm((w - side) / 2, (h - side) / 2, side, side);
+    let small = cropped.resize(size, size, image::imageops::FilterType::Lanczos3);
     let mut buf = Vec::new();
-    let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 70);
+    let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 88);
     if small.write_with_encoder(enc).is_err() {
         return String::new();
     }
@@ -225,6 +252,63 @@ fn thumb_data_url(bytes: &[u8]) -> String {
         "data:image/jpeg;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(&buf)
     )
+}
+
+/// 按路径取封面 data URL，带内存缓存。
+pub fn cover_for(path: &str, size: u32) -> String {
+    let key = (path.to_string(), size);
+    if let Some(hit) = COVERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+    {
+        if !hit.is_empty() {
+            return hit.clone();
+        }
+    }
+    let Some(bytes) = cover_bytes(path) else {
+        return String::new();
+    };
+    let url = cover_data_url(&bytes, size);
+    if url.is_empty() {
+        return url;
+    }
+    let mut cache = COVERS.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() > 64 {
+        cache.clear();
+    }
+    cache.insert(key, url.clone());
+    url
+}
+
+/// 前端 `get-cover{index,lib,size}`：按需回一张对应尺寸的封面。
+/// 小图统一按 160 出（列表、队列够用）；`size` 原样回给前端，它靠 `>=256` 决定存大图槽还是列表槽。
+pub fn push_cover(win: &WebviewWindow, index: i32, from_lib: bool, size: u32) {
+    if index < 0 {
+        return;
+    }
+    let track = if from_lib {
+        LIB.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(index as usize)
+            .cloned()
+    } else {
+        QUEUE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .get(index as usize)
+            .cloned()
+    };
+    let Some(t) = track else {
+        return;
+    };
+    let want = if size >= 256 { size } else { 160 };
+    let cover = cover_for(&t.path, want);
+    push(
+        win,
+        json!({ "type": "cover", "index": index, "lib": from_lib, "size": size, "cover": cover }),
+    );
 }
 
 /// 只摆队列、不出声：扫盘收尾、换一整队歌都走这里。

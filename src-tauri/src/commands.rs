@@ -68,6 +68,13 @@ pub fn dispatch(win: &tauri::WebviewWindow, msg: &Value) {
             msg.get("value").and_then(Value::as_u64).unwrap_or(0),
             msg.get("sid").and_then(Value::as_i64),
         ),
+        // 封面：前端列表/详情/推荐卡按需拉对应尺寸，库里只存 96px 缩略图
+        "get-cover" => crate::library::push_cover(
+            win,
+            msg.get("index").and_then(Value::as_i64).unwrap_or(-1) as i32,
+            msg.get("lib").and_then(Value::as_bool).unwrap_or(false),
+            msg.get("size").and_then(Value::as_u64).unwrap_or(0) as u32,
+        ),
         // 系统偏好与听歌账本
         "prefs" => crate::prefs::set_patch(win, msg.get("patch")),
         "stats" => crate::stats::push(win),

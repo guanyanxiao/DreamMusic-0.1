@@ -132,9 +132,16 @@ fn push_track(win: &WebviewWindow, e: &Eng) {
         win,
         json!({ "type": "track", "index": e.index, "title": e.track.title,
                 "artist": e.track.artist, "album": e.track.album,
-                "path": e.track.path, "cover": e.track.thumb }),
+                "path": e.track.path,
+                // 播放条/沉浸页用的是这张：原图直出，不再拿 96px 缩略图硬撑大图位
+                "cover": crate::library::cover_for(&e.track.path, 0) }),
     );
-    crate::sysmedia::set_track(&e.track.title, &e.track.artist, &e.track.album, &e.track.thumb);
+    crate::sysmedia::set_track(
+        &e.track.title,
+        &e.track.artist,
+        &e.track.album,
+        &crate::library::cover_for(&e.track.path, 256),
+    );
 }
 
 /// 装载并立刻播放队列里的第 index 首。
