@@ -39,6 +39,24 @@ pub fn dispatch(win: &tauri::WebviewWindow, msg: &Value) {
         "max" => toggle_max(win),
         // 系统背景层：glass/mica/none，外观预设切换时前端会发过来
         "backdrop" => crate::backdrop::apply(win, msg.get("mode").and_then(Value::as_str).unwrap_or("none")),
+        // 前端启动第一句：把版本、偏好、统计、曲库回灌
+        "ready" => crate::library::ready(win),
+        // 曲库
+        "open-folder" => crate::library::open_folder(win),
+        "open-files" => crate::library::open_files(win),
+        "rescan" => crate::library::startup(win),
+        "select" => crate::library::select(
+            win,
+            msg.get("value").and_then(Value::as_i64).unwrap_or(-1) as i32,
+        ),
+        "queue" => {
+            let idx: Vec<usize> = msg
+                .get("indices")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_u64).map(|n| n as usize).collect())
+                .unwrap_or_default();
+            crate::library::queue_from_lib(win, &idx);
+        }
         _ => {}
     }
 }

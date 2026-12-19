@@ -20,7 +20,7 @@ Rust 侧只做一层转接：`{cmd}` 进来，`{type}` 出去。界面不知道�
 - 去重后唯一命令：**62 条**（`play`/`pause`/`next`/`prev`/`seek` 各出现两次，另有 `a`/`b` 这类单字母别名）
 - 全部 62 条如下，按域分组，状态列以本文件为准。
 
-### 已接通（6）
+### 已接通（11）
 
 | 命令 | 行为 |
 | --- | --- |
@@ -30,10 +30,23 @@ Rust 侧只做一层转接：`{cmd}` 进来，`{type}` 出去。界面不知道�
 | `window` | 按 `action` 分派：`min` `mini` `max` `close` |
 | `drag` | 标题栏按住 → 系统原生拖动（无边框窗口不加这条拖不动） |
 | `backdrop` | 系统背景层：`glass`（透明）/`mica`/`none`，见 `src/backdrop.rs` |
+| `ready` | 回灌版本、音效出厂值、偏好、窗口状态、统计（先给空账本）、曲库 |
+| `open-folder` | 系统文件夹选择器 → 递归扫音频 → 替换曲库，并把队列摆成整个曲库 |
+| `open-files` | 系统文件多选 → 只换播放队列，不动曲库 |
+| `rescan` | 按上次记住的目录重扫 |
+| `select` | 点队列第 N 首（`value`），回 `queue` + `track` |
+| `queue` | `indices` 是曲库下标，换一队歌并回灌 |
 
 `mini` 语义与 C# 一致：记下原位置尺寸 → 缩到 780×540（最小 520×360）→ 再点一次还原并恢复最小 1120×720。
 
-### 待接通（56）
+曲库落盘在 `%APPDATA%\DreamMusic\library.json`，只存扫过的目录，不存曲目缓存。
+封面在扫盘时缩成 96px jpeg（data URL）随 `library` 一起送，列表不必逐行往返要封面。
+
+**宿主→界面的事件通道要显式授权**：Tauri 2 的 ACL 默认拒绝 `event|listen`（实测报
+`Command plugin:event|listen not allowed by ACL`，表现就是界面收不到任何回灌、像死了一样）。
+`src-tauri/capabilities/main.json` 给主窗口开 `core:default` 之后才通。
+
+### 待接通（51）
 
 **播放控制（12）**：`play` `pause` `next` `prev` `seek` `toggle` `track-end` `volume` `speed` `sleep` `session-clear` `clear`
 

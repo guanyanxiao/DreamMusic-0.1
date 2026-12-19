@@ -8,11 +8,13 @@
 mod backdrop;
 mod bridge;
 mod commands;
+mod library;
 
 use tauri::{WebviewUrl, WebviewWindowBuilder};
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![bridge::bridge_msg])
         .setup(|app| {
             let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
@@ -46,6 +48,8 @@ fn main() {
                 let _ = win.center();
             }
             win.show()?;
+            // 上次扫过的目录接回来（读标签在后台线程，不挡开窗）
+            library::startup(&win);
             Ok(())
         })
         .run(tauri::generate_context!())
