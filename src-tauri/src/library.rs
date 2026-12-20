@@ -232,27 +232,54 @@ pub fn cover_bytes(path: &str) -> Option<Vec<u8>> {
     tag.pictures().first().map(|p| p.data().to_vec())
 }
 
-/// 封面转 data URL。`size` 为 0 表示原图直出；原图不长于目标尺寸时也原样给字节——
-/// 把 480 的图硬拉到 1024 只会更糊，所以绝不放大。只有原图比目标大时才居中裁方再缩。
+/// 原图直出：连解码都不做。封面是 webp/gif/bmp 时 `image` 里没编解码器，
+/// 解不开就变空白（前端那张纸飞机），而这些格式 WebView2 自己就能画。
+fn raw_data_url(bytes: &[u8]) -> String {
+    let mime = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "png"
+    } else if bytes.starts_with(b"GIF8") {
+        "gif"
+    } else if bytes.starts_with(b"BM") {
+        "bmp"
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        "webp"
+    } else {
+        "jpeg"
+    };
+    format!(
+        "data:image/{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+/// 封面转 data URL。`size` 为 0 表示原图直出；小图槽（96/160）原图够用就不放大，
+/// 放大只会更糊。大图槽（>=256）反过来：内嵌封面普遍只有 480 见方，播放页那张在
+/// 144DPI 下要铺到 650 物理像素，直接交给浏览器双线性拉伸就是一片糊，
+/// 所以这里用 Lanczos3 放大再轻微锐化，观感贴着原图。
 pub fn cover_data_url(bytes: &[u8], size: u32) -> String {
+    if size == 0 {
+        return raw_data_url(bytes);
+    }
     let Ok(img) = image::load_from_memory(bytes) else {
-        return String::new();
+        return raw_data_url(bytes);
     };
     let (w, h) = (img.width(), img.height());
-    if size == 0 || (w <= size && h <= size) {
-        let mime = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { "png" } else { "jpeg" };
-        return format!(
-            "data:image/{mime};base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(bytes)
-        );
+    if size < 256 && w <= size && h <= size {
+        return raw_data_url(bytes);
     }
     let side = w.min(h);
     let cropped = img.crop_imm((w - side) / 2, (h - side) / 2, side, side);
-    let small = cropped.resize(size, size, image::imageops::FilterType::Lanczos3);
+    let small = if side < size {
+        cropped
+            .resize(size, size, image::imageops::FilterType::Lanczos3)
+            .unsharpen(0.8, 1)
+    } else {
+        cropped.resize(size, size, image::imageops::FilterType::Lanczos3)
+    };
     let mut buf = Vec::new();
     let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 88);
     if small.write_with_encoder(enc).is_err() {
-        return String::new();
+        return raw_data_url(bytes);
     }
     format!(
         "data:image/jpeg;base64,{}",

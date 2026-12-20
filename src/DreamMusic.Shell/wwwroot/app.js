@@ -340,6 +340,7 @@ function applyCoverArt(dataUri) {
     b.className = 'mini cover' + (i === 0 ? ' mini--active' : '');
     const fromLib = libIdx != null;
     const tileCover = item.cover
+      || item.thumb
       || (fromLib ? coverCache.get(ckeyL(libIdx))
                   : (idx === state.index ? dataUri : coverCache.get(ckeyQ(idx))));
     if (tileCover) {
@@ -704,7 +705,9 @@ function renderQueue() {
       <span class="qrow__time tnum">${fmt(item.durationMs)}</span>`;
     li.querySelector('.qrow__title').textContent = item.title;
     li.querySelector('.qrow__artist').textContent = [item.artist, item.album].filter(Boolean).join(' · ');
-    const rowCover = item.cover || (i === state.index ? lastCover : coverCache.get(ckeyQ(i)));
+    /* 队列行本来就随 queue 消息带着 96px 缩略图（宿主字段叫 thumb），直接贴上；
+       以前只认 item.cover，那个字段宿主从来不发，于是整列队列一直是空框（纸飞机） */
+    const rowCover = item.cover || item.thumb || (i === state.index ? lastCover : coverCache.get(ckeyQ(i)));
     const coverNode = li.querySelector('.qrow__cover');
     if (rowCover) {
       coverNode.style.backgroundImage = `url("${rowCover}")`;
@@ -2696,8 +2699,8 @@ function renderDPanel() {
     t.bits ? t.bits + ' bit' : '', t.bitrateKbps ? t.bitrateKbps + ' kbps' : ''].filter(Boolean);
   const cov = (dpIndex === state.index && state.cover) ? state.cover
     : (t.cover || coverCache.get(ckeyBig(dpIndex)) || '');
-  // 详情面板的封面块有 156px 高，拿 96px 小图会糊，单独要一张 480
-  if (!cov && Number.isFinite(dpIndex)) needCover(dpIndex, true, 1024);
+  // 详情面板的封面块有 156px 高，拿 96px 小图会糊，单独要一张大图（宿主大图档 720）
+  if (!cov && Number.isFinite(dpIndex)) needCover(dpIndex, true, 720);
   /* 没封面就放应用 logo，不再退回首字母 */
   const coverHtml = cov
     ? `<div class="dp__cover"><img src="${cov}" alt="" /></div>`
@@ -2791,7 +2794,7 @@ function renderQPanel() {
       <span class="qrow__time tnum">${fmt(item.durationMs)}</span>`;
     li.querySelector('.qrow__title').textContent = item.title;
     li.querySelector('.qrow__artist').textContent = [item.artist, item.album].filter(Boolean).join(' · ');
-    const cover = item.cover || (i === state.index ? lastCover : coverCache.get(ckeyQ(i)));
+    const cover = item.cover || item.thumb || (i === state.index ? lastCover : coverCache.get(ckeyQ(i)));
     const cn = li.querySelector('.qrow__cover');
     if (cover) {
       cn.style.backgroundImage = `url("${cover}")`;
@@ -2916,9 +2919,14 @@ function playIndices(indices) {
 function trackRow(t, i, opts = {}) {
   const abs = lib().indexOf(t);
   const on = liked.has(likeKey(t));
+  /* 96px 缩略图跟着 library 消息一起下发，直接内联；以前一律留空框等 get-cover 往返，
+     首屏那几百行就成一片纸飞机 */
+  const cov = t.thumb
+    ? `<span class="lrow__cover cover" style="background-image:url('${t.thumb}')"></span>`
+    : '<span class="lrow__cover cover lrow__cover--empty"></span>';
   return `<li class="lrow" data-i="${i}" data-abs="${abs}" data-index="${abs}">
     <span class="lrow__idx tnum">${opts.num ?? i + 1}</span>
-    <span class="lrow__cover cover lrow__cover--empty"></span>
+    ${cov}
     <span class="lrow__main">
       <span class="lrow__title">${safe(t.title)}</span>
       <span class="lrow__sub">${safe(t.artist || '未知艺人')}${t.album ? ' · ' + safe(t.album) : ''}</span>
@@ -4544,8 +4552,8 @@ function needCover(idx, fromLibrary, size) {
 }
 
 function askRecCovers() {
-  // 推荐卡最大能铺到 300px 宽，高 DPI 下要 1024 才跟原图一样清，单独要大图
-  recList.forEach((x) => needCover(x.i, true, 1024));
+  // 推荐卡最大能铺到 300px 宽，高 DPI 下 720 已经比原图清，再大只是白传体积
+  recList.forEach((x) => needCover(x.i, true, 720));
 }
 
 /* 后端回封面时就地贴，不整块重绘，免得 hover 状态和滚动位置乱跳 */

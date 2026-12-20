@@ -8,7 +8,7 @@ use std::io::BufReader;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player};
+use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 use serde_json::{json, Value};
 use tauri::{Emitter, WebviewWindow};
 
@@ -24,6 +24,9 @@ struct Eng {
     volume: u8,
     /// 上一次 seek 带的号，原样回灌给界面（前端靠它对回执）
     sid: Option<i64>,
+    /// 重建输出链时落点相对「这条源从 0 起算」的偏移：跳转后新源的 get_pos 从 0 起，
+    /// 对外报的播放位置 = base_ms + get_pos
+    base_ms: u64,
     /// 账本的三个节拍：累加、落盘、落续播位置
     last_tick: Instant,
     last_stats_save: Instant,
@@ -95,6 +98,39 @@ impl<S: rodio::Source> rodio::Source for Stereoize<S> {
         self.idx = 0;
         self.inner.try_seek(pos)
     }
+}
+
+type Src = crate::spectrum::Tap<Stereoize<Decoder<BufReader<File>>>>;
+
+/// 按起始毫秒建一条解码链。
+///
+/// `byte_len` 必须给：rodio 默认把输入当「不可 seek」的来源，symphonia 的 FLAC 只肯前向找帧，
+/// 往回定位一律报 ForwardOnly（rodio 翻成 RandomAccessNotSupported）——这就是「只能往前拖、
+/// 往回拖声音和歌词都不跟回来」的根因。给出字节长度后 symphonia 改为二分定位，前后都能跳，
+/// 且是采样级精确（已用 1:37 那首 6 声道 FLAC 对拍：20s/40s/80s 来回跳，能量与顺序解码逐段一致）。
+fn open_src(path: &str, start_ms: u64) -> Result<Src, String> {
+    let file = File::open(path).map_err(|e| format!("打不开文件：{e}"))?;
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut b = Decoder::builder().with_data(BufReader::new(file));
+    if len > 0 {
+        b = b.with_byte_len(len);
+    }
+    let mut d = b.build().map_err(|e| format!("解不了这个格式：{e}"))?;
+    if start_ms > 0 && d.try_seek(Duration::from_millis(start_ms)).is_err() {
+        // 退路：顺序解码丢到落点，慢一点但位置一定对
+        let n = start_ms * d.sample_rate().get() as u64 / 1000 * d.channels().get() as u64;
+        for _ in 0..n {
+            if d.next().is_none() {
+                break;
+            }
+        }
+    }
+    Ok(crate::spectrum::Tap::new(Stereoize::new(d)))
+}
+
+/// 对外报的位置 = 落点偏移 + 当前源内的位置
+fn pos_ms(e: &Eng) -> u64 {
+    e.base_ms + e.player.get_pos().as_millis() as u64
 }
 
 /// 中置/环绕的混入系数（-3dB）
@@ -200,13 +236,13 @@ fn tick(win: &WebviewWindow) {
         }
         if e.playing && now.duration_since(e.last_session_save) >= Duration::from_secs(3) {
             e.last_session_save = now;
-            crate::session::save(&e.track.path, e.player.get_pos().as_millis() as u64);
+            crate::session::save(&e.track.path, pos_ms(e));
         }
         let save_stats = now.duration_since(e.last_stats_save) >= Duration::from_secs(15);
         if save_stats {
             e.last_stats_save = now;
         }
-        let position_ms = e.player.get_pos().as_millis() as u64;
+        let position_ms = pos_ms(e);
         let duration_ms = e.track.duration_ms;
         let mut pos = json!({
             "type": "pos",
@@ -243,7 +279,7 @@ pub fn current_pos() -> Option<(String, u64)> {
     let guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
     guard
         .as_ref()
-        .map(|e| (e.track.path.clone(), e.player.get_pos().as_millis() as u64))
+        .map(|e| (e.track.path.clone(), pos_ms(e)))
 }
 
 /// 迷你条用：歌名、歌手、是否在出声、进度、总长。没有曲目就返回 None。
@@ -254,7 +290,7 @@ pub fn snapshot() -> Option<(String, String, bool, u64, u64)> {
             e.track.title.clone(),
             e.track.artist.clone(),
             e.playing,
-            e.player.get_pos().as_millis() as u64,
+            pos_ms(e),
             e.track.duration_ms,
         )
     })
@@ -273,7 +309,7 @@ fn state_json(e: &Eng) -> Value {
         "durationMs": e.track.duration_ms,
         "volume": e.volume,
         "index": e.index,
-        "positionMs": e.player.get_pos().as_millis() as u64,
+        "positionMs": pos_ms(e),
         "track": {
             "title": e.track.title, "artist": e.track.artist,
             "album": e.track.album, "path": e.track.path,
@@ -287,8 +323,9 @@ fn push_track(win: &WebviewWindow, e: &Eng) {
         json!({ "type": "track", "index": e.index, "title": e.track.title,
                 "artist": e.track.artist, "album": e.track.album,
                 "path": e.track.path,
-                // 播放条/沉浸页用的是这张：原图直出，不再拿 96px 缩略图硬撑大图位
-                "cover": crate::library::cover_for(&e.track.path, 0) }),
+                // 播放条/沉浸页用的是这张：720 见方，内嵌 480 的大图在 144DPI 播放页要铺到
+                // 650 物理像素，原图直出会被浏览器拉糊，所以让宿主先做高质量放大再送过来
+                "cover": crate::library::cover_for(&e.track.path, 720) }),
     );
     // 切歌顺手把歌词递过去，前端不用再多跑一个来回
     crate::lyric::push(win, &e.track.path);
@@ -296,24 +333,17 @@ fn push_track(win: &WebviewWindow, e: &Eng) {
         &e.track.title,
         &e.track.artist,
         &e.track.album,
-        &crate::library::cover_for(&e.track.path, 256),
+        // 系统媒体弹窗里那张是大图，256 在这个尺寸下也发虚
+        &crate::library::cover_for(&e.track.path, 512),
     );
 }
 
 /// 装载并立刻播放队列里的第 index 首。
 pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
-    let file = match File::open(&track.path) {
-        Ok(f) => f,
+    let src = match open_src(&track.path, 0) {
+        Ok(s) => s,
         Err(err) => {
-            push(win, json!({ "type": "error", "message": format!("打不开文件：{err}") }));
-            return;
-        }
-    };
-    let src = match Decoder::new(BufReader::new(file)) {
-        // 套一层频谱采样，原样出声
-        Ok(d) => crate::spectrum::Tap::new(Stereoize::new(d)),
-        Err(err) => {
-            push(win, json!({ "type": "error", "message": format!("解不了这个格式：{err}") }));
+            push(win, json!({ "type": "error", "message": err }));
             return;
         }
     };
@@ -338,6 +368,7 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
             playing: true,
             volume: 80,
             sid: None,
+            base_ms: 0,
             last_tick: now,
             last_stats_save: now,
             last_session_save: now,
@@ -351,6 +382,7 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
     e.track = track.clone();
     e.index = index;
     e.playing = true;
+    e.base_ms = 0;
     e.last_tick = Instant::now();
     crate::stats::touch(&track.path, &track.title, &track.artist);
     crate::session::save(&track.path, 0);
@@ -362,9 +394,7 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
 
 /// 续播：把上次那一首摆上去，定位到上次那一秒，但保持暂停（用户按播放才出声）。
 pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
-    let Ok(file) = File::open(&track.path) else { return };
-    let Ok(d) = Decoder::new(BufReader::new(file)) else { return };
-    let src = crate::spectrum::Tap::new(Stereoize::new(d));
+    let Ok(src) = open_src(&track.path, ms) else { return };
 
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
@@ -380,6 +410,7 @@ pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
             playing: false,
             volume: 80,
             sid: None,
+            base_ms: ms,
             last_tick: now,
             last_stats_save: now,
             last_session_save: now,
@@ -388,11 +419,11 @@ pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
     let Some(e) = guard.as_mut() else { return };
     e.player.stop();
     e.player.append(src);
-    let _ = e.player.try_seek(Duration::from_millis(ms));
     e.player.pause();
     e.track = track.clone();
     e.index = index;
     e.playing = false;
+    e.base_ms = ms;
     push_track(win, e);
     push(win, state_json(e));
 }
@@ -439,11 +470,27 @@ pub fn set_playing(win: &WebviewWindow, on: bool) {
 pub fn seek(win: &WebviewWindow, ms: u64, sid: Option<i64>) {
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(e) = guard.as_mut() else { return };
-    if e.player.try_seek(Duration::from_millis(ms)).is_err() {
-        return;
+    /* 不走 Player::try_seek：它把单子塞进音频线程的周期钩子，暂停时钩子不跑，
+       回执通道就一直不来；而且失败时它什么都不留，界面停在落点再也收不到位置帧。
+       这里直接按落点重建输出链，位置、声音、歌词三者必然同一处起算。 */
+    let src = match open_src(&e.track.path, ms) {
+        Ok(s) => s,
+        Err(err) => {
+            push(win, json!({ "type": "error", "message": err }));
+            return;
+        }
+    };
+    e.player.stop();
+    e.player.append(src);
+    if e.playing {
+        e.player.play();
+    } else {
+        e.player.pause();
     }
+    e.base_ms = ms;
     e.sid = sid;
     let mut v = state_json(e);
+    v["positionMs"] = json!(ms);
     v["sid"] = json!(sid);
     drop(guard);
     push(win, v);
