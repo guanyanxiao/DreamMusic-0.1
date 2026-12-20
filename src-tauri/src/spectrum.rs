@@ -182,7 +182,9 @@ pub fn start(win: WebviewWindow) {
         let mut edges = band_edges(44100.0);
         let mut edges_rate = 44100f32;
         loop {
-            std::thread::sleep(Duration::from_millis(33));
+            // 没声/藏起来时按 400ms 慢跑（只做两次 is_visible 判断，不算 FFT），
+            // 一有数据立刻回到 30fps —— 最小化不再按 30fps 空转。
+            std::thread::sleep(if quiet { Duration::from_millis(400) } else { Duration::from_millis(33) });
 
             let visible =
                 win.is_visible().unwrap_or(false) && !win.is_minimized().unwrap_or(false);
