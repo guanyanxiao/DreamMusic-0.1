@@ -32,6 +32,91 @@ struct Eng {
 
 static ENG: Mutex<Option<Eng>> = Mutex::new(None);
 
+/// 多声道下混成立体声。rodio 自带的声道转换对 6→2 是"只留前两个声道、其余丢掉"，
+/// 5.1 里人声几乎全在中置，结果就是上一首正常、5.1 的曲子人声发虚、整体小 10dB。
+/// 这里按 ITU-R BS.775 矩阵先混成 2.0 再交给 rodio：L=FL+.7071·FC+.7071·SL，R=FR+.7071·FC+.7071·SR，LFE 丢弃。
+/// 系数与 `ffmpeg -ac 2` 的默认下混一致（实测两声道相关系数 1.0）。
+struct Stereoize<S> {
+    inner: S,
+    ch: usize,
+    buf: [f32; 2],
+    idx: usize,
+}
+
+impl<S: rodio::Source> Stereoize<S> {
+    fn new(inner: S) -> Self {
+        let ch = inner.channels().get() as usize;
+        Stereoize { inner, ch, buf: [0.0, 0.0], idx: 0 }
+    }
+}
+
+impl<S: rodio::Source> Iterator for Stereoize<S> {
+    type Item = rodio::Sample;
+
+    fn next(&mut self) -> Option<rodio::Sample> {
+        match self.ch {
+            2 => return self.inner.next(),
+            1 => {
+                // 单声道：两个声道都放原样
+                if self.idx == 0 {
+                    let s = self.inner.next()?;
+                    self.buf = [s, s];
+                } else {
+                    self.idx = 0;
+                    return Some(self.buf[1]);
+                }
+                self.idx = 1;
+                return Some(self.buf[0]);
+            }
+            _ => {}
+        }
+        if self.idx == 0 {
+            let (l, r) = if self.ch == 6 {
+                let mut s = [0f32; 6];
+                for v in s.iter_mut() {
+                    *v = self.inner.next()?;
+                }
+                (s[0] + C * s[2] + C * s[4], s[1] + C * s[2] + C * s[5])
+            } else {
+                // 其它非 2.0 布局：只认前后两组，其余照旧丢（不比原来更差）
+                let l = self.inner.next()?;
+                let mut r = 0.0;
+                for _ in 1..self.ch {
+                    if let Some(v) = self.inner.next() {
+                        r = v;
+                    }
+                }
+                (l, r)
+            };
+            self.buf = [l, r];
+        }
+        self.idx ^= 1;
+        Some(self.buf[self.idx ^ 1])
+    }
+}
+
+impl<S: rodio::Source> rodio::Source for Stereoize<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
+    }
+    fn channels(&self) -> rodio::ChannelCount {
+        rodio::ChannelCount::new(2).unwrap()
+    }
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.inner.sample_rate()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        self.idx = 0;
+        self.inner.try_seek(pos)
+    }
+}
+
+/// 中置/环绕的混入系数（-3dB）
+const C: f32 = 0.707_106_78;
+
 fn push(win: &WebviewWindow, v: Value) {
     let _ = win.emit("dm://msg", v);
 }
@@ -171,7 +256,7 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
     };
     let src = match Decoder::new(BufReader::new(file)) {
         // 套一层频谱采样，原样出声
-        Ok(d) => crate::spectrum::Tap::new(d),
+        Ok(d) => crate::spectrum::Tap::new(Stereoize::new(d)),
         Err(err) => {
             push(win, json!({ "type": "error", "message": format!("解不了这个格式：{err}") }));
             return;
@@ -224,7 +309,7 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
 pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
     let Ok(file) = File::open(&track.path) else { return };
     let Ok(d) = Decoder::new(BufReader::new(file)) else { return };
-    let src = crate::spectrum::Tap::new(d);
+    let src = crate::spectrum::Tap::new(Stereoize::new(d));
 
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {

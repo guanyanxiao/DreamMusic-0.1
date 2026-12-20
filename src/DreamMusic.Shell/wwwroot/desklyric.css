@@ -136,6 +136,9 @@ html, body {
   line-height: calc(var(--fs) * 1.16);
 }
 
+/* 长句跟唱：位移带一点缓动，看着像往上滚而不是整块跳 */
+.dl__line { transition: transform 0.26s ease-out; }
+
 .dl.vertical .dl__line .lat {
   text-orientation: mixed;
   display: inline-block;

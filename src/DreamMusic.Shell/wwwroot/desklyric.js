@@ -67,6 +67,30 @@
     }
   }
 
+  /* 竖排长句超出条体高度：跟着当前唱到的那个字往上推，别让后半句被裁掉。
+     只在竖排做——横排用的是省略号，口径见 docs/变更台账.md */
+  function followVertical(d) {
+    lnCur.style.transform = '';
+    var br = body.getBoundingClientRect();
+    if (!br.height) return;
+    var chs = lnCur.querySelectorAll('.ch');
+    var shift = 0;
+    if (chs.length) {
+      var cur = null;
+      for (var i = 0; i < chs.length; i++) if (chs[i].classList.contains('on')) cur = chs[i];
+      if (!cur) cur = chs[0];
+      shift = cur.getBoundingClientRect().top - br.top - br.height * 0.55;
+    } else {
+      // 整句没有字级时间戳：按这句的时间进度滚，滚到底就停
+      var over = lnCur.getBoundingClientRect().height - br.height + 8;
+      var t = d.cur.t, end = d.cur.end;
+      if (over > 0 && t && end > t && d.pos > t) {
+        shift = Math.min(1, (d.pos - t) / (end - t)) * over;
+      }
+    }
+    if (shift > 4) lnCur.style.transform = 'translateY(' + (-Math.round(shift)) + 'px)';
+  }
+
   function applyStyle(st) {
     if (!st) return;
     var s = dl.style;
@@ -109,6 +133,7 @@
     var has = d && d.cur && d.cur.text;
     if (!has) {
       paint(lnCur, '♪ 梦之音乐　·　暂无歌词', -1, vertical, '');
+      lnCur.style.transform = '';
       lnSub.textContent = '';
       return;
     }
@@ -119,6 +144,8 @@
       lastPaint = sig;
       paint(lnCur, d.cur.text, sung, vertical, '');
     }
+    // 竖排长句跟随唱到的位置滚动；横排维持省略号口径
+    if (vertical) followVertical(d); else lnCur.style.transform = '';
 
     /* 第二行：有译文就先给译文（LRC 同时间戳的第二条），否则按偏好给上一句/下一句 */
     var tr = (st.showTranslation !== false && d.cur.tr) ? d.cur.tr : '';

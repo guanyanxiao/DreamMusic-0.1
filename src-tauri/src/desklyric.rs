@@ -434,18 +434,26 @@ pub fn lyric_state() -> Value {
             let two = st.line_count >= 2;
             let sec_i = if st.two_line_layout == "prev" { cur_i as i64 - 1 } else { cur_i as i64 + 1 };
             let sung = if idx < 0 { -1 } else { sung_chars(&lines[cur_i], pos_ms) };
+            // 竖排长句要按"唱到哪"往上滚，前端得知道这句的起止时间
+            let cur_t = lines[cur_i].t;
+            let cur_end = lines.get(cur_i + 1).map(|n| n.t).unwrap_or(0);
             let second = if two && sec_i >= 0 && (sec_i as usize) < lines.len() {
                 line_json(&lines[sec_i as usize], -1)
             } else {
                 Value::Null
             };
-            (idx, line_json(&lines[cur_i], sung), second, true)
+            let mut cur = line_json(&lines[cur_i], sung);
+            if let Some(o) = cur.as_object_mut() {
+                o.insert("t".into(), json!(cur_t));
+                o.insert("end".into(), json!(cur_end));
+            }
+            (idx, cur, second, true)
         }
     };
     json!({
         "type": "desk-lyric",
         "idx": idx, "cur": cur, "second": second,
-        "playing": playing, "has": has,
+        "playing": playing, "has": has, "pos": pos_ms,
         "style": serde_json::to_value(&st).unwrap_or(Value::Null),
         "on": SHOWN.load(Ordering::Relaxed),
     })
