@@ -94,9 +94,7 @@ fn main() {
                 // 任务栏缩略图上的三个按钮（上一首 / 播放·暂停 / 下一首）
                 thumbar::init(win.app_handle(), hwnd);
             }
-            // 桌面歌词：第二块置顶透明窗口，先建好藏着，按钮/托盘再叫它出来
-            desklyric::init(&win.app_handle().clone());
-            mini::init(&win.app_handle().clone());
+            // 桌面歌词 / 迷你条不再启动就建：用时现建、藏起来就销毁，省掉常驻的渲染进程
             // 上次扫过的目录接回来（读标签在后台线程，不挡开窗）
             library::startup(&win);
             // 进度回灌（250ms 一次），顺带处理一首放完换下一首

@@ -230,11 +230,15 @@ pub fn remember(w: &WebviewWindow) {
     save_style();
 }
 
-// ---------------- 建窗 ----------------
+// ---------------- 建窗：用时才建，藏起来就销毁 ----------------
+//
+// 以前四个窗口（主窗 / 迷你条 / 歌词条 / 设置）启动就全建好藏着。WebView2 是一窗一渲染进程，
+// 空着的窗口也要吃几十上百 MB。现在改成按需建、藏起来就 destroy（destroy 只是投递消息，不阻塞）。
+// 坑：build() 要等事件循环跑完才返回，在主线程（命令处理里）直接建会死等，所以建窗一律扔后台线程。
 
-pub fn init(app: &AppHandle) {
+fn build_lyric(app: &AppHandle) -> Option<WebviewWindow> {
     let st = style();
-    let Ok(w) = WebviewWindowBuilder::new(app, LBL, WebviewUrl::App("desklyric.html".into()))
+    let w = WebviewWindowBuilder::new(app, LBL, WebviewUrl::App("desklyric.html".into()))
         .title("梦之音乐 · 桌面歌词")
         .inner_size(920.0, 132.0)
         .decorations(false)
@@ -248,45 +252,40 @@ pub fn init(app: &AppHandle) {
         .visible(false)
         .initialization_script(crate::bridge::SHIM_JS)
         .build()
-    else {
-        return;
-    };
+        .ok()?;
     // 和主窗口同一套：摘掉 tao 留在样式位里的边框/标题栏，并让客户区交给 DWM 合成，
     // 否则这块透明覆盖层会带一圈系统边框、盖住桌面（tao 的 decorations(false) 只藏不摘）
     crate::backdrop::init(&w);
     crate::backdrop::apply(&w, "glass");
     // WebView2 默认给一层底色，不置透明的话整条会是一块实心板
     let _ = w.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-    // 光有无重定向表面还不够：窗口自己的类刷子还会在 WM_ERASEBKGND 里抹一层不透明底色，
-    // 那才是"整块深色板"的来源。这里直接把这个消息吃掉。
+    // 光有无重定向表面还不够：窗口自己的类刷子还会在 WM_ERASEBKGND 里抹一层不透明底色
     if let Ok(hwnd) = w.hwnd() {
         unsafe {
             SetWindowSubclass(hwnd.0 as isize, no_erase as *const () as usize, 0x4C59, 0);
         }
     }
     relayout(&w, &st);
-    LOCKED.store(st.locked, Ordering::Relaxed);
+    LOCKED.store(false, Ordering::Relaxed);
 
     // 坐标跟着窗口真走。拖动走的是原生 HTCAPTION 模态循环，start_dragging 返回时读到的
     // 往往还是拖之前的坐标，之后一锁定 relayout 就按旧坐标把条"拉回去"。
-    // 这里直接吃窗口的 Moved，内存里的 x/y 永远等于窗口实际位置。
-    {
-        let wc = w.clone();
-        w.on_window_event(move |e| {
-            if let WindowEvent::Moved(p) = e {
-                if let Ok(sc) = wc.scale_factor() {
-                    let mut st = STYLE.lock().unwrap_or_else(|e| e.into_inner());
-                    st.x = (p.x as f64 / sc).round().max(0.0) as i32;
-                    st.y = (p.y as f64 / sc).round().max(0.0) as i32;
-                }
-                save_style_throttled();
+    let wc = w.clone();
+    w.on_window_event(move |e| {
+        if let WindowEvent::Moved(p) = e {
+            if let Ok(sc) = wc.scale_factor() {
+                let mut st = STYLE.lock().unwrap_or_else(|e| e.into_inner());
+                st.x = (p.x as f64 / sc).round().max(0.0) as i32;
+                st.y = (p.y as f64 / sc).round().max(0.0) as i32;
             }
-        });
-    }
+            save_style_throttled();
+        }
+    });
+    Some(w)
+}
 
-    // 设置窗同样先建好藏着：在命令里现建窗口会把主线程卡住（build 等事件循环），
-    // 表现就是弹出一个空白窗、invoke 不返回。这里跟歌词条/迷你条一个做法。
-    let _ = WebviewWindowBuilder::new(app, LBL_SET, WebviewUrl::App("desklyric-set.html".into()))
+fn build_settings(app: &AppHandle) -> Option<WebviewWindow> {
+    WebviewWindowBuilder::new(app, LBL_SET, WebviewUrl::App("desklyric-set.html".into()))
         .title("桌面歌词设置")
         .inner_size(460.0, 640.0)
         .resizable(false)
@@ -294,7 +293,29 @@ pub fn init(app: &AppHandle) {
         .visible(false)
         .center()
         .initialization_script(crate::bridge::SHIM_JS)
-        .build();
+        .build()
+        .ok()
+}
+
+/// 歌词条该出现时调：没有就现建，建完按记住的样式排版、恢复锁定态，再显示。
+fn spawn_lyric(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let w = match app.get_webview_window(LBL) {
+            Some(w) => w,
+            None => match build_lyric(&app) {
+                Some(w) => w,
+                None => return,
+            },
+        };
+        let st = style();
+        relayout(&w, &st);
+        if st.locked {
+            set_locked(&w, true);
+        }
+        let _ = w.show();
+        let _ = w.emit("dm://lyric-style", style_json());
+    });
 }
 
 unsafe extern "system" fn no_erase(hwnd: isize, msg: u32, wp: usize, lp: isize, _id: usize, _d: usize) -> isize {
@@ -393,25 +414,25 @@ pub fn set_locked(w: &WebviewWindow, on: bool) {
 // ---------------- 开关 ----------------
 
 pub fn toggle(app: &AppHandle) -> bool {
-    let Some(w) = app.get_webview_window(LBL) else { return false };
     let on = !SHOWN.load(Ordering::Relaxed);
     SHOWN.store(on, Ordering::Relaxed);
     if on {
-        let st = style();
-        relayout(&w, &st);
-        let _ = w.show();
-        let _ = w.emit("dm://lyric-style", style_json());
-    } else {
+        spawn_lyric(app);
+    } else if let Some(w) = app.get_webview_window(LBL) {
         let _ = w.hide();
+        let _ = w.destroy();
+        LOCKED.store(false, Ordering::Relaxed);
     }
     let _ = app.emit("dm://msg", json!({ "type": "desktop-lyric", "on": on }));
     on
 }
 
-/// 桌面歌词条上的 × ：只收窗口，不动主程序。
+/// 桌面歌词条上的 × ：只收窗口（连渲染进程一起销毁），不动主程序。
 pub fn hide(w: &WebviewWindow) {
     SHOWN.store(false, Ordering::Relaxed);
+    LOCKED.store(false, Ordering::Relaxed);
     let _ = w.hide();
+    let _ = w.destroy();
     let _ = w.app_handle().emit("dm://msg", json!({ "type": "desktop-lyric", "on": false }));
 }
 
@@ -586,14 +607,19 @@ pub fn lyric_volume(app: AppHandle, up: bool) {
 }
 
 pub fn open_settings(app: &AppHandle) {
-    match app.get_webview_window(LBL_SET) {
-        None => {}
-        Some(w) => {
-            let _ = w.show();
-            let _ = w.unminimize();
-            let _ = w.set_focus();
-        }
-    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let w = match app.get_webview_window(LBL_SET) {
+            Some(w) => w,
+            None => match build_settings(&app) {
+                Some(w) => w,
+                None => return,
+            },
+        };
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    });
 }
 
 #[tauri::command]
@@ -605,6 +631,7 @@ pub fn lyric_settings(app: AppHandle) {
 pub fn lyric_settings_close(app: AppHandle) {
     if let Some(w) = app.get_webview_window(LBL_SET) {
         let _ = w.hide();
+        let _ = w.destroy();
     }
 }
 
