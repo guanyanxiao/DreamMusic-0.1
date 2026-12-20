@@ -3794,12 +3794,15 @@ function viewSettings() {
 
     <section class="sgroup" data-sg="about">
       <h2>运行时与第三方</h2>
-      <p class="snote">全部第三方均为 MIT / Apache-2.0、微软允许再分发的运行时或 SIL OFL 字体。只有 WebView2 运行时是运行必需：Win11 自带，Win10 可能没有，点右边按钮去微软官网装，本程序不会自动下载或静默安装。</p>
+      <p class="snote">多数组件是 MIT / Apache-2.0 双许可或 SIL OFL 字体；解码核心 symphonia 是 MPL-2.0（未改源码，源码取自 crates.io）；只有 WebView2 运行时是运行必需：Win11 自带，Win10 可能没有，点右边按钮去微软官网装，本程序不会自动下载或静默安装。完整清单与许可全文见下方「声明」。</p>
       <div class="srow"><span>WebView2 运行时</span>
         <span class="sdimb">微软许可 · 可再分发 · Win11 自带，Win10 可能没有</span>
         <button class="btn" data-act="open-ext" data-url="https://developer.microsoft.com/microsoft-edge/webview2/">官方下载</button>
       </div>
       <div class="srow"><span>Tauri 2</span><span class="sdimb">MIT / Apache-2.0 · 应用宿主（窗口、WebView2 承载、前后端通信）· 已内置</span></div>
+      <div class="srow"><span>rodio + symphonia</span><span class="sdimb">MIT / Apache-2.0 + MPL-2.0 · 音频解码（FLAC / MP3 / AAC / Vorbis，不依赖系统解码器）· 已内置</span></div>
+      <div class="srow"><span>cpal</span><span class="sdimb">Apache-2.0 · WASAPI 音频输出 · 已内置</span></div>
+      <div class="srow"><span>lofty + image</span><span class="sdimb">MIT / Apache-2.0 · 标签与内嵌封面读取、封面缩放 · 已内置</span></div>
       <div class="srow"><span>DM Sans / Playfair Display</span><span class="sdimb">SIL OFL 1.1 · 界面字体 · 已内置</span></div>
     </section>
 

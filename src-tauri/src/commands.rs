@@ -103,6 +103,8 @@ pub fn dispatch(win: &tauri::WebviewWindow, msg: &Value) {
         ),
         // 系统偏好与听歌账本
         "prefs" => crate::prefs::set_patch(win, msg.get("patch")),
+        // 关于页「声明」：用系统默认程序打开 THIRD-PARTY-NOTICES.txt
+        "open-notices" => crate::prefs::open_notices(win),
         "stats" => crate::stats::push(win),
         "volume" => crate::audio::set_volume(
             win,

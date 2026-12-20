@@ -17,7 +17,7 @@
   #define MyAppVersionWin "0.0.0.0"
 #endif
 #define MyAppPublisher "guanyanxiao"
-#define MyAppURL "https://github.com/guanyanxiao/DreamMusic-0.1"
+#define MyAppURL "https://github.com/guanyanxiao/DreamMusic"
 #define MyAppExeName "梦之音乐.exe"
 #define AppIcon "..\src-tauri\icons\icon.ico"
 ; cargo build --release 的产物由 workflow 复制到这里并改名
@@ -38,6 +38,7 @@ VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} 安装程序
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppVersionWin}
+VersionInfoCopyright=Copyright (C) 2026 guanyanxiao
 
 ; 默认装到 Program Files\DreamMusic，向导里用户可自由改路径
 DefaultDirName={autopf}\{#MyAppNameEn}

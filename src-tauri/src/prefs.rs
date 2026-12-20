@@ -6,6 +6,10 @@
 
 use std::sync::Mutex;
 
+use windows::core::PCWSTR;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{Emitter, WebviewWindow};
@@ -182,4 +186,38 @@ pub fn autostart_is_on() -> bool {
 #[cfg(not(windows))]
 fn autostart_set(_on: bool) -> bool {
     false
+}
+
+/// 关于页「声明」：用系统默认程序打开第三方声明。
+///
+/// 优先打开安装目录里那份（安装器会铺一份，用户自己能找到、能打印），
+/// 免安装直接跑 exe 时退回内嵌副本，落到临时目录再打开。
+pub fn open_notices(win: &WebviewWindow) {
+    let on_disk = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("THIRD-PARTY-NOTICES.txt")))
+        .filter(|p| p.is_file());
+    let path = match on_disk {
+        Some(p) => p,
+        None => {
+            let tmp = std::env::temp_dir().join("DreamMusic-THIRD-PARTY-NOTICES.txt");
+            if std::fs::write(&tmp, include_str!("../../THIRD-PARTY-NOTICES.txt")).is_err() {
+                let _ = win.emit("dm", json!({ "type": "error", "message": "打不开声明文件" }));
+                return;
+            }
+            tmp
+        }
+    };
+    let verb: Vec<u16> = "open".encode_utf16().chain([0]).collect();
+    let file: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0]).collect();
+    unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
 }
