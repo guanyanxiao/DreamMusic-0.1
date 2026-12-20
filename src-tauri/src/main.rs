@@ -10,6 +10,7 @@ mod backdrop;
 mod bridge;
 mod commands;
 mod desklyric;
+mod fonts;
 mod library;
 mod mini;
 mod lyric;

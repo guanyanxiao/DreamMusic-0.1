@@ -41,6 +41,13 @@ pub fn dispatch(win: &tauri::WebviewWindow, msg: &Value) {
         "backdrop" => crate::backdrop::apply(win, msg.get("mode").and_then(Value::as_str).unwrap_or("none")),
         // 前端启动第一句：把版本、偏好、统计、曲库回灌
         "ready" => crate::library::ready(win),
+        // 歌词来源：面板里的脚本清单、打开目录、改顺序、自定义源回话
+        "lyric-src-list" => crate::lyric::src_list(win),
+        "lyric-src-open" => crate::lyric::src_open(),
+        "lyric-order" => crate::lyric::set_order(win, msg),
+        "lyric-custom" => crate::lyric::custom(win, msg),
+        // 本机字体族：播放页/外观的字体下拉要这一份
+        "fonts" => crate::fonts::push(win),
         // 曲库
         "open-folder" => crate::library::open_folder(win),
         "open-files" => crate::library::open_files(win),

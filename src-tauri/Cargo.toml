@@ -18,6 +18,9 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 tauri-plugin-dialog = "2.9.0"
 rodio = "0.23.0"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# 歌词存本按路径哈希命名（已在依赖树里，不新增下载）
+sha2 = "0.11"
+percent-encoding = "2"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
@@ -30,6 +33,7 @@ windows = { version = "0.62", features = [
     "Win32_System_WinRT",
     "Win32_System_Com",
     "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

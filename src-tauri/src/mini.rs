@@ -109,15 +109,6 @@ pub fn set(app: &AppHandle, on: bool) {
     SHOWN.store(on, Ordering::Relaxed);
 }
 
-/// 迷你条上的按钮是「切换」语义：主窗口没开就开，开着就收
-pub fn toggle(app: &AppHandle) {
-    if SHOWN.load(Ordering::Relaxed) {
-        restore(app);
-    } else {
-        set(app, true);
-    }
-}
-
 /// 迷你条上的「展开」/双击：回到主窗口
 pub fn restore(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(LBL) {

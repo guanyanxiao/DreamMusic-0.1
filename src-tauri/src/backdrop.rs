@@ -238,7 +238,7 @@ pub fn init(win: &WebviewWindow) {
         drop_frame(h);
         kill_accent(h);
         unsafe {
-            SetWindowSubclass(h, wnd_subclass as usize, 0x444D, 0);
+            SetWindowSubclass(h, wnd_subclass as *const () as usize, 0x444D, 0);
         }
     }
 }

@@ -43,10 +43,6 @@ extern "system" {
 
 // ---------------- 样式（字段和 C# LyricStyle 一一对应） ----------------
 
-fn d_true() -> bool {
-    true
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Style {
@@ -263,7 +259,7 @@ pub fn init(app: &AppHandle) {
     // 那才是"整块深色板"的来源。这里直接把这个消息吃掉。
     if let Ok(hwnd) = w.hwnd() {
         unsafe {
-            SetWindowSubclass(hwnd.0 as isize, no_erase as usize, 0x4C59, 0);
+            SetWindowSubclass(hwnd.0 as isize, no_erase as *const () as usize, 0x4C59, 0);
         }
     }
     relayout(&w, &st);
@@ -344,12 +340,12 @@ fn hook_render(w: &WebviewWindow) -> bool {
     let Ok(hwnd) = w.hwnd() else { return false };
     FOUND.store(0, Ordering::Relaxed);
     unsafe {
-        EnumChildWindows(hwnd.0 as isize, find_render as usize, 0);
+        EnumChildWindows(hwnd.0 as isize, find_render as *const () as usize, 0);
         let child = FOUND.load(Ordering::Relaxed);
         if child == 0 {
             return false;
         }
-        SetWindowSubclass(child, hit_lock as usize, 0x4C5A, 0);
+        SetWindowSubclass(child, hit_lock as *const () as usize, 0x4C5A, 0);
     }
     HOOKED.store(true, Ordering::Relaxed);
     true

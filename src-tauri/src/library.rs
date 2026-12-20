@@ -215,9 +215,15 @@ fn thumb_data_url(bytes: &[u8]) -> String {
     cover_data_url(bytes, 96)
 }
 
-/// 封面缓存：同一首同一尺寸只解一次图；超 64 条整表清空（和 C# 版一个路数）。
-static COVERS: std::sync::LazyLock<Mutex<std::collections::HashMap<(String, u32), String>>> =
+/// 封面缓存：同一首同一尺寸只解一次图；超 64 条淘汰最久没用的那一条（整表清空会让
+/// 翻歌单时反复重解同样的图，列表照样要显示封面）。
+static COVERS: std::sync::LazyLock<Mutex<std::collections::HashMap<(String, u32), (String, u64)>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+static COVER_TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn cover_tick() -> u64 {
+    COVER_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 
 /// 取内嵌封面原图字节。lofty 只读文件头部元数据区，120MB 的 FLAC 也是毫秒级。
 pub fn cover_bytes(path: &str) -> Option<Vec<u8>> {
@@ -257,13 +263,14 @@ pub fn cover_data_url(bytes: &[u8], size: u32) -> String {
 /// 按路径取封面 data URL，带内存缓存。
 pub fn cover_for(path: &str, size: u32) -> String {
     let key = (path.to_string(), size);
-    if let Some(hit) = COVERS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&key)
     {
-        if !hit.is_empty() {
-            return hit.clone();
+        let mut cache = COVERS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((hit, t)) = cache.get_mut(&key) {
+            if !hit.is_empty() {
+                let url = hit.clone();
+                *t = cover_tick();
+                return url;
+            }
         }
     }
     let Some(bytes) = cover_bytes(path) else {
@@ -274,10 +281,12 @@ pub fn cover_for(path: &str, size: u32) -> String {
         return url;
     }
     let mut cache = COVERS.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.len() > 64 {
-        cache.clear();
+    if cache.len() >= 64 {
+        if let Some(old) = cache.iter().min_by_key(|(_, (_, t))| *t).map(|(k, _)| k.clone()) {
+            cache.remove(&old);
+        }
     }
-    cache.insert(key, url.clone());
+    cache.insert(key, (url.clone(), cover_tick()));
     url
 }
 
@@ -314,6 +323,15 @@ pub fn push_cover(win: &WebviewWindow, index: i32, from_lib: bool, size: u32) {
 /// 只摆队列、不出声：扫盘收尾、换一整队歌都走这里。
 /// 出声必须由用户动作触发（`select` / `open-files` 之后的 `play_current`），
 /// 否则每次启动扫完盘都会自己从第一首放起来。
+/// 现在播放的这一首（懒加载、异步线程里要用它的歌名歌手去查歌词）。
+pub fn current_track() -> Option<Track> {
+    let q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    if q.1 < 0 {
+        return None;
+    }
+    q.0.get(q.1 as usize).cloned()
+}
+
 pub fn set_queue(win: &WebviewWindow, items: Vec<Track>, index: i32) {
     *QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = (items, index);
     push_queue(win);
