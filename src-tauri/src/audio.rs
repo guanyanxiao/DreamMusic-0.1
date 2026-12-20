@@ -39,6 +39,10 @@ static ENG: Mutex<Option<Eng>> = Mutex::new(None);
 struct Stereoize<S> {
     inner: S,
     ch: usize,
+    /// 每个输入声道往左/右各加多少（ITU-R BS.775 口径，见 `mix_coefs`）
+    cl: Vec<f32>,
+    cr: Vec<f32>,
+    frame: Vec<f32>,
     buf: [f32; 2],
     idx: usize,
 }
@@ -46,7 +50,8 @@ struct Stereoize<S> {
 impl<S: rodio::Source> Stereoize<S> {
     fn new(inner: S) -> Self {
         let ch = inner.channels().get() as usize;
-        Stereoize { inner, ch, buf: [0.0, 0.0], idx: 0 }
+        let (cl, cr) = mix_coefs(ch);
+        Stereoize { inner, ch, cl, cr, frame: vec![0.0; ch], buf: [0.0, 0.0], idx: 0 }
     }
 }
 
@@ -54,40 +59,18 @@ impl<S: rodio::Source> Iterator for Stereoize<S> {
     type Item = rodio::Sample;
 
     fn next(&mut self) -> Option<rodio::Sample> {
-        match self.ch {
-            2 => return self.inner.next(),
-            1 => {
-                // 单声道：两个声道都放原样
-                if self.idx == 0 {
-                    let s = self.inner.next()?;
-                    self.buf = [s, s];
-                } else {
-                    self.idx = 0;
-                    return Some(self.buf[1]);
-                }
-                self.idx = 1;
-                return Some(self.buf[0]);
-            }
-            _ => {}
+        if self.ch == 2 {
+            return self.inner.next();
         }
         if self.idx == 0 {
-            let (l, r) = if self.ch == 6 {
-                let mut s = [0f32; 6];
-                for v in s.iter_mut() {
-                    *v = self.inner.next()?;
-                }
-                (s[0] + C * s[2] + C * s[4], s[1] + C * s[2] + C * s[5])
-            } else {
-                // 其它非 2.0 布局：只认前后两组，其余照旧丢（不比原来更差）
-                let l = self.inner.next()?;
-                let mut r = 0.0;
-                for _ in 1..self.ch {
-                    if let Some(v) = self.inner.next() {
-                        r = v;
-                    }
-                }
-                (l, r)
-            };
+            for v in self.frame.iter_mut() {
+                *v = self.inner.next()?;
+            }
+            let (mut l, mut r) = (0f32, 0f32);
+            for (i, &v) in self.frame.iter().enumerate() {
+                l += v * self.cl[i];
+                r += v * self.cr[i];
+            }
             self.buf = [l, r];
         }
         self.idx ^= 1;
@@ -116,6 +99,78 @@ impl<S: rodio::Source> rodio::Source for Stereoize<S> {
 
 /// 中置/环绕的混入系数（-3dB）
 const C: f32 = 0.707_106_78;
+
+/// 任意声道数 → 双声道的下混矩阵（ITU-R BS.775 / ATSC A/52 口径）。
+///
+/// 规矩：FL/FR 原样进左右；FC 和所有环绕一律 −3dB 加进两路；LFE 不进下混
+/// （标准做法，`ffmpeg -ac 2` 默认也是丢它）；**认不出的声道数也不许整条丢**——
+/// 多出来的声道逐个 −3dB 平摊进左右，宁可略响也不能少内容。
+fn mix_coefs(ch: usize) -> (Vec<f32>, Vec<f32>) {
+    let mut l = vec![0.0; ch];
+    let mut r = vec![0.0; ch];
+    match ch {
+        0 => return (l, r),
+        1 => {
+            l[0] = 1.0;
+            r[0] = 1.0;
+            return (l, r);
+        }
+        _ => {}
+    }
+    l[0] = 1.0;
+    r[1] = 1.0;
+    match ch {
+        3 => {
+            // FL FR FC
+            l[2] += C;
+            r[2] += C;
+        }
+        4 => {
+            // FL FR BL BR（四声道）
+            l[2] += C;
+            r[3] += C;
+        }
+        5 => {
+            // FL FR FC BL BR（5.0）
+            l[2] += C;
+            r[2] += C;
+            l[3] += C;
+            r[4] += C;
+        }
+        6 => {
+            // FL FR FC LFE BL BR（5.1，LFE 不参与）
+            l[2] += C;
+            r[2] += C;
+            l[4] += C;
+            r[5] += C;
+        }
+        7 => {
+            // FL FR FC LFE BC SL SR（6.1）
+            l[2] += C;
+            r[2] += C;
+            l[4] += C;
+            r[4] += C;
+            l[5] += C;
+            r[6] += C;
+        }
+        8 => {
+            // FL FR FC LFE BL BR SL SR（7.1）
+            l[2] += C;
+            r[2] += C;
+            l[4] += C;
+            l[6] += C;
+            r[5] += C;
+            r[7] += C;
+        }
+        _ => {
+            for i in 2..ch {
+                l[i] += C;
+                r[i] += C;
+            }
+        }
+    }
+    (l, r)
+}
 
 fn push(win: &WebviewWindow, v: Value) {
     let _ = win.emit("dm://msg", v);
