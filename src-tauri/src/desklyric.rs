@@ -4,7 +4,7 @@
 //! 但**结构和交互保持一致**：
 //!   · 贴顶窄条（宽度=屏幕比例），可拖，位置记忆
 //!   · 悬停浮出底部控制条：上一首 / 播放暂停 / 下一首 / 锁定 / 设置 / 关闭（46px 高，六枚圆按钮）
-//!   · 锁定后逐点穿透（WM_NCHITTEST 返回 HTTRANSPARENT），只在右上角留一枚小锁
+//!   · 锁定后整窗对鼠标透明（WS_EX_TRANSPARENT，能跨进程），只有右上角的小锁还认鼠标
 //!   · 单行/双行、已播/当前/未播三色、逐字高亮、字号字体粗斜体、透明度、描边、竖排
 //! 设置窗是第二个 webview（`lyricset`），改动实时生效并落盘。
 
@@ -23,9 +23,11 @@ const LBL_SET: &str = "lyricset";
 /// 控制条高度（C# 的 BarH）
 const BAR_H: f64 = 46.0;
 const WM_ERASEBKGND: u32 = 0x0014;
-const WM_NCHITTEST: u32 = 0x0084;
-const HTTRANSPARENT: isize = -1;
-const HTCLIENT: isize = 1;
+const GWL_EXSTYLE: i32 = -20;
+const WS_EX_TRANSPARENT: isize = 0x0000_0020;
+const WS_EX_LAYERED: isize = 0x0008_0000;
+/// 小锁热区的额外容差（物理像素），光标边缘擦到也算
+const BADGE_PAD: i32 = 3;
 
 #[repr(C)]
 struct Point {
@@ -36,9 +38,10 @@ struct Point {
 extern "system" {
     fn SetWindowSubclass(hwnd: isize, proc_: usize, id: usize, data: usize) -> i32;
     fn DefSubclassProc(hwnd: isize, msg: u32, wp: usize, lp: isize) -> isize;
-    fn EnumChildWindows(hwnd: isize, proc_: usize, l: isize) -> i32;
-    fn GetClassNameW(hwnd: isize, buf: *mut u16, n: i32) -> i32;
     fn ScreenToClient(hwnd: isize, pt: *mut Point) -> i32;
+    fn GetCursorPos(pt: *mut Point) -> i32;
+    fn GetWindowLongPtrW(hwnd: isize, idx: i32) -> isize;
+    fn SetWindowLongPtrW(hwnd: isize, idx: i32, val: isize) -> isize;
 }
 
 // ---------------- 样式（字段和 C# LyricStyle 一一对应） ----------------
@@ -109,9 +112,8 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 static LOCKED: AtomicBool = AtomicBool::new(false);
 /// 歌词行：(这首歌的路径, 行)；换歌才重解析
 static LINES: LazyLock<Mutex<(String, Vec<Line>)>> = LazyLock::new(|| Mutex::new((String::new(), Vec::new())));
-/// 锁定态里那枚小锁的客户区矩形（物理像素），给 WM_NCHITTEST 用
+/// 锁定态里那枚小锁的客户区矩形（物理像素），给穿透看门狗用
 static BADGE: LazyLock<Mutex<(i32, i32, i32, i32)>> = LazyLock::new(|| Mutex::new((0, 0, 0, 0)));
-static HOOKED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Serialize)]
 pub struct Line {
@@ -302,53 +304,67 @@ unsafe extern "system" fn no_erase(hwnd: isize, msg: u32, wp: usize, lp: isize, 
     DefSubclassProc(hwnd, msg, wp, lp)
 }
 
-// ---------------- 锁定：逐点穿透 ----------------
+// ---------------- 锁定：整窗穿透，只留小锁可点 ----------------
+//
+// WM_NCHITTEST 返回 HTTRANSPARENT 只在同一线程的窗口之间让位，跨进程根本传不过去，
+// 所以「锁定后点得到底下别的程序」必须用 WS_EX_TRANSPARENT（整窗对鼠标透明）。
+// 但它是一刀切的，于是配一个 40ms 的光标看门狗：光标进小锁热区就把透明取掉，
+// 让那一下点击落在按钮上；一离开立刻恢复透明。对外表现就是「只有锁定按钮不穿透」。
 
-static FOUND: AtomicIsize = AtomicIsize::new(0);
+static LOCK_HWND: AtomicIsize = AtomicIsize::new(0);
+static WATCHING: AtomicBool = AtomicBool::new(false);
 
-unsafe extern "system" fn find_render(hwnd: isize, _l: isize) -> i32 {
-    let mut buf = [0u16; 128];
-    let n = GetClassNameW(hwnd, buf.as_mut_ptr(), 128);
-    let name = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
-    if name.contains("Chrome_RenderWidgetHostHWND") {
-        FOUND.store(hwnd, Ordering::Relaxed);
-        return 0;
-    }
-    1
-}
-
-/// 锁定时只有小锁那一小块认鼠标，其余位置一律 HTTRANSPARENT（点得到底下的东西）。
-/// 必须挂到 WebView2 的渲染子窗口上——鼠标消息是发给最深的子窗口的，
-/// 挂在顶层窗口上永远轮不到它判定。
-unsafe extern "system" fn hit_lock(hwnd: isize, msg: u32, wp: usize, lp: isize, _id: usize, _d: usize) -> isize {
-    if msg == WM_NCHITTEST && LOCKED.load(Ordering::Relaxed) {
-        let mut p = Point { x: (lp as i32) << 16 >> 16, y: ((lp as i32) >> 16) as i16 as i32 };
-        ScreenToClient(hwnd, &mut p);
-        let (bx, by, bw, bh) = *BADGE.lock().unwrap_or_else(|e| e.into_inner());
-        if p.x >= bx && p.x < bx + bw && p.y >= by && p.y < by + bh {
-            return HTCLIENT;
-        }
-        return HTTRANSPARENT;
-    }
-    DefSubclassProc(hwnd, msg, wp, lp)
-}
-
-fn hook_render(w: &WebviewWindow) -> bool {
-    if HOOKED.load(Ordering::Relaxed) {
-        return true;
-    }
-    let Ok(hwnd) = w.hwnd() else { return false };
-    FOUND.store(0, Ordering::Relaxed);
+fn set_transparent(hwnd: isize, on: bool) {
     unsafe {
-        EnumChildWindows(hwnd.0 as isize, find_render as *const () as usize, 0);
-        let child = FOUND.load(Ordering::Relaxed);
-        if child == 0 {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let want = if on {
+            ex | WS_EX_TRANSPARENT | WS_EX_LAYERED
+        } else {
+            ex & !WS_EX_TRANSPARENT
+        };
+        if want != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+        }
+    }
+}
+
+fn cursor_over_badge(hwnd: isize) -> bool {
+    let mut p = Point { x: 0, y: 0 };
+    unsafe {
+        if GetCursorPos(&mut p) == 0 || ScreenToClient(hwnd, &mut p) == 0 {
             return false;
         }
-        SetWindowSubclass(child, hit_lock as *const () as usize, 0x4C5A, 0);
     }
-    HOOKED.store(true, Ordering::Relaxed);
-    true
+    let (bx, by, bw, bh) = *BADGE.lock().unwrap_or_else(|e| e.into_inner());
+    if bw <= 0 {
+        return false;
+    }
+    p.x >= bx - BADGE_PAD && p.x < bx + bw + BADGE_PAD && p.y >= by - BADGE_PAD && p.y < by + bh + BADGE_PAD
+}
+
+/// 看门狗：只在锁定期间活着，解锁即退出，不常驻。
+fn start_watchdog() {
+    if WATCHING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    std::thread::spawn(|| {
+        loop {
+            if !LOCKED.load(Ordering::Relaxed) {
+                WATCHING.store(false, Ordering::Relaxed);
+                // 收尾这一瞬间又被锁上：接着干，别留个没人看管的透明窗口
+                if !LOCKED.load(Ordering::Relaxed) {
+                    break;
+                }
+                WATCHING.store(true, Ordering::Relaxed);
+                continue;
+            }
+            let hwnd = LOCK_HWND.load(Ordering::Relaxed);
+            if hwnd != 0 {
+                set_transparent(hwnd, !cursor_over_badge(hwnd));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+    });
 }
 
 pub fn set_locked(w: &WebviewWindow, on: bool) {
@@ -357,13 +373,14 @@ pub fn set_locked(w: &WebviewWindow, on: bool) {
         remember(w);
         relayout(w, &style());
     }
-    // 挂不上渲染子窗口就退回整窗穿透（那样条上点不了，只能从托盘「解锁桌面歌词」解）
-    let hooked = hook_render(w);
+    let Ok(hwnd) = w.hwnd() else { return };
+    LOCK_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
     LOCKED.store(on, Ordering::Relaxed);
-    if on && !hooked {
-        let _ = w.set_ignore_cursor_events(true);
-    } else if !on {
-        let _ = w.set_ignore_cursor_events(false);
+    if on {
+        set_transparent(hwnd.0 as isize, true);
+        start_watchdog();
+    } else {
+        set_transparent(hwnd.0 as isize, false);
     }
     {
         let mut st = STYLE.lock().unwrap_or_else(|e| e.into_inner());
