@@ -32,8 +32,8 @@ fn state_file() -> Option<std::path::PathBuf> {
     Some(std::path::Path::new(&base).join("DreamMusic").join("mini.json"))
 }
 
-fn build(app: &AppHandle) -> Option<WebviewWindow> {
-    let w = WebviewWindowBuilder::new(app, LBL, WebviewUrl::App("mini.html".into()))
+pub fn init(app: &AppHandle) {
+    let Ok(w) = WebviewWindowBuilder::new(app, LBL, WebviewUrl::App("mini.html".into()))
         .title("梦之音乐 · 迷你条")
         .inner_size(W_MIN, H)
         .decorations(false)
@@ -47,7 +47,9 @@ fn build(app: &AppHandle) -> Option<WebviewWindow> {
         .visible(false)
         .initialization_script(crate::bridge::SHIM_JS)
         .build()
-        .ok()?;
+    else {
+        return;
+    };
     crate::backdrop::init(&w);
     crate::backdrop::apply(&w, "glass");
     let _ = w.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
@@ -59,7 +61,7 @@ fn build(app: &AppHandle) -> Option<WebviewWindow> {
     if let Some((x, y)) = load_pos() {
         *POS.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y));
         let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
-        return Some(w);
+        return;
     }
     // 首次给个默认位：右下角，避开任务栏
     if let Ok(Some(m)) = w.current_monitor() {
@@ -69,7 +71,6 @@ fn build(app: &AppHandle) -> Option<WebviewWindow> {
         let y = area.height - H - 96.0;
         let _ = w.set_position(tauri::LogicalPosition::new(x.max(0.0), y.max(0.0)));
     }
-    Some(w)
 }
 
 fn load_pos() -> Option<(i32, i32)> {
@@ -92,29 +93,18 @@ pub fn remember(w: &WebviewWindow) {
 
 /// 开 / 关迷你条。开的时候顺手把主窗口收起来，关的时候不弹主窗口（走托盘或双击还原）。
 pub fn set(app: &AppHandle, on: bool) {
+    let Some(w) = app.get_webview_window(LBL) else { return };
     if on {
         if let Some(main) = app.get_webview_window("main") {
             let _ = main.hide();
         }
-        // 迷你条用时才建：build() 要等事件循环，放后台线程才不会卡住主线程
-        let app = app.clone();
-        std::thread::spawn(move || {
-            let w = match app.get_webview_window(LBL) {
-                Some(w) => w,
-                None => match build(&app) {
-                    Some(w) => w,
-                    None => return,
-                },
-            };
-            if let Ok(hwnd) = w.hwnd() {
-                // tao 建窗时会重写扩展样式，建窗阶段加的会被冲掉，显示前再补一次
-                unsafe { add_tool_window(hwnd.0 as isize) };
-            }
-            let _ = w.show();
-        });
-    } else if let Some(w) = app.get_webview_window(LBL) {
+        if let Ok(hwnd) = w.hwnd() {
+            // tao 建窗时会重写扩展样式，建窗阶段加的会被冲掉，显示前再补一次
+            unsafe { add_tool_window(hwnd.0 as isize) };
+        }
+        let _ = w.show();
+    } else {
         let _ = w.hide();
-        let _ = w.destroy();
     }
     SHOWN.store(on, Ordering::Relaxed);
 }
@@ -123,7 +113,6 @@ pub fn set(app: &AppHandle, on: bool) {
 pub fn restore(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(LBL) {
         let _ = w.hide();
-        let _ = w.destroy();
     }
     SHOWN.store(false, Ordering::Relaxed);
     if let Some(main) = app.get_webview_window("main") {
@@ -136,7 +125,6 @@ pub fn restore(app: &AppHandle) {
 /// 迷你条上的 ×：只收窗口，播放继续，主窗口也不弹出来
 pub fn hide(w: &WebviewWindow) {
     let _ = w.hide();
-    let _ = w.destroy();
     SHOWN.store(false, Ordering::Relaxed);
 }
 
