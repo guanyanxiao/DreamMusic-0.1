@@ -70,25 +70,27 @@
   /* 竖排长句超出条体高度：跟着当前唱到的那个字往上推，别让后半句被裁掉。
      只在竖排做——横排用的是省略号，口径见 docs/变更台账.md */
   function followVertical(d) {
-    lnCur.style.transform = '';
-    var br = body.getBoundingClientRect();
-    if (!br.height) return;
+    // 只在"这一句比条体高"时才滚；用 offsetTop/offsetHeight 量（不受 transform 影响，
+    // 否则配合 CSS transition 会自己量到动画中的位置、来回抖）
+    var h = body.clientHeight;
+    var lnH = lnCur.offsetHeight;
+    var maxShift = lnH - h + 8;
+    if (!h || maxShift <= 4) { lnCur.style.transform = ''; return; }
     var chs = lnCur.querySelectorAll('.ch');
-    var shift = 0;
+    var shift;
     if (chs.length) {
       var cur = null;
       for (var i = 0; i < chs.length; i++) if (chs[i].classList.contains('on')) cur = chs[i];
       if (!cur) cur = chs[0];
-      shift = cur.getBoundingClientRect().top - br.top - br.height * 0.55;
+      shift = cur.offsetTop - h * 0.55;
     } else {
       // 整句没有字级时间戳：按这句的时间进度滚，滚到底就停
-      var over = lnCur.getBoundingClientRect().height - br.height + 8;
       var t = d.cur.t, end = d.cur.end;
-      if (over > 0 && t && end > t && d.pos > t) {
-        shift = Math.min(1, (d.pos - t) / (end - t)) * over;
-      }
+      shift = 0;
+      if (t && end > t && d.pos > t) shift = Math.min(1, (d.pos - t) / (end - t)) * maxShift;
     }
-    if (shift > 4) lnCur.style.transform = 'translateY(' + (-Math.round(shift)) + 'px)';
+    if (shift > maxShift) shift = maxShift;
+    lnCur.style.transform = shift > 4 ? 'translateY(' + (-Math.round(shift)) + 'px)' : '';
   }
 
   function applyStyle(st) {
