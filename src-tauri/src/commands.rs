@@ -110,7 +110,105 @@ pub fn dispatch(win: &tauri::WebviewWindow, msg: &Value) {
             win,
             msg.get("value").and_then(Value::as_u64).unwrap_or(80).min(100) as u8,
         ),
+
+        // ---------------- 阶段 1：播放模式 / 队列操作 ----------------
+        "play-mode" => crate::library::set_mode(
+            msg.get("mode").and_then(Value::as_i64).unwrap_or(0),
+        ),
+        "play-lib" => crate::library::play_lib(
+            win,
+            msg.get("value").and_then(Value::as_i64).unwrap_or(-1),
+        ),
+        "queue-sort" => {
+            let field = msg.get("field").and_then(Value::as_str).unwrap_or("none");
+            let dir = msg.get("dir").and_then(Value::as_i64).unwrap_or(1);
+            crate::library::sort_queue(win, field, dir < 0);
+        }
+        "queue-insert" => {
+            if let Some(i) = msg.get("index").and_then(Value::as_u64) {
+                crate::library::queue_insert(win, i as usize);
+            }
+        }
+
+        // ---------------- 阶段 1：文件/链接/会话/系统集成 ----------------
+        "reveal-path" => reveal_path(
+            msg.get("path").and_then(Value::as_str).unwrap_or_default(),
+        ),
+        "open-url" => open_url(
+            msg.get("url").and_then(Value::as_str).unwrap_or_default(),
+        ),
+        "session-clear" => {
+            crate::session::clear();
+            crate::library::toast(win, "已清掉续播记录");
+        }
+        "win-state" => crate::winassoc::push_state(win),
+        "win-assoc" => crate::winassoc::handle(
+            win,
+            msg.get("action").and_then(Value::as_str).unwrap_or("register"),
+        ),
+        "win-open-defaults" => crate::winassoc::open_defaults(),
+
+        // ---------------- 阶段 1：A-B / 睡眠 / 查重 / 预设 ----------------
+        "ab-loop" => crate::playfx::set_ab(
+            win,
+            msg.get("action").and_then(Value::as_str).unwrap_or(""),
+        ),
+        "sleep" => crate::playfx::sleep(win, msg),
+        "dupes" => crate::library::find_dupes(win),
+        "export-preset" => crate::preset::export(win, msg.get("ls")),
+        "import-preset" => crate::preset::import(win),
+
+        // DSP 四项（EQ / 变速 / 变调 / keep-pitch）依赖阶段 2 的真实音频处理链。
+        // 这里显式留痕：不改变音频、不回推伪造生效状态，前端存档仍保留用户选择。
+        "eq" | "speed" | "keep-pitch" | "pitch-shift" => {
+            crate::library::playback_log(&format!(
+                "dsp-pending(cmd={cmd}): 真实音效链排在阶段 2，当前版本不生效"
+            ));
+        }
+
         _ => {}
+    }
+}
+
+/// 在资源管理器里定位并选中文件：`explorer.exe /select,"path"`。
+fn reveal_path(path: &str) {
+    if path.is_empty() || !std::path::Path::new(path).is_file() {
+        return;
+    }
+    shell_exec("explorer.exe", Some(&format!("/select,\"{path}\"")));
+}
+
+/// 用默认浏览器打开 http/https 链接（与 C# 一致，拒绝其他协议）。
+fn open_url(url: &str) {
+    if url.starts_with("http://") || url.starts_with("https://") {
+        shell_exec(url, None);
+    }
+}
+
+/// ShellExecuteW 薄封装：URL 走默认浏览器，explorer 参数走文件定位。
+#[cfg(windows)]
+fn shell_exec(file: &str, params: Option<&str>) {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let to_wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let file_w = to_wide(file);
+    let params_w = params.map(to_wide);
+    let params_ptr = params_w
+        .as_ref()
+        .map(|v| v.as_ptr())
+        .unwrap_or(std::ptr::null());
+
+    unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR::null(),
+            PCWSTR(file_w.as_ptr()),
+            PCWSTR(params_ptr),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
     }
 }
 

@@ -95,9 +95,16 @@ enum Cmd {
 }
 
 static TX: OnceLock<Sender<Cmd>> = OnceLock::new();
+/// 是否已经向系统媒体会话推送过曲目（供「系统集成」设置页显示状态）。
+static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn is_active() -> bool {
+    ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 pub fn set_track(title: &str, artist: &str, album: &str, thumb: &str) {
     if let Some(tx) = TX.get() {
+        ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = tx.send(Cmd::Track {
             title: title.to_string(),
             artist: artist.to_string(),

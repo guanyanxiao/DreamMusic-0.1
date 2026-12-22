@@ -60,6 +60,13 @@ fn save(p: &Prefs) {
     );
 }
 
+/// 导入预设时整体替换偏好：落盘、更新内存、立刻应用防睡眠策略。
+pub fn replace(p: Prefs) {
+    save(&p);
+    *P.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
+    apply_sleep_block();
+}
+
 /// 回推一次真实状态：页面按回推值渲染，不信自己点的那个值。
 pub fn push(win: &WebviewWindow) {
     let p = get();

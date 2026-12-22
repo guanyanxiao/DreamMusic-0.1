@@ -14,6 +14,8 @@ mod fonts;
 mod library;
 mod mini;
 mod lyric;
+mod playfx;
+mod preset;
 mod prefs;
 mod session;
 mod spectrum;
@@ -22,10 +24,13 @@ mod sysmedia;
 mod thumbar;
 mod winsize;
 mod tray;
+mod winassoc;
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 fn main() {
+    // 必须赶在 SMTC 创建前绑定进程 AUMID 与显示名（媒体卡片标题来源）。
+    winassoc::set_aumid();
     library::boot();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -98,6 +103,8 @@ fn main() {
             // 桌面歌词：第二块置顶透明窗口，先建好藏着，按钮/托盘再叫它出来
             desklyric::init(&win.app_handle().clone());
             mini::init(&win.app_handle().clone());
+            // 安装版首次运行静默补登记文件关联（开发目录 target\ 下不写注册表）
+            winassoc::maybe_auto_register();
             // 上次扫过的目录接回来（读标签在后台线程，不挡开窗）
             library::startup(&win);
             // 进度回灌（250ms 一次），顺带处理一首放完换下一首

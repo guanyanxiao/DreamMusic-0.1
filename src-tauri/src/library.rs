@@ -2,9 +2,11 @@
 //!
 //! 只做"把本地文件变成界面能吃的数据"，出声那部分是下一步（播放链）。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use lofty::prelude::*;
@@ -47,6 +49,140 @@ static QUEUE: Mutex<(Vec<Track>, i32)> = Mutex::new((Vec::new(), -1));
 /// 扫描过的目录，重启后跟着恢复，不用每次重新选。
 static DIRS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+// ---------------- 播放模式（0 顺序循环 / 1 单曲循环 / 2 随机 / 3 倒序 / 4 播完即停） ----------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Mode {
+    Seq = 0,
+    One = 1,
+    Shuffle = 2,
+    Back = 3,
+    StopAtEnd = 4,
+}
+
+impl Mode {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Mode::One,
+            2 => Mode::Shuffle,
+            3 => Mode::Back,
+            4 => Mode::StopAtEnd,
+            _ => Mode::Seq,
+        }
+    }
+}
+
+static MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// 随机模式的「来路栈」：手动跳走前压栈，「上一首」按原路退回。
+static HISTORY: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+fn current_mode() -> Mode {
+    Mode::from_u8(MODE.load(Ordering::Relaxed))
+}
+
+/// 不引第三方随机库：系统时钟纳秒混合 xorshift，只用于选曲。
+fn fast_random(n: usize) -> usize {
+    if n <= 1 {
+        return 0;
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9e37_79b9_7f4a_7c15);
+    let mut x = nanos ^ 0x243f_6a88_85a3_08d3;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    (x % n as u64) as usize
+}
+
+/// 环形 ±1，兼容 index=-1（尚未选曲）的欧几里得取模。
+fn wrap_index(index: i32, delta: i32, n: usize) -> usize {
+    let n = n as i32;
+    let v = ((index + delta) % n + n) % n;
+    v as usize
+}
+
+/// 随机选曲：n>1 时绝不落在当前这首（与 C# `RandomIndex` 同口径）。
+fn shuffle_pick(cur: usize, n: usize, mut roll: impl FnMut(usize) -> usize) -> usize {
+    if n <= 1 {
+        return 0;
+    }
+    let mut p = roll(n);
+    while p == cur {
+        p = roll(n);
+    }
+    p
+}
+
+/// 一首自然播完后宿主应采取的动作。
+#[derive(Debug, PartialEq, Eq)]
+enum EndAction {
+    Goto(usize),
+    Replay,
+    StopReset,
+}
+
+/// 自然结束的选曲决策（纯函数，单测覆盖边界）。
+fn decide_auto(mode: Mode, cur: usize, n: usize, roll: impl FnMut(usize) -> usize) -> EndAction {
+    match mode {
+        Mode::One => EndAction::Replay,
+        Mode::StopAtEnd => EndAction::StopReset,
+        Mode::Back => {
+            if cur > 0 {
+                EndAction::Goto(cur - 1)
+            } else {
+                EndAction::StopReset
+            }
+        }
+        Mode::Shuffle => EndAction::Goto(shuffle_pick(cur, n, roll)),
+        Mode::Seq => EndAction::Goto((cur + 1) % n),
+    }
+}
+
+/// 手动「下一首」的目标下标。
+fn decide_next(mode: Mode, cur: usize, n: usize, roll: impl FnMut(usize) -> usize) -> usize {
+    match mode {
+        // 倒序里「下一首」往编号小的方向走
+        Mode::Back => wrap_index(cur as i32, -1, n),
+        Mode::Shuffle => shuffle_pick(cur, n, roll),
+        _ => wrap_index(cur as i32, 1, n),
+    }
+}
+
+/// 手动「上一首」：随机优先弹来路栈；倒序方向相反；其余环形 -1。
+fn decide_prev(mode: Mode, cur: usize, n: usize, history_back: Option<usize>) -> usize {
+    match mode {
+        Mode::Back => wrap_index(cur as i32, 1, n),
+        Mode::Shuffle => history_back.unwrap_or_else(|| wrap_index(cur as i32, -1, n)),
+        _ => wrap_index(cur as i32, -1, n),
+    }
+}
+
+/// 播放状态机诊断日志：`%LOCALAPPDATA%\DreamMusic\cache\playback.log`，不进项目目录。
+pub(crate) fn playback_log(line: &str) {
+    let Some(base) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else {
+        return;
+    };
+    let dir = base.join("DreamMusic").join("cache");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("playback.log"))
+    {
+        let _ = writeln!(
+            f,
+            "{} {line}",
+            chrono::Local::now().format("%H:%M:%S%.3f")
+        );
+    }
+}
+
 const AUDIO_EXTS: [&str; 11] = [
     "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma", "ape", "aiff", "aif",
 ];
@@ -55,23 +191,17 @@ fn push(win: &WebviewWindow, v: Value) {
     let _ = win.emit("dm://msg", v);
 }
 
-fn toast(win: &WebviewWindow, text: &str) {
+pub(crate) fn toast(win: &WebviewWindow, text: &str) {
     push(win, json!({ "type": "toast", "text": text }));
 }
 
 /// 前端启动后的第一句 `ready`：把界面需要的初始状态一次性推回去。
 pub fn ready(win: &WebviewWindow) {
     push(win, json!({ "type": "ver", "v": env!("CARGO_PKG_VERSION") }));
-    push(win, json!({
-        "type": "fx",
-        "rate": 1.0, "keepPitch": true, "semitones": 0,
-        "eqEnabled": false, "eqPreset": "Flat",
-        "abA": -1, "abB": -1,
-        "sleepTrackEnd": false, "sleepLeftMs": -1
-    }));
+    // A-B / 睡眠定时的真实状态（DSP 四项仍为阶段 2 待接入，见 playfx 模块说明）。
+    crate::playfx::push_fx(win);
     crate::prefs::push(win);
-    push(win, json!({ "type": "winstate",
-        "media": false, "registered": false, "exts": 0, "total": 12, "defaults": 0 }));
+    crate::winassoc::push_state(win);
     crate::stats::push(win);
     push_library(win);
     mark("ready 回灌曲库完成");
@@ -461,15 +591,148 @@ pub fn push_queue(win: &WebviewWindow) {
 
 /// `select {value}`：点队列里的第 N 首，直接换歌播放
 pub fn select(win: &WebviewWindow, value: i32) {
-    let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-    if value < 0 || value as usize >= q.0.len() {
+    if value < 0 {
         return;
     }
-    q.1 = value;
-    let t = q.0[value as usize].clone();
-    drop(q);
+    goto(win, value as usize, false);
+}
+
+/// 切到队列第 target 首并起播。
+/// `from_history=true` 表示随机模式「上一首」弹栈退回，本次不再压入来路栈。
+fn goto(win: &WebviewWindow, target: usize, from_history: bool) {
+    let t = {
+        let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        if target >= q.0.len() {
+            return;
+        }
+        let old = q.1;
+        if current_mode() == Mode::Shuffle
+            && !from_history
+            && old >= 0
+            && old as usize != target
+        {
+            HISTORY
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(old as usize);
+        }
+        q.1 = target as i32;
+        q.0[target].clone()
+    };
+    playback_log(&format!("goto {target} from_history={from_history}"));
     push_queue(win);
-    play(win, value, &t);
+    play(win, target as i32, &t);
+}
+
+/// `play-mode {mode}`：前端切换时发，启动也会重发；切模式清空随机来路栈。
+pub fn set_mode(mode: i64) {
+    let m = Mode::from_u8(mode.clamp(0, 4) as u8);
+    let prev = MODE.swap(m as u8, Ordering::Relaxed);
+    if prev != m as u8 {
+        HISTORY.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        playback_log(&format!(
+            "play-mode {} -> {}",
+            Mode::from_u8(prev) as u8,
+            m as u8
+        ));
+    }
+}
+
+/// `play-lib {value}`：播放页点歌——队列按整库重建并从该首起播。
+pub fn play_lib(win: &WebviewWindow, index: i64) {
+    let all = LIB.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if index < 0 || index as usize >= all.len() {
+        return;
+    }
+    HISTORY.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    {
+        let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        q.0 = all;
+        q.1 = -1;
+    }
+    // goto 内部会按目标下标 push_queue，这里不再用 -1 下标多推一次。
+    goto(win, index as usize, false);
+}
+
+/// `queue-sort {field,dir}`：只重排队列，按路径把当前播放项指回来，不碰播放器。
+pub fn sort_queue(win: &WebviewWindow, field: &str, descending: bool) {
+    let lib_order: HashMap<String, usize> = LIB
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.path.clone(), i))
+        .collect();
+
+    let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    if q.0.len() < 2 {
+        return;
+    }
+    let current_path = if q.1 >= 0 {
+        q.0.get(q.1 as usize).map(|t| t.path.clone())
+    } else {
+        None
+    };
+
+    match field {
+        "none" => q
+            .0
+            .sort_by_key(|t| lib_order.get(&t.path).copied().unwrap_or(usize::MAX)),
+        "artist" => q
+            .0
+            .sort_by(|a, b| a.artist.to_lowercase().cmp(&b.artist.to_lowercase())),
+        "album" => q
+            .0
+            .sort_by(|a, b| a.album.to_lowercase().cmp(&b.album.to_lowercase())),
+        "duration" => q.0.sort_by_key(|t| t.duration_ms),
+        "format" => q
+            .0
+            .sort_by(|a, b| a.format.to_lowercase().cmp(&b.format.to_lowercase())),
+        // title 与未知字段都按标题排（C# 默认分支）
+        _ => q
+            .0
+            .sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
+    }
+    if descending {
+        q.0.reverse();
+    }
+
+    q.1 = current_path
+        .and_then(|p| q.0.iter().position(|t| t.path == p))
+        .map(|i| i as i32)
+        .unwrap_or(-1);
+    drop(q);
+    playback_log(&format!("queue-sort {field} desc={descending}"));
+    push_queue(win);
+}
+
+/// `queue-insert {index}`：把曲库该首插到当前曲之后；按路径去重；当前播放不被打乱。
+pub fn queue_insert(win: &WebviewWindow, lib_index: usize) {
+    let item = LIB
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(lib_index)
+        .cloned();
+    let Some(item) = item else { return };
+
+    let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    let current_path = if q.1 >= 0 {
+        q.0.get(q.1 as usize).map(|t| t.path.clone())
+    } else {
+        None
+    };
+    q.0.retain(|t| t.path != item.path);
+    // 去重后按「当前曲路径」重新定位插入点，避免用过期下标。
+    let at = insert_anchor(&q.0, current_path.as_deref());
+    q.0.insert(at, item);
+    q.1 = current_path
+        .and_then(|p| q.0.iter().position(|t| t.path == p))
+        .map(|i| i as i32)
+        .unwrap_or(-1);
+    drop(q);
+
+    push_queue(win);
+    toast(win, "已推荐到播放队列");
 }
 
 /// 装一首并开声（装载失败的提示由 audio 层发）
@@ -495,24 +758,73 @@ pub fn play_current(win: &WebviewWindow) {
     }
 }
 
-/// 换到上一首 / 下一首（到头绕回另一头）
+/// 手动上一首 / 下一首。前端按钮、SMTC 媒体键、任务栏缩略图、托盘、桌面歌词都走这里。
 pub fn step(win: &WebviewWindow, dir: i32) {
-    let (items, index) = {
+    let (n, index) = {
         let q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-        (q.0.clone(), q.1)
+        (q.0.len(), q.1)
     };
-    if items.is_empty() {
+    if n == 0 {
         return;
     }
-    let n = items.len() as i32;
-    let next = ((index.max(0) + dir) % n + n) % n;
-    let t = items[next as usize].clone();
-    {
-        let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-        q.1 = next;
+    // 还没选过任何一首：下一首从第一首起，上一首落到最后一首。
+    if index < 0 {
+        goto(win, if dir < 0 { n - 1 } else { 0 }, false);
+        return;
     }
-    push_queue(win);
-    play(win, next, &t);
+    let cur = index as usize;
+    let mode = current_mode();
+
+    if dir < 0 {
+        // 随机模式：上一首优先弹来路栈；栈空或下标失效再走环形。
+        let back = if mode == Mode::Shuffle {
+            let mut h = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+            h.pop().filter(|i| *i < n)
+        } else {
+            None
+        };
+        let from_history = back.is_some();
+        let target = decide_prev(mode, cur, n, back);
+        goto(win, target, from_history);
+    } else {
+        let target = decide_next(mode, cur, n, fast_random);
+        goto(win, target, false);
+    }
+}
+
+/// 一首自然播完：由音频 tick 在「播放器从有声变空」的结束边沿调用。
+/// 手动切歌不走这里，所以播完即停不会拦住用户手动下一首。
+pub fn on_ended(win: &WebviewWindow) {
+    // 睡眠「本曲结束后暂停」优先于一切续播模式（C# OnEnded 同优先级）。
+    if crate::playfx::take_track_end() {
+        playback_log("ended: sleep track-end");
+        crate::audio::pause_and_rewind(win);
+        crate::playfx::notify_sleep(win, "已按睡眠定时在本曲结束后暂停");
+        return;
+    }
+
+    let (n, cur) = {
+        let q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        if q.0.is_empty() {
+            return;
+        }
+        (q.0.len(), q.1.max(0) as usize)
+    };
+
+    match decide_auto(current_mode(), cur, n, fast_random) {
+        EndAction::Goto(i) => {
+            playback_log(&format!("ended: auto goto {i}"));
+            goto(win, i, false);
+        }
+        EndAction::Replay => {
+            playback_log("ended: replay one");
+            crate::audio::replay(win);
+        }
+        EndAction::StopReset => {
+            playback_log("ended: stop and rewind");
+            crate::audio::pause_and_rewind(win);
+        }
+    }
 }
 
 /// `queue {indices}`：按曲库下标换一队歌，并从第一首开始放。
@@ -546,6 +858,89 @@ pub fn startup(win: &WebviewWindow) {
         let paths: Vec<PathBuf> = dirs.into_iter().map(PathBuf::from).collect();
         scan_into(win, paths);
     }
+}
+
+/// 推荐入队的插入位置：当前曲之后；没有当前曲就追加到队尾。
+fn insert_anchor(items: &[Track], current_path: Option<&str>) -> usize {
+    current_path
+        .and_then(|p| items.iter().position(|t| t.path == p))
+        .map(|i| i + 1)
+        .unwrap_or(items.len())
+        .min(items.len())
+}
+
+/// `dupes`：先按文件大小分组，大小相同的再算「头 512KB + 尾 512KB + 大小」SHA256 指纹，
+/// 后台线程执行，避免大库卡 UI；最多回 60 组（与 C# 一致）。
+pub fn find_dupes(win: &WebviewWindow) {
+    let snapshot: Vec<(String, String, String)> = LIB
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|t| (t.path.clone(), t.title.clone(), t.artist.clone()))
+        .collect();
+    let w = win.clone();
+    std::thread::spawn(move || {
+        let mut by_size: HashMap<u64, Vec<(String, String, String)>> = HashMap::new();
+        for (path, title, artist) in snapshot {
+            if let Ok(md) = std::fs::metadata(&path) {
+                if md.len() > 0 {
+                    by_size.entry(md.len()).or_default().push((path, title, artist));
+                }
+            }
+        }
+
+        let mut groups: Vec<Value> = Vec::new();
+        for (size, files) in by_size {
+            if files.len() < 2 {
+                continue;
+            }
+            let mut by_hash: HashMap<String, Vec<Value>> = HashMap::new();
+            for (path, title, artist) in files {
+                let Some(hash) = quick_fingerprint(&path, size) else {
+                    continue;
+                };
+                by_hash.entry(hash).or_default().push(json!({
+                    "path": path, "title": title, "artist": artist, "size": size
+                }));
+            }
+            for items in by_hash.into_values() {
+                if items.len() >= 2 {
+                    groups.push(json!(items));
+                }
+            }
+        }
+        groups.truncate(60);
+        push(&w, json!({ "type": "dupes", "groups": groups }));
+    });
+}
+
+/// 快速指纹：头/尾各 512KB 的 SHA256，再拼文件大小（C# `QuickHash` 同口径）。
+fn quick_fingerprint(path: &str, size: u64) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+    const CHUNK: u64 = 512 * 1024;
+
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+
+    let head_len = CHUNK.min(size) as usize;
+    let mut head = vec![0u8; head_len];
+    let n = f.read(&mut head).ok()?;
+    hasher.update(&head[..n]);
+
+    if size > CHUNK {
+        f.seek(SeekFrom::End(-(CHUNK as i64))).ok()?;
+        let mut tail = vec![0u8; CHUNK as usize];
+        let m = f.read(&mut tail).ok()?;
+        hasher.update(&tail[..m]);
+    }
+    // sha2 0.11 的摘要数组不再直接实现 LowerHex，手动转小写十六进制。
+    let hex: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Some(format!("{hex}:{size}"))
 }
 
 /// 续播：把上次那一首摆回去、定位到那一秒，但保持暂停。
@@ -630,4 +1025,108 @@ fn load_dirs() -> Vec<String> {
 fn save_dirs(dirs: &[String]) {
     let Some(p) = config_path() else { return };
     let _ = std::fs::write(p, json!({ "dirs": dirs }).to_string());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(path: &str) -> Track {
+        Track {
+            title: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            duration_ms: 0,
+            path: path.to_string(),
+            format: String::new(),
+            thumb: String::new(),
+        }
+    }
+
+    /// 固定随机序列：先返回当前下标（验证会重抽），再返回指定值。
+    fn scripted_roll(first_bad: usize, then: usize) -> impl FnMut(usize) -> usize {
+        let mut calls = 0;
+        move |_| {
+            calls += 1;
+            if calls == 1 {
+                first_bad
+            } else {
+                then
+            }
+        }
+    }
+
+    #[test]
+    fn auto_seq_wraps_only_after_last() {
+        assert_eq!(decide_auto(Mode::Seq, 0, 3, fast_random), EndAction::Goto(1));
+        assert_eq!(decide_auto(Mode::Seq, 2, 3, fast_random), EndAction::Goto(0));
+    }
+
+    #[test]
+    fn auto_one_replays_instead_of_advancing() {
+        assert_eq!(decide_auto(Mode::One, 1, 3, fast_random), EndAction::Replay);
+    }
+
+    #[test]
+    fn auto_stop_ends_and_rewinds() {
+        assert_eq!(decide_auto(Mode::StopAtEnd, 0, 3, fast_random), EndAction::StopReset);
+        assert_eq!(decide_auto(Mode::StopAtEnd, 2, 3, fast_random), EndAction::StopReset);
+    }
+
+    #[test]
+    fn auto_back_descends_and_stops_at_first() {
+        assert_eq!(decide_auto(Mode::Back, 2, 3, fast_random), EndAction::Goto(1));
+        assert_eq!(decide_auto(Mode::Back, 0, 3, fast_random), EndAction::StopReset);
+    }
+
+    #[test]
+    fn auto_shuffle_never_repeats_current() {
+        // 随机源第一次故意返回当前下标 1，必须重抽。
+        let action = decide_auto(Mode::Shuffle, 1, 4, scripted_roll(1, 3));
+        assert_eq!(action, EndAction::Goto(3));
+        for n in 1..8usize {
+            for cur in 0..n {
+                let a = decide_auto(Mode::Shuffle, cur, n, fast_random);
+                if n > 1 {
+                    assert_ne!(a, EndAction::Goto(cur), "n={n} cur={cur}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn manual_next_directions_and_wrap() {
+        assert_eq!(decide_next(Mode::Seq, 2, 3, fast_random), 0);
+        assert_eq!(decide_next(Mode::Back, 0, 3, fast_random), 2);
+        assert_eq!(decide_next(Mode::Back, 2, 3, fast_random), 1);
+        assert_eq!(decide_next(Mode::Shuffle, 1, 3, scripted_roll(1, 0)), 0);
+    }
+
+    #[test]
+    fn manual_prev_history_and_directions() {
+        // 随机：有来路弹栈，无来路环形 -1
+        assert_eq!(decide_prev(Mode::Shuffle, 2, 5, Some(0)), 0);
+        assert_eq!(decide_prev(Mode::Shuffle, 0, 5, None), 4);
+        // 倒序：上一首方向相反（编号 +1）
+        assert_eq!(decide_prev(Mode::Back, 2, 3, None), 0);
+        // 顺序：环形 -1
+        assert_eq!(decide_prev(Mode::Seq, 0, 3, None), 2);
+    }
+
+    #[test]
+    fn wrap_index_handles_negative_and_overflow() {
+        assert_eq!(wrap_index(-1, 1, 3), 0);
+        assert_eq!(wrap_index(0, -1, 3), 2);
+        assert_eq!(wrap_index(2, 1, 3), 0);
+    }
+
+    #[test]
+    fn insert_anchor_after_current_or_tail() {
+        let items = vec![track("a"), track("b"), track("c")];
+        assert_eq!(insert_anchor(&items, Some("a")), 1);
+        assert_eq!(insert_anchor(&items, Some("c")), 3);
+        assert_eq!(insert_anchor(&items, Some("missing")), 3);
+        assert_eq!(insert_anchor(&items, None), 3);
+        assert_eq!(insert_anchor(&[], None), 0);
+    }
 }

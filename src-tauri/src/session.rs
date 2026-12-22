@@ -22,6 +22,13 @@ pub fn save(path: &str, position_ms: u64) {
     let _ = std::fs::write(f, serde_json::to_string(&snap).unwrap_or_default());
 }
 
+/// `session-clear`：抹掉续播记录（写成空 path，load 即返回 None）。
+pub fn clear() {
+    if let Some(f) = file() {
+        let _ = std::fs::write(f, r#"{"path":"","position_ms":0}"#);
+    }
+}
+
 pub fn load() -> Option<Session> {
     let txt = std::fs::read_to_string(file()?).ok()?;
     let s: Session = serde_json::from_str(&txt).ok()?;

@@ -31,6 +31,9 @@ struct Eng {
     last_tick: Instant,
     last_stats_save: Instant,
     last_session_save: Instant,
+    /// 自然结束边沿：player 排空的那一拍置 true，换源/跳转/重播时清 false，
+    /// 防止空源间隙每个 tick 重复触发切歌。
+    ended: bool,
 }
 
 static ENG: Mutex<Option<Eng>> = Mutex::new(None);
@@ -221,7 +224,7 @@ pub fn start_ticker(win: WebviewWindow) {
 }
 
 fn tick(win: &WebviewWindow) {
-    let ended = {
+    let tick_out = {
         let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
         let Some(e) = guard.as_mut() else { return };
         if e.track.path.is_empty() {
@@ -256,13 +259,30 @@ fn tick(win: &WebviewWindow) {
         push(win, pos);
         crate::sysmedia::set_playback(e.playing, position_ms, duration_ms as u64);
         crate::thumbar::set_playing(e.playing);
-        let ended = e.playing && e.player.empty();
-        (ended, save_stats)
+        // 结束只认「从有声变空」的边沿：换源失败/空源间隙不会每拍重复触发。
+        let ended_now = e.playing && e.player.empty();
+        let end_edge = ended_now && !e.ended;
+        if ended_now {
+            e.ended = true;
+        }
+        // A-B 循环：播放位置越过 B 点就锁外重建回 A（seek 要重新打开文件，不能持锁做）。
+        let ab_seek = if e.playing {
+            crate::playfx::ab_cross(position_ms)
+        } else {
+            None
+        };
+        (end_edge, save_stats, ab_seek)
     };
-    if ended.0 {
-        crate::library::step(win, 1);
+    if let Some(ms) = tick_out.2 {
+        seek(win, ms, None);
+    } else if tick_out.0 {
+        crate::library::on_ended(win);
     }
-    if ended.1 {
+    // 睡眠定时（绝对时间到点）与结束边沿相互独立，暂停后本拍不再重复。
+    if crate::playfx::deadline_due() {
+        crate::playfx::fire_timer(win);
+    }
+    if tick_out.1 {
         crate::stats::save();
         crate::stats::push(win);
     }
@@ -372,6 +392,7 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
             last_tick: now,
             last_stats_save: now,
             last_session_save: now,
+            ended: false,
         });
     }
     let Some(e) = guard.as_mut() else { return };
@@ -383,12 +404,15 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
     e.index = index;
     e.playing = true;
     e.base_ms = 0;
+    e.ended = false;
     e.last_tick = Instant::now();
     crate::stats::touch(&track.path, &track.title, &track.artist);
     crate::session::save(&track.path, 0);
     push_track(win, e);
     push(win, state_json(e));
     drop(guard);
+    // 切歌清 A-B（睡眠定时/本曲结束标志保留，C# PlayAt 同行为）。
+    crate::playfx::on_track_changed(win);
     crate::prefs::apply_sleep_block();
 }
 
@@ -414,6 +438,7 @@ pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
             last_tick: now,
             last_stats_save: now,
             last_session_save: now,
+            ended: false,
         });
     }
     let Some(e) = guard.as_mut() else { return };
@@ -424,6 +449,7 @@ pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
     e.index = index;
     e.playing = false;
     e.base_ms = ms;
+    e.ended = false;
     push_track(win, e);
     push(win, state_json(e));
 }
@@ -468,6 +494,25 @@ pub fn set_playing(win: &WebviewWindow, on: bool) {
 }
 
 pub fn seek(win: &WebviewWindow, ms: u64, sid: Option<i64>) {
+    rebuild_at(win, ms, sid, None);
+}
+
+/// 单曲循环自然结束：源已排空，回到 0 继续播放（保持播放态）。
+pub fn replay(win: &WebviewWindow) {
+    rebuild_at(win, 0, None, Some(true));
+}
+
+/// 播完即停 / 倒序到首 / 睡眠本曲结束：回到 0 并强制暂停。
+pub fn pause_and_rewind(win: &WebviewWindow) {
+    let path = current_path();
+    rebuild_at(win, 0, None, Some(false));
+    if let Some(path) = path {
+        crate::session::save(&path, 0);
+    }
+}
+
+/// 按落点重建输出链。`force_play=None` 沿用当前播放/暂停态，`Some` 强制指定。
+fn rebuild_at(win: &WebviewWindow, ms: u64, sid: Option<i64>, force_play: Option<bool>) {
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(e) = guard.as_mut() else { return };
     /* 不走 Player::try_seek：它把单子塞进音频线程的周期钩子，暂停时钩子不跑，
@@ -482,18 +527,23 @@ pub fn seek(win: &WebviewWindow, ms: u64, sid: Option<i64>) {
     };
     e.player.stop();
     e.player.append(src);
-    if e.playing {
+    let should_play = force_play.unwrap_or(e.playing);
+    if should_play {
         e.player.play();
     } else {
         e.player.pause();
     }
+    e.playing = should_play;
     e.base_ms = ms;
     e.sid = sid;
+    e.ended = false;
+    e.last_tick = Instant::now();
     let mut v = state_json(e);
     v["positionMs"] = json!(ms);
     v["sid"] = json!(sid);
     drop(guard);
     push(win, v);
+    crate::prefs::apply_sleep_block();
 }
 
 /// 滚轮一格 ±4：桌面歌词条上滚音量用（C# 版同一个行为）
