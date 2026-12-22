@@ -1,17 +1,16 @@
-//! 播放链：rodio（symphonia 解码 + cpal 输出）。
+//! 播放链：audiodec 唯一解码（后台线程 + SPSC 环）→ 多声道下混 → 频谱 Tap → rodio Mixer → CPAL。
 //!
-//! 只用默认特性里的 mp3 / flac / mp4(aac) / vorbis / wav —— 正好覆盖曲库扫的那几种。
-//! 设备采样率、声道数、重采样都交给 rodio 的 mixer，这里不自己写转换。
+//! `AudiodecSource` 不离开解码线程；Mixer 消费的是只含环形缓冲读端与原子状态的 `PcmStream`。
+//! 设备采样率转换仍由 rodio Mixer 自带逻辑承担，这是提交 4 高质量 SRC 前的过渡方案。
 
-use std::fs::File;
-use std::io::BufReader;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
+use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player};
 use serde_json::{json, Value};
 use tauri::{Emitter, WebviewWindow};
 
+use crate::audiodec_stream::{open_stream, PcmStream, SourceStatus, WorkerHandle};
 use crate::library::Track;
 
 struct Eng {
@@ -27,6 +26,9 @@ struct Eng {
     /// 重建输出链时落点相对「这条源从 0 起算」的偏移：跳转后新源的 get_pos 从 0 起，
     /// 对外报的播放位置 = base_ms + get_pos
     base_ms: u64,
+    /// 当前这首的解码流状态与后台线程；换源后先取消旧源，再 join 旧线程收尾。
+    status: Option<Arc<SourceStatus>>,
+    worker: Option<WorkerHandle>,
     /// 账本的三个节拍：累加、落盘、落续播位置
     last_tick: Instant,
     last_stats_save: Instant,
@@ -103,32 +105,27 @@ impl<S: rodio::Source> rodio::Source for Stereoize<S> {
     }
 }
 
-type Src = crate::spectrum::Tap<Stereoize<Decoder<BufReader<File>>>>;
+type Src = crate::spectrum::Tap<Stereoize<PcmStream>>;
 
-/// 按起始毫秒建一条解码链。
-///
-/// `byte_len` 必须给：rodio 默认把输入当「不可 seek」的来源，symphonia 的 FLAC 只肯前向找帧，
-/// 往回定位一律报 ForwardOnly（rodio 翻成 RandomAccessNotSupported）——这就是「只能往前拖、
-/// 往回拖声音和歌词都不跟回来」的根因。给出字节长度后 symphonia 改为二分定位，前后都能跳，
-/// 且是采样级精确（已用 1:37 那首 6 声道 FLAC 对拍：20s/40s/80s 来回跳，能量与顺序解码逐段一致）。
-fn open_src(path: &str, start_ms: u64) -> Result<Src, String> {
-    let file = File::open(path).map_err(|e| format!("打不开文件：{e}"))?;
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let mut b = Decoder::builder().with_data(BufReader::new(file));
-    if len > 0 {
-        b = b.with_byte_len(len);
-    }
-    let mut d = b.build().map_err(|e| format!("解不了这个格式：{e}"))?;
-    if start_ms > 0 && d.try_seek(Duration::from_millis(start_ms)).is_err() {
-        // 退路：顺序解码丢到落点，慢一点但位置一定对
-        let n = start_ms * d.sample_rate().get() as u64 / 1000 * d.channels().get() as u64;
-        for _ in 0..n {
-            if d.next().is_none() {
-                break;
-            }
-        }
-    }
-    Ok(crate::spectrum::Tap::new(Stereoize::new(d)))
+struct OpenedSrc {
+    src: Src,
+    status: Arc<SourceStatus>,
+    base_ms: u64,
+    worker: WorkerHandle,
+}
+
+/// 正式解码入口：由 audiodec 打开并 Seek，真实 PCM 进入现有下混与频谱链。
+/// 每次重建都是全新 SPSC 环与解码线程，旧缓冲随旧源丢弃，不会与新 PCM 混流。
+fn open_src(path: &str, start_ms: u64) -> Result<OpenedSrc, crate::audiodec_stream::PlaybackError> {
+    let opened = open_stream(path, start_ms)?;
+    let base_ms = opened.info.start_ms;
+    let src = crate::spectrum::Tap::new(Stereoize::new(opened.stream));
+    Ok(OpenedSrc {
+        src,
+        status: opened.status,
+        base_ms,
+        worker: opened.worker,
+    })
 }
 
 /// 对外报的位置 = 落点偏移 + 当前源内的位置
@@ -233,6 +230,17 @@ fn tick(win: &WebviewWindow) {
         let now = Instant::now();
         let delta = now.duration_since(e.last_tick).as_secs_f64();
         e.last_tick = now;
+        // 解码中途错误：与 EOF 分开，只上报一次；停住播放，绝不当成自然结束去自动切歌。
+        let decode_error = e
+            .status
+            .as_ref()
+            .and_then(|s| s.take_error())
+            .map(|message| {
+                e.player.stop();
+                e.playing = false;
+                e.ended = true;
+                (state_json(e), message)
+            });
         // 听歌时长：只累加「真在出声」的这段，delta 异常大说明机器睡过去了，跨过它
         if e.playing && delta > 0.0 && delta < 5.0 {
             crate::stats::add(Some(&e.track.path), delta);
@@ -259,8 +267,9 @@ fn tick(win: &WebviewWindow) {
         push(win, pos);
         crate::sysmedia::set_playback(e.playing, position_ms, duration_ms as u64);
         crate::thumbar::set_playing(e.playing);
-        // 结束只认「从有声变空」的边沿：换源失败/空源间隙不会每拍重复触发。
-        let ended_now = e.playing && e.player.empty();
+        // 结束只认「真实 EOF + 环内 PCM 消费完 + 从有声变空」的边沿，欠载/异常不算结束。
+        let status_eof = e.status.as_ref().is_some_and(|s| s.is_eof());
+        let ended_now = e.playing && e.player.empty() && status_eof;
         let end_edge = ended_now && !e.ended;
         if ended_now {
             e.ended = true;
@@ -271,8 +280,12 @@ fn tick(win: &WebviewWindow) {
         } else {
             None
         };
-        (end_edge, save_stats, ab_seek)
+        (end_edge, save_stats, ab_seek, decode_error)
     };
+    if let Some((state, message)) = tick_out.3 {
+        push(win, state);
+        push(win, json!({ "type": "error", "message": message }));
+    }
     if let Some(ms) = tick_out.2 {
         seek(win, ms, None);
     } else if tick_out.0 {
@@ -360,10 +373,15 @@ fn push_track(win: &WebviewWindow, e: &Eng) {
 
 /// 装载并立刻播放队列里的第 index 首。
 pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
-    let src = match open_src(&track.path, 0) {
+    let OpenedSrc {
+        src,
+        status,
+        base_ms: _,
+        worker,
+    } = match open_src(&track.path, 0) {
         Ok(s) => s,
         Err(err) => {
-            push(win, json!({ "type": "error", "message": err }));
+            push(win, json!({ "type": "error", "message": err.to_string() }));
             return;
         }
     };
@@ -373,7 +391,13 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
         let sink = match DeviceSinkBuilder::open_default_sink() {
             Ok(s) => s,
             Err(err) => {
-                push(win, json!({ "type": "error", "message": format!("音频设备打不开：{err}") }));
+                drop(guard);
+                drop(src);
+                worker.join();
+                push(
+                    win,
+                    json!({ "type": "error", "message": format!("音频设备打不开：{err}") }),
+                );
                 return;
             }
         };
@@ -389,6 +413,8 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
             volume: 80,
             sid: None,
             base_ms: 0,
+            status: None,
+            worker: None,
             last_tick: now,
             last_stats_save: now,
             last_session_save: now,
@@ -396,6 +422,7 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
         });
     }
     let Some(e) = guard.as_mut() else { return };
+    let old_worker = e.worker.replace(worker);
     e.player.stop();
     e.player.set_volume(e.volume as f32 / 100.0);
     e.player.append(src);
@@ -404,6 +431,7 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
     e.index = index;
     e.playing = true;
     e.base_ms = 0;
+    e.status = Some(status);
     e.ended = false;
     e.last_tick = Instant::now();
     crate::stats::touch(&track.path, &track.title, &track.artist);
@@ -411,6 +439,9 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
     push_track(win, e);
     push(win, state_json(e));
     drop(guard);
+    if let Some(w) = old_worker {
+        w.join();
+    }
     // 切歌清 A-B（睡眠定时/本曲结束标志保留，C# PlayAt 同行为）。
     crate::playfx::on_track_changed(win);
     crate::prefs::apply_sleep_block();
@@ -418,11 +449,34 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
 
 /// 续播：把上次那一首摆上去，定位到上次那一秒，但保持暂停（用户按播放才出声）。
 pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
-    let Ok(src) = open_src(&track.path, ms) else { return };
+    let OpenedSrc {
+        src,
+        status,
+        base_ms,
+        worker,
+    } = match open_src(&track.path, ms) {
+        Ok(s) => s,
+        Err(err) => {
+            push(win, json!({ "type": "error", "message": err.to_string() }));
+            return;
+        }
+    };
 
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
-        let Ok(sink) = DeviceSinkBuilder::open_default_sink() else { return };
+        let sink = match DeviceSinkBuilder::open_default_sink() {
+            Ok(s) => s,
+            Err(err) => {
+                drop(guard);
+                drop(src);
+                worker.join();
+                push(
+                    win,
+                    json!({ "type": "error", "message": format!("音频设备打不开：{err}") }),
+                );
+                return;
+            }
+        };
         let player = Player::connect_new(sink.mixer());
         player.set_volume(0.8);
         let now = Instant::now();
@@ -434,7 +488,9 @@ pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
             playing: false,
             volume: 80,
             sid: None,
-            base_ms: ms,
+            base_ms,
+            status: None,
+            worker: None,
             last_tick: now,
             last_stats_save: now,
             last_session_save: now,
@@ -442,16 +498,22 @@ pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
         });
     }
     let Some(e) = guard.as_mut() else { return };
+    let old_worker = e.worker.replace(worker);
     e.player.stop();
     e.player.append(src);
     e.player.pause();
     e.track = track.clone();
     e.index = index;
     e.playing = false;
-    e.base_ms = ms;
+    e.base_ms = base_ms;
+    e.status = Some(status);
     e.ended = false;
     push_track(win, e);
     push(win, state_json(e));
+    drop(guard);
+    if let Some(w) = old_worker {
+        w.join();
+    }
 }
 
 pub fn toggle(win: &WebviewWindow) {
@@ -518,13 +580,19 @@ fn rebuild_at(win: &WebviewWindow, ms: u64, sid: Option<i64>, force_play: Option
     /* 不走 Player::try_seek：它把单子塞进音频线程的周期钩子，暂停时钩子不跑，
        回执通道就一直不来；而且失败时它什么都不留，界面停在落点再也收不到位置帧。
        这里直接按落点重建输出链，位置、声音、歌词三者必然同一处起算。 */
-    let src = match open_src(&e.track.path, ms) {
+    let OpenedSrc {
+        src,
+        status,
+        base_ms,
+        worker,
+    } = match open_src(&e.track.path, ms) {
         Ok(s) => s,
         Err(err) => {
-            push(win, json!({ "type": "error", "message": err }));
+            push(win, json!({ "type": "error", "message": err.to_string() }));
             return;
         }
     };
+    let old_worker = e.worker.replace(worker);
     e.player.stop();
     e.player.append(src);
     let should_play = force_play.unwrap_or(e.playing);
@@ -534,14 +602,19 @@ fn rebuild_at(win: &WebviewWindow, ms: u64, sid: Option<i64>, force_play: Option
         e.player.pause();
     }
     e.playing = should_play;
-    e.base_ms = ms;
+    e.base_ms = base_ms;
+    e.status = Some(status);
     e.sid = sid;
     e.ended = false;
     e.last_tick = Instant::now();
     let mut v = state_json(e);
-    v["positionMs"] = json!(ms);
+    // 回执用 AudiodecSource::seek() 的真实落点换算，不拿请求的 ms 冒充。
+    v["positionMs"] = json!(base_ms);
     v["sid"] = json!(sid);
     drop(guard);
+    if let Some(w) = old_worker {
+        w.join();
+    }
     push(win, v);
     crate::prefs::apply_sleep_block();
 }
@@ -565,4 +638,87 @@ pub fn set_volume(win: &WebviewWindow, v: u8) {
     let s = state_json(e);
     drop(guard);
     push(win, s);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audiodec_stream::fixtures::{ramp_pcm, write_wav, TempDir};
+    use rodio::Source;
+
+    #[test]
+    fn formal_chain_downmixes_each_format_once_and_taps_pcm_unchanged() {
+        let dir = TempDir::new("chain");
+
+        // 单声道：每个输入采样只复制成一对 L/R，不重复下混。
+        let mono = dir.path.join("mono.wav");
+        write_wav(&mono, 44_100, 1, &vec![16_384i16; 4_410]);
+        let opened = open_src(mono.to_str().unwrap(), 0).unwrap();
+        assert_eq!(opened.src.channels().get(), 2);
+        assert_eq!(opened.src.sample_rate().get(), 44_100);
+        let mono_out: Vec<f32> = opened.src.collect();
+        assert_eq!(mono_out.len(), 8_820);
+        assert!(mono_out.iter().all(|&s| (s - 0.5).abs() < 1e-7));
+        opened.worker.join();
+
+        // 立体声：保持左/右原值，不能再被 Stereoize 二次下混。
+        let stereo = dir.path.join("stereo.wav");
+        let mut stereo_pcm = Vec::new();
+        for _ in 0..4_096 {
+            stereo_pcm.extend_from_slice(&[8_192i16, -16_384i16]);
+        }
+        write_wav(&stereo, 44_100, 2, &stereo_pcm);
+        let opened = open_src(stereo.to_str().unwrap(), 0).unwrap();
+        let stereo_out: Vec<f32> = opened.src.collect();
+        assert_eq!(stereo_out.len(), 8_192);
+        for (i, pair) in stereo_out.chunks_exact(2).enumerate() {
+            assert!((pair[0] - 0.25).abs() < 1e-7, "frame {i}");
+            assert!((pair[1] + 0.5).abs() < 1e-7, "frame {i}");
+        }
+        opened.worker.join();
+
+        // 6 声道（FL FR FC LFE BL BR）：按 BS.775 只下混一次，LFE 不参与。
+        let six = dir.path.join("six.wav");
+        let vals = [3_277i16, 6_554, 9_830, 13_107, 16_384, 19_661];
+        let mut six_pcm = Vec::new();
+        for _ in 0..2_000 {
+            six_pcm.extend_from_slice(&vals);
+        }
+        write_wav(&six, 44_100, 6, &six_pcm);
+        let v: Vec<f32> = vals.iter().map(|&s| f32::from(s) / 32768.0).collect();
+        let c = C;
+        let (want_l, want_r) = (v[0] + v[2] * c + v[4] * c, v[1] + v[2] * c + v[5] * c);
+        let opened = open_src(six.to_str().unwrap(), 0).unwrap();
+        assert_eq!(opened.src.channels().get(), 2);
+        let six_out: Vec<f32> = opened.src.collect();
+        assert_eq!(six_out.len(), 4_000);
+        for (i, pair) in six_out.chunks_exact(2).enumerate() {
+            assert!((pair[0] - want_l).abs() < 1e-6, "frame {i} L");
+            assert!((pair[1] - want_r).abs() < 1e-6, "frame {i} R");
+        }
+        opened.worker.join();
+    }
+
+    #[test]
+    fn formal_seek_base_uses_actual_decoder_frame() {
+        let dir = TempDir::new("chain-seek");
+        let path = dir.path.join("ramp.wav");
+        let expected = write_wav(&path, 44_100, 2, &ramp_pcm(88_200, 2));
+        let OpenedSrc {
+            mut src,
+            status,
+            base_ms,
+            worker,
+        } = open_src(path.to_str().unwrap(), 500).unwrap();
+        assert_eq!(base_ms, 500);
+        assert_eq!(src.channels().get(), 2);
+        assert_eq!(src.sample_rate().get(), 44_100);
+        let start = 500usize * 44_100 / 1000;
+        let head: Vec<f32> = (0..8).map(|_| src.next().unwrap()).collect();
+        assert_eq!(head, expected[start * 2..start * 2 + 8]);
+        let status_clone = status.clone();
+        drop(src);
+        worker.join();
+        assert!(status_clone.is_cancelled() || status_clone.is_eof());
+    }
 }

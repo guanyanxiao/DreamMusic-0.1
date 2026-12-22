@@ -16,7 +16,10 @@ lofty = "0.26.0"
 base64 = "0.23.1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 tauri-plugin-dialog = "2.9.0"
-rodio = "0.23.0"
+# 只留输出/混音：解码全部走 audiodec，关闭 rodio 默认带来的 symphonia 解码族。
+rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
+# 有界 SPSC 环：解码线程（Producer）→ Mixer 线程（Consumer），已在旧锁定树里的成熟实现。
+rtrb = "0.3.6"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # 歌词存本按路径哈希命名（已在依赖树里，不新增下载）
 sha2 = "0.11"

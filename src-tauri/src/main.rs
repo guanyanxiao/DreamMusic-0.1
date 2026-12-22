@@ -7,6 +7,7 @@
 
 mod audio;
 mod audiodec;
+mod audiodec_stream;
 mod backdrop;
 mod bridge;
 mod commands;
