@@ -52,8 +52,7 @@ fn thumbnail(data_url: &str) -> Option<RandomAccessStreamReference> {
     let stream = InMemoryRandomAccessStream::new().ok()?;
     let writer = DataWriter::CreateDataWriter(&stream).ok()?;
     writer.WriteBytes(&bytes).ok()?;
-    writer.StoreAsync().ok()?.get().ok()?;
-    writer.FlushAsync().ok()?.get().ok()?;
+    writer.StoreAsync().ok()?.join().ok()?;
     writer.DetachStream().ok()?;
     stream.Seek(0).ok()?;
     RandomAccessStreamReference::CreateFromStream(&stream).ok()
@@ -206,14 +205,15 @@ fn run(app: AppHandle, hwnd: isize, rx: Receiver<Cmd>) {
                 match thumb.as_deref().and_then(thumbnail) {
                     Some(t) => {
                         let r = up.SetThumbnail(&t);
-                        trace(&format!(
-                            "封面已下发 title={title} -> {}",
-                            if r.is_ok() { "ok" } else { "SetThumbnail 失败" }
-                        ));
+                        trace(if r.is_ok() {
+                            "封面已下发"
+                        } else {
+                            "SetThumbnail 失败"
+                        });
                     }
                     None => {
                         let _ = up.SetThumbnail(None::<&RandomAccessStreamReference>);
-                        trace(&format!("没有封面可用 title={title}（data URL 空或解码失败）"));
+                        trace("没有封面可用（data URL 空或解码失败）");
                     }
                 }
                 let _ = up.Update();
