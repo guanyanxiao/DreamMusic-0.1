@@ -74,6 +74,7 @@ pub fn ready(win: &WebviewWindow) {
         "media": false, "registered": false, "exts": 0, "total": 12, "defaults": 0 }));
     crate::stats::push(win);
     push_library(win);
+    mark("ready 回灌曲库完成");
     resume(win);
 }
 
@@ -287,7 +288,62 @@ pub fn cover_data_url(bytes: &[u8], size: u32) -> String {
     )
 }
 
-/// 按路径取封面 data URL，带内存缓存。
+/// 封面磁盘缓存目录：`%LOCALAPPDATA%\DreamMusic\cache\covers`。
+/// 内存表只活一个进程，而 720 大图要 Lanczos 重采样再 JPEG 编码（几十毫秒），
+/// 每次启动都重算就是启动时先看见纸飞机的那一下。落盘后下次直接读文件。
+fn covers_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
+    let dir = base.join("DreamMusic").join("cache").join("covers");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// 进程启动时刻，打点用（`boot()` 在 main 最开头调一次）。
+static BOOT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// 启动打点：重写 `cache\startup.log`，之后每次 `mark` 追加一行毫秒数。
+/// 只用来验证"封面到底还在不在重算"，不参与任何逻辑。
+pub fn boot() {
+    *BOOT.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+    if let Some(dir) = covers_dir().and_then(|d| d.parent().map(Path::to_path_buf)) {
+        let _ = std::fs::write(dir.join("startup.log"), "");
+    }
+}
+
+fn mark(text: &str) {
+    let Some(dir) = covers_dir().and_then(|d| d.parent().map(Path::to_path_buf)) else {
+        return;
+    };
+    let ms = BOOT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .map(|t| t.elapsed().as_millis())
+        .unwrap_or(0);
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("startup.log"))
+    {
+        let _ = f.write_all(format!("+{ms:>6}ms  {text}\n").as_bytes());
+    }
+}
+
+fn path_hash(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+
+/// 某首歌某尺寸的缓存文件。文件里存的就是完整 data URL，命中时连 base64 都不用再编。
+fn cover_file(path: &str, size: u32) -> Option<PathBuf> {
+    covers_dir().map(|d| d.join(format!("{:016x}-{size}.txt", path_hash(path))))
+}
+
+/// 按路径取封面 data URL：内存 → 磁盘 → 现算并落盘。
 pub fn cover_for(path: &str, size: u32) -> String {
     let key = (path.to_string(), size);
     {
@@ -297,6 +353,28 @@ pub fn cover_for(path: &str, size: u32) -> String {
                 let url = hit.clone();
                 *t = cover_tick();
                 return url;
+            }
+        }
+    }
+    // 磁盘命中：音频文件没有比缓存新就直接用，省掉解标签 + 重采样 + 编码
+    if let Some(f) = cover_file(path, size) {
+        let fresh = match (std::fs::metadata(path), std::fs::metadata(&f)) {
+            (Ok(src), Ok(cached)) => match (src.modified(), cached.modified()) {
+                (Ok(a), Ok(b)) => b >= a,
+                _ => false,
+            },
+            _ => false,
+        };
+        if fresh {
+            if let Ok(url) = std::fs::read_to_string(&f) {
+                if !url.is_empty() {
+                    let mut cache = COVERS.lock().unwrap_or_else(|e| e.into_inner());
+                    cache.insert(key, (url.clone(), cover_tick()));
+                    if size >= 256 {
+                        mark(&format!("封面 {size}px 命中磁盘"));
+                    }
+                    return url;
+                }
             }
         }
     }
@@ -314,6 +392,14 @@ pub fn cover_for(path: &str, size: u32) -> String {
         }
     }
     cache.insert(key, (url.clone(), cover_tick()));
+    drop(cache);
+    // 顺手落盘：下次启动这一步直接读文件，不再解标签、不再重采样
+    if let Some(f) = cover_file(path, size) {
+        let _ = std::fs::write(f, &url);
+    }
+    if size >= 256 {
+        mark(&format!("封面 {size}px 现算并落盘"));
+    }
     url
 }
 
@@ -448,6 +534,7 @@ pub fn startup(win: &WebviewWindow) {
     let cached = load_cache();
     if !cached.is_empty() {
         let idx = 0;
+        mark(&format!("曲库缓存载入 {} 首", cached.len()));
         *QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = (cached.clone(), idx);
         *LIB.lock().unwrap_or_else(|e| e.into_inner()) = cached;
         push_library(win);
