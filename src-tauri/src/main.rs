@@ -14,6 +14,7 @@ mod commands;
 mod desklyric;
 mod fonts;
 mod library;
+mod limiter;
 mod mini;
 mod lyric;
 mod playfx;

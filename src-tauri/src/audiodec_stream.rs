@@ -797,6 +797,8 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::*;
     use super::*;
+    use crate::limiter::{OutputLimiter, CEILING, LOOKAHEAD_MS};
+    use crate::resample::HighQualitySrc;
     use std::sync::atomic::AtomicBool;
 
     fn pop_waiting(stream: &mut PcmStream) -> Option<f32> {
@@ -823,6 +825,36 @@ mod tests {
             out.push(v);
         }
         out
+    }
+
+    /// 曲库回归专用适配器：阻塞等待解码器供样，避免把瞬时欠载的中性 0 混入峰值/限幅统计。
+    struct BlockingPcm {
+        stream: PcmStream,
+        channels: rodio::ChannelCount,
+        rate: rodio::SampleRate,
+    }
+
+    impl Iterator for BlockingPcm {
+        type Item = f32;
+
+        fn next(&mut self) -> Option<f32> {
+            pop_waiting(&mut self.stream)
+        }
+    }
+
+    impl rodio::Source for BlockingPcm {
+        fn current_span_len(&self) -> Option<usize> {
+            None
+        }
+        fn channels(&self) -> rodio::ChannelCount {
+            self.channels
+        }
+        fn sample_rate(&self) -> rodio::SampleRate {
+            self.rate
+        }
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
     }
 
     fn frame_to_ms(frame: u64) -> u64 {
@@ -1559,6 +1591,95 @@ mod tests {
                                     "elapsed_ms": tf.elapsed().as_millis() as u64,
                                 });
                             }
+                        }
+                    }
+
+                    // MP3 专项：原始解码全曲峰值 vs 正式 SRC + 末端限幅后峰值（逐曲 JSONL 内记录）。
+                    if format == "Mp3" {
+                        let tl = Instant::now();
+                        let mut raw_peak = 0.0f32;
+                        let mut raw_bad = 0u64;
+                        let raw_err: Option<String> = match open_stream(file, 0) {
+                            Ok(mut raw) => {
+                                while let Some(v) = pop_waiting(&mut raw.stream) {
+                                    if v.is_finite() {
+                                        raw_peak = raw_peak.max(v.abs());
+                                    } else {
+                                        raw_bad += 1;
+                                    }
+                                }
+                                let err = raw.status.take_error();
+                                drop(raw.stream);
+                                raw.worker.join();
+                                err
+                            }
+                            Err(e) => Some(format!("{e:?}")),
+                        };
+                        let mut lim_peak = 0.0f32;
+                        let mut lim_nonfinite = 0u64;
+                        let mut lim_elems = 0u64;
+                        let mut lim_err: Option<String> = None;
+                        match open_stream(file, 0) {
+                            Ok(opened) => {
+                                let ch = opened.info.channels.max(1) as usize;
+                                let rate = opened.info.sample_rate;
+                                let blocking = BlockingPcm {
+                                    stream: opened.stream,
+                                    channels: rodio::ChannelCount::new(ch as u16).unwrap(),
+                                    rate: rodio::SampleRate::new(rate).unwrap(),
+                                };
+                                match HighQualitySrc::new(blocking, 48_000) {
+                                    Ok(resampled) => {
+                                        for v in OutputLimiter::new(resampled) {
+                                            lim_elems += 1;
+                                            if !v.is_finite() {
+                                                lim_nonfinite += 1;
+                                            } else {
+                                                lim_peak = lim_peak.max(v.abs());
+                                            }
+                                        }
+                                    }
+                                    Err(e) => lim_err = Some(e),
+                                }
+                                opened.worker.join();
+                            }
+                            Err(e) => lim_err = Some(format!("{e:?}")),
+                        }
+                        let reduction_db = if lim_peak > 0.0 {
+                            20.0 * (lim_peak / raw_peak).log10()
+                        } else {
+                            0.0
+                        };
+                        line["limiter"] = serde_json::json!({
+                            "target_rate": 48_000,
+                            "ceiling": CEILING,
+                            "lookahead_ms": LOOKAHEAD_MS,
+                            "raw_full_peak": raw_peak,
+                            "raw_nonfinite": raw_bad,
+                            "raw_error": raw_err,
+                            "limited_peak": lim_peak,
+                            "reduction_db": reduction_db,
+                            "nonfinite": lim_nonfinite,
+                            "output_elems": lim_elems,
+                            "output_frames": lim_elems / channels as u64,
+                            "error": lim_err,
+                            "elapsed_ms": tl.elapsed().as_millis() as u64,
+                        });
+                        let expected_peak = raw_peak.min(CEILING);
+                        if raw_err.is_some() || raw_bad > 0 || raw_peak <= 0.0 {
+                            bad.push(format!(
+                                "mp3 raw peak={raw_peak} bad={raw_bad} err={raw_err:?}"
+                            ));
+                        }
+                        if lim_err.is_some()
+                            || lim_nonfinite > 0
+                            || lim_elems == 0
+                            || lim_peak > CEILING + 2e-5
+                            || lim_peak + 0.02 < expected_peak
+                        {
+                            bad.push(format!(
+                                "mp3 limiter peak={lim_peak} expected>={expected_peak} elems={lim_elems} nonfinite={lim_nonfinite} err={lim_err:?}"
+                            ));
                         }
                     }
                 }

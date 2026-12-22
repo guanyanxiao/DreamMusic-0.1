@@ -1,8 +1,9 @@
 //! 播放链：audiodec 唯一解码（后台线程 + SPSC 环）→ 多声道下混 → 高质量 SRC
-//! →（预留 DSP 插槽）→（提交 5 末端 Limiter）→ 频谱 Tap → rodio Mixer → CPAL。
+//! → 末端限幅（带 5 ms 前瞻）→ 频谱 Tap → rodio Mixer → CPAL。
 //!
 //! `AudiodecSource` 不离开解码线程；Mixer 消费的是只含环形缓冲读端与原子状态的 `PcmStream`。
 //! SRC 把源统一到输出设备实际采样率，同采样率旁路；Mixer 不再触发 rodio 的线性插值转换。
+//! 限幅器的固定前瞻延迟由 `pos_ms` 扣减，进度与歌词以实际听到的内容为准。
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,6 +14,7 @@ use tauri::{Emitter, WebviewWindow};
 
 use crate::audiodec_stream::{open_stream, PcmStream, PlaybackError, SourceStatus, WorkerHandle};
 use crate::library::Track;
+use crate::limiter::OutputLimiter;
 use crate::resample::HighQualitySrc;
 
 struct Eng {
@@ -107,7 +109,7 @@ impl<S: rodio::Source> rodio::Source for Stereoize<S> {
     }
 }
 
-type Src = crate::spectrum::Tap<HighQualitySrc<Stereoize<PcmStream>>>;
+type Src = crate::spectrum::Tap<OutputLimiter<HighQualitySrc<Stereoize<PcmStream>>>>;
 
 struct OpenedSrc {
     src: Src,
@@ -116,14 +118,15 @@ struct OpenedSrc {
     worker: WorkerHandle,
 }
 
-/// 正式解码入口：由 audiodec 打开并 Seek，真实 PCM 经下混、高质量 SRC 到设备采样率后进频谱链。
-/// 每次重建都是全新 SPSC 环、解码线程与 SRC 实例，旧缓冲与滤波状态随旧源丢弃，不会与新 PCM 混流。
+/// 正式解码入口：由 audiodec 打开并 Seek，真实 PCM 经下混、高质量 SRC 到设备采样率、
+/// 末端限幅后进频谱链。每次重建都是全新 SPSC 环、解码线程、SRC 与限幅器实例，
+/// 旧缓冲、滤波状态与增益包络随旧源丢弃，不会与新 PCM 混流。
 fn open_src(path: &str, start_ms: u64, target_rate: u32) -> Result<OpenedSrc, PlaybackError> {
     let opened = open_stream(path, start_ms)?;
     let base_ms = opened.info.start_ms;
     let resampled = HighQualitySrc::new(Stereoize::new(opened.stream), target_rate)
         .map_err(PlaybackError::Resampler)?;
-    let src = crate::spectrum::Tap::new(resampled);
+    let src = crate::spectrum::Tap::new(OutputLimiter::new(resampled));
     Ok(OpenedSrc {
         src,
         status: opened.status,
@@ -169,9 +172,10 @@ fn ensure_engine(
     Ok((rate, true))
 }
 
-/// 对外报的位置 = 落点偏移 + 当前源内的位置
+/// 对外报的位置 = 落点偏移 + 当前源内的实际出声位置；扣掉末端限幅器的固定前瞻延迟。
 fn pos_ms(e: &Eng) -> u64 {
-    e.base_ms + e.player.get_pos().as_millis() as u64
+    let elapsed_ms = e.player.get_pos().as_millis() as u64;
+    e.base_ms + elapsed_ms.saturating_sub(crate::limiter::LOOKAHEAD_MS)
 }
 
 /// 中置/环绕的混入系数（-3dB）
@@ -669,12 +673,14 @@ mod tests {
         // 单声道：每个输入采样只复制成一对 L/R，不重复下混。
         let mono = dir.path.join("mono.wav");
         write_wav(&mono, 44_100, 1, &vec![16_384i16; 4_410]);
+        let lat = crate::limiter::latency_frames(44_100);
         let opened = open_src(mono.to_str().unwrap(), 0, 44_100).unwrap();
         assert_eq!(opened.src.channels().get(), 2);
         assert_eq!(opened.src.sample_rate().get(), 44_100);
         let mono_out: Vec<f32> = opened.src.collect();
-        assert_eq!(mono_out.len(), 8_820);
-        assert!(mono_out.iter().all(|&s| (s - 0.5).abs() < 1e-7));
+        assert_eq!(mono_out.len(), (4_410 + lat) * 2);
+        assert!(mono_out[..lat * 2].iter().all(|&s| s == 0.0));
+        assert!(mono_out[lat * 2..].iter().all(|&s| (s - 0.5).abs() < 1e-7));
         opened.worker.join();
 
         // 立体声：保持左/右原值，不能再被 Stereoize 二次下混。
@@ -686,8 +692,9 @@ mod tests {
         write_wav(&stereo, 44_100, 2, &stereo_pcm);
         let opened = open_src(stereo.to_str().unwrap(), 0, 44_100).unwrap();
         let stereo_out: Vec<f32> = opened.src.collect();
-        assert_eq!(stereo_out.len(), 8_192);
-        for (i, pair) in stereo_out.chunks_exact(2).enumerate() {
+        assert_eq!(stereo_out.len(), (4_096 + lat) * 2);
+        assert!(stereo_out[..lat * 2].iter().all(|&s| s == 0.0));
+        for (i, pair) in stereo_out[lat * 2..].chunks_exact(2).enumerate() {
             assert!((pair[0] - 0.25).abs() < 1e-7, "frame {i}");
             assert!((pair[1] + 0.5).abs() < 1e-7, "frame {i}");
         }
@@ -707,8 +714,9 @@ mod tests {
         let opened = open_src(six.to_str().unwrap(), 0, 44_100).unwrap();
         assert_eq!(opened.src.channels().get(), 2);
         let six_out: Vec<f32> = opened.src.collect();
-        assert_eq!(six_out.len(), 4_000);
-        for (i, pair) in six_out.chunks_exact(2).enumerate() {
+        assert_eq!(six_out.len(), (2_000 + lat) * 2);
+        assert!(six_out[..lat * 2].iter().all(|&s| s == 0.0));
+        for (i, pair) in six_out[lat * 2..].chunks_exact(2).enumerate() {
             assert!((pair[0] - want_l).abs() < 1e-6, "frame {i} L");
             assert!((pair[1] - want_r).abs() < 1e-6, "frame {i} R");
         }
@@ -730,6 +738,9 @@ mod tests {
         assert_eq!(src.channels().get(), 2);
         assert_eq!(src.sample_rate().get(), 44_100);
         let start = 500usize * 44_100 / 1000;
+        let lat = crate::limiter::latency_frames(44_100);
+        let lead: Vec<f32> = (0..lat * 2).map(|_| src.next().unwrap()).collect();
+        assert!(lead.iter().all(|&s| s == 0.0), "限幅器前瞻延迟应落在源开头");
         let head: Vec<f32> = (0..8).map(|_| src.next().unwrap()).collect();
         assert_eq!(head, expected[start * 2..start * 2 + 8]);
         let status_clone = status.clone();
@@ -752,11 +763,12 @@ mod tests {
         write_wav(&path, 44_100, 2, &pcm);
 
         // 44.1 kHz 源进入 48 kHz 目标：输出必须真的按目标采样率换算，而不是原率透传。
+        let lat = crate::limiter::latency_frames(48_000);
         let opened = open_src(path.to_str().unwrap(), 0, 48_000).unwrap();
         assert_eq!(opened.src.sample_rate().get(), 48_000);
         assert_eq!(opened.src.channels().get(), 2);
         let out: Vec<f32> = opened.src.collect();
-        assert_eq!(out.len() / 2, 48_000);
+        assert_eq!(out.len() / 2, 48_000 + lat);
         opened.worker.join();
 
         // Seek 到 0.5 s：新源只含后半段，帧数与目标采样率匹配，滤波器相位与 0.5 s 处对齐。
@@ -765,11 +777,12 @@ mod tests {
         assert_eq!(opened.base_ms, 500);
         assert_eq!(opened.src.sample_rate().get(), 48_000);
         let out: Vec<f32> = opened.src.collect();
-        assert_eq!(out.len() / 2, 24_000);
+        assert_eq!(out.len() / 2, 24_000 + lat);
+        assert!(out[..lat * 2].iter().all(|&s| s == 0.0));
         let (mut dot, mut got_e, mut want_e) = (0.0f64, 0.0f64, 0.0f64);
         for n in 200..2_200 {
             let want = (std::f32::consts::TAU * 1_000.0 * n as f32 / 48_000.0).sin();
-            let got = out[n * 2];
+            let got = out[(lat + n) * 2];
             dot += f64::from(got) * f64::from(want);
             got_e += f64::from(got).powi(2);
             want_e += f64::from(want).powi(2);
@@ -777,5 +790,135 @@ mod tests {
         let corr = dot / (got_e * want_e).sqrt();
         assert!(corr > 0.999, "Seek 后 SRC 输出与目标相位相关度不足：{corr}");
         opened.worker.join();
+    }
+
+    #[test]
+    fn formal_chain_limits_over_0dbfs_downmix_and_seek_resets_limiter_clean() {
+        let dir = TempDir::new("chain-limiter");
+        let path = dir.path.join("six-loud-quiet.wav");
+        let rate = 48_000u32;
+        let frames = 9_600usize; // 0.2 s；总样本 57,600 < 环容量，整首可预填避免测试欠载
+        let half = frames / 2;
+        let loud = 29_491i16; // ≈0.9：6 声道下混后峰值≈2.17 > 0 dBFS
+        let quiet = 2_621i16; // ≈0.08：下混后≈0.193，正常电平
+        let mut pcm = Vec::with_capacity(frames * 6);
+        for i in 0..frames {
+            let v = if i < half { loud } else { quiet };
+            for _ in 0..6 {
+                pcm.push(v);
+            }
+        }
+        write_wav(&path, rate, 6, &pcm);
+        let lat = crate::limiter::latency_frames(rate);
+        let loud_f = f32::from(loud) / 32768.0;
+        let loud_mix = loud_f * (1.0 + 2.0 * C);
+        assert!(loud_mix > 2.0);
+
+        let opened = open_src(path.to_str().unwrap(), 0, rate).unwrap();
+        assert_eq!(opened.src.sample_rate().get(), rate);
+        let out: Vec<f32> = opened.src.collect();
+        assert_eq!(out.len(), (frames + lat) * 2);
+        assert!(out[..lat * 2].iter().all(|&s| s == 0.0));
+        assert!(
+            out.iter()
+                .all(|v| v.is_finite() && v.abs() <= crate::limiter::CEILING + 2e-5),
+            "多声道叠加超 0 dBFS 后限幅峰值 {}",
+            out.iter().fold(0.0f32, |m, &v| m.max(v.abs()))
+        );
+        let max_l = (0..half)
+            .map(|i| out[(lat + i) * 2].abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            (max_l - crate::limiter::CEILING).abs() < 2e-4,
+            "超限段峰值 {max_l} 应贴近上限 {}",
+            crate::limiter::CEILING
+        );
+        opened.worker.join();
+
+        // Seek 到安静段（0.14 s）：新 SRC 与新限幅器从零状态起算，正常电平逐采样直通。
+        let opened = open_src(path.to_str().unwrap(), 140, rate).unwrap();
+        assert!(
+            (130..=150).contains(&opened.base_ms),
+            "seek base_ms={}",
+            opened.base_ms
+        );
+        let out: Vec<f32> = opened.src.collect();
+        assert!(out.len() > (lat + 100) * 2);
+        assert!(out[..lat * 2].iter().all(|&s| s == 0.0));
+        let quiet_f = f32::from(quiet) / 32768.0;
+        let want = quiet_f * (1.0 + 2.0 * C);
+        for i in 0..100 {
+            let l = out[(lat + i) * 2];
+            let r = out[(lat + i) * 2 + 1];
+            assert!((l - want).abs() < 1e-4, "frame {i} L={l} want={want}");
+            assert!((r - want).abs() < 1e-4, "frame {i} R={r} want={want}");
+        }
+        opened.worker.join();
+    }
+
+    #[test]
+    #[ignore = "需要真实 MP3：DM_LIMITER_MP3 指向文件，DM_LIMITER_REPORT 指定 JSON 输出"]
+    fn real_mp3_peak_is_controlled_by_limiter() {
+        let path = std::env::var("DM_LIMITER_MP3").expect("缺少 DM_LIMITER_MP3");
+        let report = std::env::var("DM_LIMITER_REPORT").expect("缺少 DM_LIMITER_REPORT");
+        let target_rate = 48_000u32;
+        let ceiling = crate::limiter::CEILING;
+        let lat = crate::limiter::latency_frames(target_rate);
+
+        let mut raw = open_stream(&path, 0).expect("原始解码打开失败");
+        let mut raw_peak = 0.0f32;
+        while let Some(v) = raw.stream.next() {
+            if v.is_finite() && v.abs() > raw_peak {
+                raw_peak = v.abs();
+            }
+        }
+        let raw_error = raw.status.take_error();
+        drop(raw.stream);
+        raw.worker.join();
+        assert!(raw_error.is_none(), "原始解码错误：{raw_error:?}");
+
+        let opened = open_src(&path, 0, target_rate).expect("正式链打开失败");
+        let mut limited_peak = 0.0f32;
+        let mut limited_elems = 0u64;
+        let mut nonfinite = 0u64;
+        for v in opened.src {
+            limited_elems += 1;
+            if !v.is_finite() {
+                nonfinite += 1;
+            } else if v.abs() > limited_peak {
+                limited_peak = v.abs();
+            }
+        }
+        opened.worker.join();
+
+        let reduction_db = 20.0 * (limited_peak / raw_peak).log10();
+        let result = json!({
+            "file": path,
+            "target_rate": target_rate,
+            "raw_peak": raw_peak,
+            "limited_peak": limited_peak,
+            "ceiling": ceiling,
+            "reduction_db": reduction_db,
+            "latency_frames": lat,
+            "output_frames": limited_elems / 2,
+            "nonfinite": nonfinite,
+        });
+        std::fs::write(
+            &report,
+            serde_json::to_string_pretty(&result).unwrap() + "\n",
+        )
+        .expect("无法写入限幅探针报告");
+        println!("MP3 限幅探针：{result}");
+
+        assert_eq!(nonfinite, 0);
+        assert!(raw_peak > 1.0, "目标 MP3 原始峰值应超 0 dBFS：{raw_peak}");
+        assert!(
+            limited_peak <= ceiling + 2e-5,
+            "限幅后峰值 {limited_peak} 超过上限 {ceiling}"
+        );
+        assert!(
+            limited_peak >= ceiling - 0.02,
+            "限幅后峰值 {limited_peak} 过低，未贴近上限 {ceiling}"
+        );
     }
 }
