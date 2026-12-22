@@ -14,13 +14,13 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use tauri::{AppHandle, Manager};
 use windows::core::{factory, HSTRING};
-use windows::Foundation::{TimeSpan, TypedEventHandler, Uri};
+use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Media::{
     MediaPlaybackStatus, MediaPlaybackType, PlaybackPositionChangeRequestedEventArgs,
     SystemMediaTransportControls, SystemMediaTransportControlsButton,
     SystemMediaTransportControlsButtonPressedEventArgs, SystemMediaTransportControlsTimelineProperties,
 };
-use windows::Storage::Streams::RandomAccessStreamReference;
+use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream, RandomAccessStreamReference};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::WinRT::ISystemMediaTransportControlsInterop;
 
@@ -41,27 +41,44 @@ fn dispatch(app: &AppHandle, cmd: &str, value: Option<u64>) {
     }
 }
 
-/// 给系统的封面：页面里那份是 data URL，解成字节落一个小文件，再把 file:// 交给系统。
-/// 系统只认 URI 或流，而流要等异步写完（这一版 WinRT 绑定没给阻塞等待），
-/// 落临时文件最省事，失败就只不给封面，标题歌手照常显示。
+/// 给系统的封面：页面里那份是 data URL，解成原始字节直接写进内存流。
+/// 早先是写临时文件再用 `CreateFromUri(file://…)`，桌面进程里这条路经常被系统判成
+/// 越权（没有 broadFileSystemAccess），`SetThumbnail` 静默失败，媒体弹窗就退回应用图标
+/// ——那张白色纸飞机，看着像"读不到封面"。内存流不碰文件系统，也不再需要 URI 转义。
 fn thumbnail(data_url: &str) -> Option<RandomAccessStreamReference> {
-    let bytes = base64::engine::general_purpose::STANDARD.decode(data_url.split_once(',')?.1).ok()?;
-    let dir = std::env::temp_dir().join("DreamMusic");
-    std::fs::create_dir_all(&dir).ok()?;
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
-    let path = dir.join(format!("smtc-cover-{stamp}.jpg"));
-    std::fs::write(&path, &bytes).ok()?;
-    // CreateUri 只吃合法 URI：反斜杠换正斜杠，非 ASCII 与空格逐个转义
-    let mut enc = String::new();
-    for b in path.to_string_lossy().replace('\\', "/").bytes() {
-        if b.is_ascii_alphanumeric() || ":/._-".contains(b as char) {
-            enc.push(b as char);
-        } else {
-            enc.push_str(&format!("%{b:02X}"));
-        }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_url.split_once(',')?.1)
+        .ok()?;
+    let stream = InMemoryRandomAccessStream::new().ok()?;
+    let writer = DataWriter::CreateDataWriter(&stream).ok()?;
+    writer.WriteBytes(&bytes).ok()?;
+    writer.StoreAsync().ok()?.get().ok()?;
+    writer.FlushAsync().ok()?.get().ok()?;
+    writer.DetachStream().ok()?;
+    stream.Seek(0).ok()?;
+    RandomAccessStreamReference::CreateFromStream(&stream).ok()
+}
+
+/// 系统媒体封面留痕：`%LOCALAPPDATA%\DreamMusic\cache\smtc.log`，只用来排查
+/// "媒体弹窗里没有封面"，不参与逻辑。
+fn trace(text: &str) {
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else { return };
+    let dir = std::path::PathBuf::from(base).join("DreamMusic").join("cache");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
     }
-    let uri = Uri::CreateUri(&HSTRING::from(format!("file:///{enc}"))).ok()?;
-    RandomAccessStreamReference::CreateFromUri(&uri).ok()
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("smtc.log"))
+    {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = f.write_all(format!("{stamp}  {text}\n").as_bytes());
+    }
 }
 
 enum Cmd {
@@ -188,10 +205,15 @@ fn run(app: AppHandle, hwnd: isize, rx: Receiver<Cmd>) {
                 }
                 match thumb.as_deref().and_then(thumbnail) {
                     Some(t) => {
-                        let _ = up.SetThumbnail(&t);
+                        let r = up.SetThumbnail(&t);
+                        trace(&format!(
+                            "封面已下发 title={title} -> {}",
+                            if r.is_ok() { "ok" } else { "SetThumbnail 失败" }
+                        ));
                     }
                     None => {
                         let _ = up.SetThumbnail(None::<&RandomAccessStreamReference>);
+                        trace(&format!("没有封面可用 title={title}（data URL 空或解码失败）"));
                     }
                 }
                 let _ = up.Update();
