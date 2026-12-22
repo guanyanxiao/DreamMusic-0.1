@@ -48,6 +48,7 @@ pub enum PlaybackError {
     InvalidData(String),
     Decoder(String),
     Worker(String),
+    Resampler(String),
 }
 
 impl std::fmt::Display for PlaybackError {
@@ -58,6 +59,7 @@ impl std::fmt::Display for PlaybackError {
             Self::InvalidData(msg) => write!(f, "音频文件无效或损坏：{msg}"),
             Self::Decoder(msg) => write!(f, "解码失败：{msg}"),
             Self::Worker(msg) => write!(f, "解码线程异常：{msg}"),
+            Self::Resampler(msg) => write!(f, "采样率转换失败：{msg}"),
         }
     }
 }

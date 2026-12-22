@@ -18,6 +18,7 @@ mod mini;
 mod lyric;
 mod playfx;
 mod preset;
+mod resample;
 mod prefs;
 mod session;
 mod spectrum;

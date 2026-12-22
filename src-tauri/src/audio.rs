@@ -1,7 +1,8 @@
-//! 播放链：audiodec 唯一解码（后台线程 + SPSC 环）→ 多声道下混 → 频谱 Tap → rodio Mixer → CPAL。
+//! 播放链：audiodec 唯一解码（后台线程 + SPSC 环）→ 多声道下混 → 高质量 SRC
+//! →（预留 DSP 插槽）→（提交 5 末端 Limiter）→ 频谱 Tap → rodio Mixer → CPAL。
 //!
 //! `AudiodecSource` 不离开解码线程；Mixer 消费的是只含环形缓冲读端与原子状态的 `PcmStream`。
-//! 设备采样率转换仍由 rodio Mixer 自带逻辑承担，这是提交 4 高质量 SRC 前的过渡方案。
+//! SRC 把源统一到输出设备实际采样率，同采样率旁路；Mixer 不再触发 rodio 的线性插值转换。
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -10,8 +11,9 @@ use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player};
 use serde_json::{json, Value};
 use tauri::{Emitter, WebviewWindow};
 
-use crate::audiodec_stream::{open_stream, PcmStream, SourceStatus, WorkerHandle};
+use crate::audiodec_stream::{open_stream, PcmStream, PlaybackError, SourceStatus, WorkerHandle};
 use crate::library::Track;
+use crate::resample::HighQualitySrc;
 
 struct Eng {
     /// 输出设备句柄，丢了声音就停，必须一直拿着
@@ -105,7 +107,7 @@ impl<S: rodio::Source> rodio::Source for Stereoize<S> {
     }
 }
 
-type Src = crate::spectrum::Tap<Stereoize<PcmStream>>;
+type Src = crate::spectrum::Tap<HighQualitySrc<Stereoize<PcmStream>>>;
 
 struct OpenedSrc {
     src: Src,
@@ -114,18 +116,57 @@ struct OpenedSrc {
     worker: WorkerHandle,
 }
 
-/// 正式解码入口：由 audiodec 打开并 Seek，真实 PCM 进入现有下混与频谱链。
-/// 每次重建都是全新 SPSC 环与解码线程，旧缓冲随旧源丢弃，不会与新 PCM 混流。
-fn open_src(path: &str, start_ms: u64) -> Result<OpenedSrc, crate::audiodec_stream::PlaybackError> {
+/// 正式解码入口：由 audiodec 打开并 Seek，真实 PCM 经下混、高质量 SRC 到设备采样率后进频谱链。
+/// 每次重建都是全新 SPSC 环、解码线程与 SRC 实例，旧缓冲与滤波状态随旧源丢弃，不会与新 PCM 混流。
+fn open_src(path: &str, start_ms: u64, target_rate: u32) -> Result<OpenedSrc, PlaybackError> {
     let opened = open_stream(path, start_ms)?;
     let base_ms = opened.info.start_ms;
-    let src = crate::spectrum::Tap::new(Stereoize::new(opened.stream));
+    let resampled = HighQualitySrc::new(Stereoize::new(opened.stream), target_rate)
+        .map_err(PlaybackError::Resampler)?;
+    let src = crate::spectrum::Tap::new(resampled);
     Ok(OpenedSrc {
         src,
         status: opened.status,
         base_ms,
         worker: opened.worker,
     })
+}
+
+/// 确保输出设备已经打开并返回它的**实际**采样率（sink 配置，而不是猜测的默认值）。
+/// `created` 表示本次新建引擎，源打开失败时调用方据此回滚，避免留下没有源的半成品引擎。
+fn ensure_engine(
+    guard: &mut Option<Eng>,
+    track: &Track,
+    index: i32,
+    playing: bool,
+    base_ms: u64,
+) -> Result<(u32, bool), String> {
+    if let Some(e) = guard.as_ref() {
+        return Ok((e._sink.config().sample_rate().get(), false));
+    }
+    let sink =
+        DeviceSinkBuilder::open_default_sink().map_err(|err| format!("音频设备打不开：{err}"))?;
+    let rate = sink.config().sample_rate().get();
+    let player = Player::connect_new(sink.mixer());
+    player.set_volume(0.8);
+    let now = Instant::now();
+    *guard = Some(Eng {
+        _sink: sink,
+        player,
+        track: track.clone(),
+        index,
+        playing,
+        volume: 80,
+        sid: None,
+        base_ms,
+        status: None,
+        worker: None,
+        last_tick: now,
+        last_stats_save: now,
+        last_session_save: now,
+        ended: false,
+    });
+    Ok((rate, true))
 }
 
 /// 对外报的位置 = 落点偏移 + 当前源内的位置
@@ -373,55 +414,42 @@ fn push_track(win: &WebviewWindow, e: &Eng) {
 
 /// 装载并立刻播放队列里的第 index 首。
 pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
+    let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+    let (target_rate, created) = match ensure_engine(&mut guard, track, index, true, 0) {
+        Ok(v) => v,
+        Err(message) => {
+            drop(guard);
+            push(win, json!({ "type": "error", "message": message }));
+            return;
+        }
+    };
+    drop(guard);
     let OpenedSrc {
         src,
         status,
         base_ms: _,
         worker,
-    } = match open_src(&track.path, 0) {
+    } = match open_src(&track.path, 0, target_rate) {
         Ok(s) => s,
         Err(err) => {
+            if created {
+                let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.as_ref().is_some_and(|e| e.status.is_none()) {
+                    *guard = None;
+                }
+            }
             push(win, json!({ "type": "error", "message": err.to_string() }));
             return;
         }
     };
 
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.is_none() {
-        let sink = match DeviceSinkBuilder::open_default_sink() {
-            Ok(s) => s,
-            Err(err) => {
-                drop(guard);
-                drop(src);
-                worker.join();
-                push(
-                    win,
-                    json!({ "type": "error", "message": format!("音频设备打不开：{err}") }),
-                );
-                return;
-            }
-        };
-        let player = Player::connect_new(sink.mixer());
-        player.set_volume(0.8);
-        let now = Instant::now();
-        *guard = Some(Eng {
-            _sink: sink,
-            player,
-            track: track.clone(),
-            index,
-            playing: true,
-            volume: 80,
-            sid: None,
-            base_ms: 0,
-            status: None,
-            worker: None,
-            last_tick: now,
-            last_stats_save: now,
-            last_session_save: now,
-            ended: false,
-        });
-    }
-    let Some(e) = guard.as_mut() else { return };
+    let Some(e) = guard.as_mut() else {
+        drop(guard);
+        drop(src);
+        worker.join();
+        return;
+    };
     let old_worker = e.worker.replace(worker);
     e.player.stop();
     e.player.set_volume(e.volume as f32 / 100.0);
@@ -449,55 +477,42 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
 
 /// 续播：把上次那一首摆上去，定位到上次那一秒，但保持暂停（用户按播放才出声）。
 pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
+    let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+    let (target_rate, created) = match ensure_engine(&mut guard, track, index, false, ms) {
+        Ok(v) => v,
+        Err(message) => {
+            drop(guard);
+            push(win, json!({ "type": "error", "message": message }));
+            return;
+        }
+    };
+    drop(guard);
     let OpenedSrc {
         src,
         status,
         base_ms,
         worker,
-    } = match open_src(&track.path, ms) {
+    } = match open_src(&track.path, ms, target_rate) {
         Ok(s) => s,
         Err(err) => {
+            if created {
+                let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.as_ref().is_some_and(|e| e.status.is_none()) {
+                    *guard = None;
+                }
+            }
             push(win, json!({ "type": "error", "message": err.to_string() }));
             return;
         }
     };
 
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.is_none() {
-        let sink = match DeviceSinkBuilder::open_default_sink() {
-            Ok(s) => s,
-            Err(err) => {
-                drop(guard);
-                drop(src);
-                worker.join();
-                push(
-                    win,
-                    json!({ "type": "error", "message": format!("音频设备打不开：{err}") }),
-                );
-                return;
-            }
-        };
-        let player = Player::connect_new(sink.mixer());
-        player.set_volume(0.8);
-        let now = Instant::now();
-        *guard = Some(Eng {
-            _sink: sink,
-            player,
-            track: track.clone(),
-            index,
-            playing: false,
-            volume: 80,
-            sid: None,
-            base_ms,
-            status: None,
-            worker: None,
-            last_tick: now,
-            last_stats_save: now,
-            last_session_save: now,
-            ended: false,
-        });
-    }
-    let Some(e) = guard.as_mut() else { return };
+    let Some(e) = guard.as_mut() else {
+        drop(guard);
+        drop(src);
+        worker.join();
+        return;
+    };
     let old_worker = e.worker.replace(worker);
     e.player.stop();
     e.player.append(src);
@@ -580,12 +595,13 @@ fn rebuild_at(win: &WebviewWindow, ms: u64, sid: Option<i64>, force_play: Option
     /* 不走 Player::try_seek：它把单子塞进音频线程的周期钩子，暂停时钩子不跑，
        回执通道就一直不来；而且失败时它什么都不留，界面停在落点再也收不到位置帧。
        这里直接按落点重建输出链，位置、声音、歌词三者必然同一处起算。 */
+    let target_rate = e._sink.config().sample_rate().get();
     let OpenedSrc {
         src,
         status,
         base_ms,
         worker,
-    } = match open_src(&e.track.path, ms) {
+    } = match open_src(&e.track.path, ms, target_rate) {
         Ok(s) => s,
         Err(err) => {
             push(win, json!({ "type": "error", "message": err.to_string() }));
@@ -653,7 +669,7 @@ mod tests {
         // 单声道：每个输入采样只复制成一对 L/R，不重复下混。
         let mono = dir.path.join("mono.wav");
         write_wav(&mono, 44_100, 1, &vec![16_384i16; 4_410]);
-        let opened = open_src(mono.to_str().unwrap(), 0).unwrap();
+        let opened = open_src(mono.to_str().unwrap(), 0, 44_100).unwrap();
         assert_eq!(opened.src.channels().get(), 2);
         assert_eq!(opened.src.sample_rate().get(), 44_100);
         let mono_out: Vec<f32> = opened.src.collect();
@@ -668,7 +684,7 @@ mod tests {
             stereo_pcm.extend_from_slice(&[8_192i16, -16_384i16]);
         }
         write_wav(&stereo, 44_100, 2, &stereo_pcm);
-        let opened = open_src(stereo.to_str().unwrap(), 0).unwrap();
+        let opened = open_src(stereo.to_str().unwrap(), 0, 44_100).unwrap();
         let stereo_out: Vec<f32> = opened.src.collect();
         assert_eq!(stereo_out.len(), 8_192);
         for (i, pair) in stereo_out.chunks_exact(2).enumerate() {
@@ -688,7 +704,7 @@ mod tests {
         let v: Vec<f32> = vals.iter().map(|&s| f32::from(s) / 32768.0).collect();
         let c = C;
         let (want_l, want_r) = (v[0] + v[2] * c + v[4] * c, v[1] + v[2] * c + v[5] * c);
-        let opened = open_src(six.to_str().unwrap(), 0).unwrap();
+        let opened = open_src(six.to_str().unwrap(), 0, 44_100).unwrap();
         assert_eq!(opened.src.channels().get(), 2);
         let six_out: Vec<f32> = opened.src.collect();
         assert_eq!(six_out.len(), 4_000);
@@ -709,7 +725,7 @@ mod tests {
             status,
             base_ms,
             worker,
-        } = open_src(path.to_str().unwrap(), 500).unwrap();
+        } = open_src(path.to_str().unwrap(), 500, 44_100).unwrap();
         assert_eq!(base_ms, 500);
         assert_eq!(src.channels().get(), 2);
         assert_eq!(src.sample_rate().get(), 44_100);
@@ -720,5 +736,46 @@ mod tests {
         drop(src);
         worker.join();
         assert!(status_clone.is_cancelled() || status_clone.is_eof());
+    }
+
+    #[test]
+    fn formal_chain_resamples_to_device_rate_and_seek_restarts_src_clean() {
+        let dir = TempDir::new("chain-src");
+        let path = dir.path.join("sine-44k1.wav");
+        let total = 44_100usize; // 1 s stereo：左 1 kHz、右 500 Hz
+        let mut pcm = Vec::with_capacity(total * 2);
+        for i in 0..total {
+            let t = std::f32::consts::TAU * i as f32 / 44_100.0;
+            pcm.push(((1_000.0 * t).sin() * 0.5 * 32_767.0) as i16);
+            pcm.push(((500.0 * t).sin() * 0.25 * 32_767.0) as i16);
+        }
+        write_wav(&path, 44_100, 2, &pcm);
+
+        // 44.1 kHz 源进入 48 kHz 目标：输出必须真的按目标采样率换算，而不是原率透传。
+        let opened = open_src(path.to_str().unwrap(), 0, 48_000).unwrap();
+        assert_eq!(opened.src.sample_rate().get(), 48_000);
+        assert_eq!(opened.src.channels().get(), 2);
+        let out: Vec<f32> = opened.src.collect();
+        assert_eq!(out.len() / 2, 48_000);
+        opened.worker.join();
+
+        // Seek 到 0.5 s：新源只含后半段，帧数与目标采样率匹配，滤波器相位与 0.5 s 处对齐。
+        // 若 SRC 状态/延迟未随重建复位，这里会出现帧数偏移或与理想波形明显的相位错位。
+        let opened = open_src(path.to_str().unwrap(), 500, 48_000).unwrap();
+        assert_eq!(opened.base_ms, 500);
+        assert_eq!(opened.src.sample_rate().get(), 48_000);
+        let out: Vec<f32> = opened.src.collect();
+        assert_eq!(out.len() / 2, 24_000);
+        let (mut dot, mut got_e, mut want_e) = (0.0f64, 0.0f64, 0.0f64);
+        for n in 200..2_200 {
+            let want = (std::f32::consts::TAU * 1_000.0 * n as f32 / 48_000.0).sin();
+            let got = out[n * 2];
+            dot += f64::from(got) * f64::from(want);
+            got_e += f64::from(got).powi(2);
+            want_e += f64::from(want).powi(2);
+        }
+        let corr = dot / (got_e * want_e).sqrt();
+        assert!(corr > 0.999, "Seek 后 SRC 输出与目标相位相关度不足：{corr}");
+        opened.worker.join();
     }
 }
