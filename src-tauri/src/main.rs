@@ -6,6 +6,7 @@
 //! `{cmd}` 消息转给 `commands`，把后端 `{type}` 消息回灌给前端。
 
 mod audio;
+mod audiodec;
 mod backdrop;
 mod bridge;
 mod commands;
