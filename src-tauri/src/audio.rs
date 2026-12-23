@@ -124,8 +124,13 @@ struct OpenedSrc {
 fn open_src(path: &str, start_ms: u64, target_rate: u32) -> Result<OpenedSrc, PlaybackError> {
     let opened = open_stream(path, start_ms)?;
     let base_ms = opened.info.start_ms;
-    let resampled = HighQualitySrc::new(Stereoize::new(opened.stream), target_rate)
-        .map_err(PlaybackError::Resampler)?;
+    let resampled = match HighQualitySrc::new(Stereoize::new(opened.stream), target_rate) {
+        Ok(src) => src,
+        Err(msg) => {
+            opened.worker.join();
+            return Err(PlaybackError::Resampler(msg));
+        }
+    };
     let src = crate::spectrum::Tap::new(OutputLimiter::new(resampled));
     Ok(OpenedSrc {
         src,
@@ -416,15 +421,39 @@ fn push_track(win: &WebviewWindow, e: &Eng) {
     );
 }
 
-/// 装载并立刻播放队列里的第 index 首。
-pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
+/// 已有的旧音源遇到点播/打开失败：停掉仍在出的声，并把旧曲暂停在一致状态。
+/// 若旧曲本来就自然放空（player 为空），停回 0 并结束边沿置 true，避免留下假的播放态。
+fn pause_after_failed_open(win: &WebviewWindow) {
+    let state = {
+        let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(e) = guard.as_mut() else { return };
+        let was_playing = e.playing;
+        if e.player.empty() {
+            if was_playing || e.ended {
+                e.player.stop();
+                e.base_ms = 0;
+                e.ended = true;
+            }
+        } else if was_playing {
+            e.player.pause();
+        }
+        e.playing = false;
+        was_playing.then(|| state_json(e))
+    };
+    if let Some(state) = state {
+        push(win, state);
+    }
+}
+
+/// 装载并立刻播放队列里的第 index 首。失败时不改队列下标，旧音源暂停/停住，返回错误给调用方决定是否跳过。
+pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) -> Result<(), String> {
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
     let (target_rate, created) = match ensure_engine(&mut guard, track, index, true, 0) {
         Ok(v) => v,
         Err(message) => {
             drop(guard);
             push(win, json!({ "type": "error", "message": message }));
-            return;
+            return Err(message);
         }
     };
     drop(guard);
@@ -436,14 +465,18 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
     } = match open_src(&track.path, 0, target_rate) {
         Ok(s) => s,
         Err(err) => {
+            let message = err.to_string();
             if created {
                 let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
                 if guard.as_ref().is_some_and(|e| e.status.is_none()) {
                     *guard = None;
                 }
+                drop(guard);
+            } else {
+                pause_after_failed_open(win);
             }
-            push(win, json!({ "type": "error", "message": err.to_string() }));
-            return;
+            push(win, json!({ "type": "error", "message": message }));
+            return Err(message);
         }
     };
 
@@ -452,7 +485,7 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
         drop(guard);
         drop(src);
         worker.join();
-        return;
+        return Err("播放引擎已关闭".into());
     };
     let old_worker = e.worker.replace(worker);
     e.player.stop();
@@ -477,6 +510,7 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) {
     // 切歌清 A-B（睡眠定时/本曲结束标志保留，C# PlayAt 同行为）。
     crate::playfx::on_track_changed(win);
     crate::prefs::apply_sleep_block();
+    Ok(())
 }
 
 /// 续播：把上次那一首摆上去，定位到上次那一秒，但保持暂停（用户按播放才出声）。
@@ -608,6 +642,19 @@ fn rebuild_at(win: &WebviewWindow, ms: u64, sid: Option<i64>, force_play: Option
     } = match open_src(&e.track.path, ms, target_rate) {
         Ok(s) => s,
         Err(err) => {
+            let state = if e.playing && e.player.empty() {
+                e.player.stop();
+                e.base_ms = 0;
+                e.playing = false;
+                e.ended = true;
+                Some(state_json(e))
+            } else {
+                None
+            };
+            drop(guard);
+            if let Some(state) = state {
+                push(win, state);
+            }
             push(win, json!({ "type": "error", "message": err.to_string() }));
             return;
         }

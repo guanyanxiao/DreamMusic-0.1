@@ -141,6 +141,65 @@ fn decide_auto(mode: Mode, cur: usize, n: usize, roll: impl FnMut(usize) -> usiz
     }
 }
 
+/// 自动续播的候选顺序：正常下一首放 `first`，后续按模式排满一轮，最后兜底回到当前曲。
+/// 顺序/倒序/随机各有边界；单曲/播完即停不走这里。
+fn auto_candidates(
+    mode: Mode,
+    cur: usize,
+    n: usize,
+    first: usize,
+    mut roll: impl FnMut(usize) -> usize,
+) -> Vec<usize> {
+    match mode {
+        Mode::Seq => (0..n).map(|d| (first + d) % n).collect(),
+        Mode::Back => (0..cur).rev().collect(),
+        Mode::Shuffle => {
+            if n == 0 {
+                return Vec::new();
+            }
+            if n == 1 {
+                return vec![0];
+            }
+            let mut out = Vec::with_capacity(n);
+            if first != cur && first < n {
+                out.push(first);
+            }
+            let mut tries = 0usize;
+            let max_tries = n.saturating_mul(4).max(8);
+            while out.len() + 1 < n && tries < max_tries {
+                let p = roll(n);
+                tries += 1;
+                if p != cur && p < n && !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+            for i in 0..n {
+                if i != cur && !out.contains(&i) {
+                    out.push(i);
+                }
+            }
+            if out.len() < n && !out.contains(&cur) {
+                out.push(cur);
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// 依次尝试候选；遇到第一个成功即停，全部失败返回 None（最多一轮，靠候选列表长度封顶）。
+fn attempt_candidates(
+    candidates: &[usize],
+    mut attempt: impl FnMut(usize) -> Result<(), String>,
+) -> Option<usize> {
+    for &i in candidates {
+        if attempt(i).is_ok() {
+            return Some(i);
+        }
+    }
+    None
+}
+
 /// 手动「下一首」的目标下标。
 fn decide_next(mode: Mode, cur: usize, n: usize, roll: impl FnMut(usize) -> usize) -> usize {
     match mode {
@@ -241,9 +300,8 @@ pub fn open_files(win: &WebviewWindow) {
                 toast(&w2, "选中的文件里没有能识别的音频");
                 return;
             }
-            set_queue(&w2, tracks, 0);
-            // 用户是「打开这些文件来听」的，摆好队列就直接起播第一首
-            play_current(&w2);
+            // 用户是「打开这些文件来听」的：打开成功才替换队列，失败时旧队列与旧播放态保持一致。
+            let _ = play_and_replace_queue(&w2, tracks, 0, false);
         });
     });
 }
@@ -575,11 +633,6 @@ pub fn current_track() -> Option<Track> {
     q.0.get(q.1 as usize).cloned()
 }
 
-pub fn set_queue(win: &WebviewWindow, items: Vec<Track>, index: i32) {
-    *QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = (items, index);
-    push_queue(win);
-}
-
 pub fn push_queue(win: &WebviewWindow) {
     let (items, index) = {
         let q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
@@ -594,34 +647,73 @@ pub fn select(win: &WebviewWindow, value: i32) {
     if value < 0 {
         return;
     }
-    goto(win, value as usize, false);
+    let _ = goto(win, value as usize, false);
+}
+
+/// 换整队并从 target 起播：只有音频真正打开成功才提交队列，失败保持旧队列/旧下标/旧状态。
+fn play_and_replace_queue(
+    win: &WebviewWindow,
+    items: Vec<Track>,
+    target: usize,
+    clear_history: bool,
+) -> Result<(), String> {
+    let Some(track) = items.get(target).cloned() else {
+        return Err(format!("队列下标越界：{target}"));
+    };
+    if let Err(err) = play(win, target as i32, &track) {
+        playback_log(&format!("goto {target} failed: {err}"));
+        return Err(err);
+    }
+    if clear_history {
+        HISTORY.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+    {
+        let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        q.0 = items;
+        q.1 = target as i32;
+    }
+    playback_log(&format!("goto {target} from_history=false"));
+    push_queue(win);
+    Ok(())
 }
 
 /// 切到队列第 target 首并起播。
 /// `from_history=true` 表示随机模式「上一首」弹栈退回，本次不再压入来路栈。
-fn goto(win: &WebviewWindow, target: usize, from_history: bool) {
-    let t = {
-        let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-        if target >= q.0.len() {
-            return;
-        }
-        let old = q.1;
-        if current_mode() == Mode::Shuffle
-            && !from_history
-            && old >= 0
-            && old as usize != target
-        {
-            HISTORY
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(old as usize);
-        }
-        q.1 = target as i32;
-        q.0[target].clone()
+fn goto(win: &WebviewWindow, target: usize, from_history: bool) -> Result<(), String> {
+    let (t, old) = {
+        let q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(t) = q.0.get(target).cloned() else {
+            return Err(format!("队列下标越界：{target}"));
+        };
+        (t, q.1)
     };
-    playback_log(&format!("goto {target} from_history={from_history}"));
-    push_queue(win);
-    play(win, target as i32, &t);
+    match play(win, target as i32, &t) {
+        Ok(()) => {
+            {
+                let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+                if target < q.0.len() {
+                    q.1 = target as i32;
+                }
+            }
+            if current_mode() == Mode::Shuffle
+                && !from_history
+                && old >= 0
+                && old as usize != target
+            {
+                HISTORY
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(old as usize);
+            }
+            playback_log(&format!("goto {target} from_history={from_history}"));
+            push_queue(win);
+            Ok(())
+        }
+        Err(err) => {
+            playback_log(&format!("goto {target} failed: {err}"));
+            Err(err)
+        }
+    }
 }
 
 /// `play-mode {mode}`：前端切换时发，启动也会重发；切模式清空随机来路栈。
@@ -638,20 +730,13 @@ pub fn set_mode(mode: i64) {
     }
 }
 
-/// `play-lib {value}`：播放页点歌——队列按整库重建并从该首起播。
+/// `play-lib {value}`：播放页点歌——队列按整库重建并从该首起播；失败保持旧队列不变。
 pub fn play_lib(win: &WebviewWindow, index: i64) {
     let all = LIB.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if index < 0 || index as usize >= all.len() {
         return;
     }
-    HISTORY.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    {
-        let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-        q.0 = all;
-        q.1 = -1;
-    }
-    // goto 内部会按目标下标 push_queue，这里不再用 -1 下标多推一次。
-    goto(win, index as usize, false);
+    let _ = play_and_replace_queue(win, all, index as usize, true);
 }
 
 /// `queue-sort {field,dir}`：只重排队列，按路径把当前播放项指回来，不碰播放器。
@@ -736,11 +821,11 @@ pub fn queue_insert(win: &WebviewWindow, lib_index: usize) {
 }
 
 /// 装一首并开声（装载失败的提示由 audio 层发）
-fn play(win: &WebviewWindow, index: i32, t: &Track) {
-    crate::audio::play_index(win, index, t);
+fn play(win: &WebviewWindow, index: i32, t: &Track) -> Result<(), String> {
+    crate::audio::play_index(win, index, t)
 }
 
-/// 播放当前选中的那首；还没选过就从头开始
+/// 播放当前选中的那首；还没选过就从头开始。打开失败时不推进队列下标。
 pub fn play_current(win: &WebviewWindow) {
     let (items, index) = {
         let q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
@@ -749,12 +834,16 @@ pub fn play_current(win: &WebviewWindow) {
     let idx = if index < 0 { 0 } else { index };
     if let Some(t) = items.get(idx as usize) {
         let t = t.clone();
-        {
-            let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-            q.1 = idx;
+        if play(win, idx, &t).is_ok() {
+            {
+                let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+                if idx as usize >= q.0.len() {
+                    return;
+                }
+                q.1 = idx;
+            }
+            push_queue(win);
         }
-        push_queue(win);
-        play(win, idx, &t);
     }
 }
 
@@ -769,7 +858,7 @@ pub fn step(win: &WebviewWindow, dir: i32) {
     }
     // 还没选过任何一首：下一首从第一首起，上一首落到最后一首。
     if index < 0 {
-        goto(win, if dir < 0 { n - 1 } else { 0 }, false);
+        let _ = goto(win, if dir < 0 { n - 1 } else { 0 }, false);
         return;
     }
     let cur = index as usize;
@@ -785,10 +874,10 @@ pub fn step(win: &WebviewWindow, dir: i32) {
         };
         let from_history = back.is_some();
         let target = decide_prev(mode, cur, n, back);
-        goto(win, target, from_history);
+        let _ = goto(win, target, from_history);
     } else {
         let target = decide_next(mode, cur, n, fast_random);
-        goto(win, target, false);
+        let _ = goto(win, target, false);
     }
 }
 
@@ -811,10 +900,22 @@ pub fn on_ended(win: &WebviewWindow) {
         (q.0.len(), q.1.max(0) as usize)
     };
 
-    match decide_auto(current_mode(), cur, n, fast_random) {
-        EndAction::Goto(i) => {
-            playback_log(&format!("ended: auto goto {i}"));
-            goto(win, i, false);
+    let mode = current_mode();
+    match decide_auto(mode, cur, n, fast_random) {
+        EndAction::Goto(first) => {
+            let candidates = auto_candidates(mode, cur, n, first, fast_random);
+            let played = attempt_candidates(&candidates, |i| {
+                goto(win, i, false).map_err(|err| {
+                    playback_log(&format!("ended: skip bad {i}: {err}"));
+                    err
+                })
+            });
+            if let Some(i) = played {
+                playback_log(&format!("ended: auto goto {i}"));
+            } else {
+                playback_log("ended: stop and rewind");
+                crate::audio::pause_and_rewind(win);
+            }
         }
         EndAction::Replay => {
             playback_log("ended: replay one");
@@ -837,8 +938,7 @@ pub fn queue_from_lib(win: &WebviewWindow, indices: &[usize]) {
     if items.is_empty() {
         return;
     }
-    set_queue(win, items, 0);
-    play_current(win);
+    let _ = play_and_replace_queue(win, items, 0, false);
 }
 
 /// 启动：先把上次的曲库缓存摆上（几千首也秒开），再按偏好决定要不要重扫、要不要续播。
@@ -1128,5 +1228,97 @@ mod tests {
         assert_eq!(insert_anchor(&items, Some("missing")), 3);
         assert_eq!(insert_anchor(&items, None), 3);
         assert_eq!(insert_anchor(&[], None), 0);
+    }
+
+    #[test]
+    fn auto_candidates_cover_one_round_for_goto_modes() {
+        // 顺序：从下一首起绕一圈，最后回到当前曲兜底。
+        let seq = auto_candidates(Mode::Seq, 1, 4, 2, fast_random);
+        assert_eq!(seq, vec![2, 3, 0, 1]);
+        assert_eq!(auto_candidates(Mode::Seq, 0, 1, 0, fast_random), vec![0]);
+
+        // 倒序：只往编号小的方向走，到 0 停，不绕回当前曲。
+        let back = auto_candidates(Mode::Back, 2, 4, 1, fast_random);
+        assert_eq!(back, vec![1, 0]);
+        assert_eq!(
+            auto_candidates(Mode::Back, 0, 4, 0, fast_random),
+            Vec::<usize>::new()
+        );
+
+        // 随机：首项与 decide_auto 一致，整轮覆盖全部曲目且当前曲只在末尾兜底。
+        let first = match decide_auto(Mode::Shuffle, 1, 4, scripted_roll(1, 3)) {
+            EndAction::Goto(i) => i,
+            _ => panic!("shuffle 应返回 Goto"),
+        };
+        assert_ne!(first, 1);
+        let sh = auto_candidates(Mode::Shuffle, 1, 4, first, scripted_roll(1, 3));
+        assert_eq!(sh.len(), 4);
+        assert_eq!(sh[0], first);
+        assert_eq!(*sh.last().unwrap(), 1);
+        let mut sorted = sh.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, vec![0, 1, 2, 3]);
+        assert_eq!(
+            auto_candidates(Mode::Shuffle, 0, 1, 0, fast_random),
+            vec![0]
+        );
+
+        // 单曲循环/播完即停不走候选列表。
+        assert!(auto_candidates(Mode::One, 0, 3, 1, fast_random).is_empty());
+        assert!(auto_candidates(Mode::StopAtEnd, 0, 3, 1, fast_random).is_empty());
+    }
+
+    #[test]
+    fn skip_bad_files_in_at_most_one_round() {
+        let candidates = auto_candidates(Mode::Seq, 0, 5, 1, fast_random);
+        let mut tried = Vec::new();
+        let hit = attempt_candidates(&candidates, |i| {
+            tried.push(i);
+            if i == 4 {
+                Ok(())
+            } else {
+                Err("bad".into())
+            }
+        });
+        assert_eq!(hit, Some(4));
+        assert_eq!(
+            tried,
+            vec![1, 2, 3, 4],
+            "坏文件被跳过，命中原曲前的最后一首好歌"
+        );
+        assert!(tried.len() <= candidates.len());
+
+        // 其他曲全坏时，顺序/随机模式在最后一轮回到当前曲兜底。
+        let mut tried = Vec::new();
+        let hit = attempt_candidates(&candidates, |i| {
+            tried.push(i);
+            if i == 0 {
+                Ok(())
+            } else {
+                Err("bad".into())
+            }
+        });
+        assert_eq!(hit, Some(0));
+        assert_eq!(tried.len(), 5);
+        assert_eq!(tried.last(), Some(&0));
+
+        // 整队全坏：一轮内全部失败即停，不无限尝试。
+        let mut tried_all = Vec::new();
+        let none = attempt_candidates(&candidates, |i| {
+            tried_all.push(i);
+            Err("bad".into())
+        });
+        assert_eq!(none, None);
+        assert_eq!(tried_all.len(), candidates.len());
+        assert_eq!(tried_all, vec![1, 2, 3, 4, 0]);
+
+        let back = auto_candidates(Mode::Back, 3, 4, 2, fast_random);
+        let mut tried_back = Vec::new();
+        let none_back = attempt_candidates(&back, |i| {
+            tried_back.push(i);
+            Err("bad".into())
+        });
+        assert_eq!(none_back, None);
+        assert_eq!(tried_back, vec![2, 1, 0]);
     }
 }
