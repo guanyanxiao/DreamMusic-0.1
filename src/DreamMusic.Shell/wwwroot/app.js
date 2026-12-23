@@ -815,6 +815,17 @@ function viewStats() {
     </section>`;
 }
 
+/* 半音移调/保音高尚未实现：任何来源的 dm.fx 都落成关闭/0，避免旧存档或旧预设带出假移调。 */
+function normalizeFx(raw) {
+  try {
+    const o = JSON.parse(raw);
+    if (!o || typeof o !== 'object') return null;
+    return { ...o, keepPitch: false, semitones: 0 };
+  } catch {
+    return null;
+  }
+}
+
 /* 导入预设：清掉旧 dm.* 再整包写回，最后刷新页面让所有模块按新设置重来一遍。
    背景图不在预设里，所以 dm.clear.wall 不删也不写，用户原来挑的那张还在。 */
 function applyPreset(m) {
@@ -826,7 +837,13 @@ function applyPreset(m) {
       if (k && k.startsWith('dm.') && k !== 'dm.clear.wall') old.push(k);
     }
     old.forEach((k) => localStorage.removeItem(k));
-    Object.keys(ls).forEach((k) => localStorage.setItem(k, ls[k]));
+    Object.keys(ls).forEach((k) => {
+      if (k === 'dm.fx') {
+        const saved = normalizeFx(ls[k]);
+        if (saved) { localStorage.setItem(k, JSON.stringify(saved)); return; }
+      }
+      localStorage.setItem(k, ls[k]);
+    });
   } catch (e) {
     modeToast('预设写入失败：' + e.message);
     return;
@@ -1145,8 +1162,6 @@ if (host) {
         break;
       case 'fx':
         fx.rate = normFxRate(m.rate);
-        fx.keepPitch = false;
-        fx.semitones = m.semitones ?? 0;
         fx.eqEnabled = !!m.eqEnabled;
         fx.eqPreset = m.eqPreset || 'Flat';
         fx.eqGains = normEqGains(m.eqGains, fx.eqPreset);
@@ -1158,11 +1173,8 @@ if (host) {
            只盖一次，之后用户改什么听宿主的。 */
         if (!fxRestored) {
           fxRestored = true;
-          fx.keepPitch = false;
           if (fxSaved) {
             fx.rate = normFxRate(fxSaved.rate ?? 1);
-            fx.keepPitch = false;
-            fx.semitones = fxSaved.semitones ?? 0;
             fx.eqEnabled = !!fxSaved.eqEnabled;
             fx.eqPreset = fxSaved.eqPreset || 'Flat';
             fx.eqGains = normEqGains(fxSaved.eqGains, fx.eqPreset);
@@ -2297,8 +2309,6 @@ document.addEventListener('keydown', (e) => {
    点面板外面、按 Esc 同样关闭；拖滑块或拉下拉时先不抢关。 */
 const fx = {
   rate: 1,
-  keepPitch: false,
-  semitones: 0,
   eqEnabled: false,
   eqPreset: 'Flat',
   eqGains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -2325,13 +2335,16 @@ let lastPrefsSig = '';
 let lastWinSig = '';
 window.__prefs = prefs;
 
-/* 速度/保音/移调/均衡这几项是长期偏好，下次开应用还要在；
-   A-B 和睡眠是一次性动作，不存。 */
+/* 速度/均衡是长期偏好，下次开应用还要在；A-B 和睡眠是一次性动作，不存。 */
 const FX_KEY = 'dm.fx';
 const fxSaved = (() => {
   try {
     const raw = localStorage.getItem(FX_KEY);
-    return raw ? JSON.parse(raw) : null;
+    if (!raw) return null;
+    const saved = normalizeFx(raw);
+    if (!saved) return null;
+    try { localStorage.setItem(FX_KEY, JSON.stringify(saved)); } catch {}
+    return saved;
   } catch {
     return null;
   }
@@ -2349,9 +2362,9 @@ function saveFx() {
   try {
     localStorage.setItem(FX_KEY, JSON.stringify({
       rate: fx.rate,
-      // 保音高尚未实现：固定关闭，不再把旧存档里的 true 写回去
+      // 半音/保调尚未实现：落盘固定关闭与 0
       keepPitch: false,
-      semitones: fx.semitones,
+      semitones: 0,
       eqEnabled: fx.eqEnabled,
       eqPreset: fx.eqPreset,
       eqGains: fx.eqGains.map((v) => Math.round(v * 100) / 100),
@@ -2369,7 +2382,6 @@ function pushSavedFx() {
     gains: normEqGains(fxSaved.eqGains, preset),
   });
   send('speed', { value: normFxRate(fxSaved.rate ?? 1) });
-  send('pitch-shift', { value: fxSaved.semitones ?? 0 });
 }
 
 const EQ_PRESETS = [
@@ -2471,26 +2483,17 @@ function renderSpeedBadge() {
   if (!badge) return;
 
   const rateOff = Math.abs(fx.rate - 1) > 0.005;
-  const semiOff = fx.semitones !== 0;
-  const on = rateOff || semiOff;
 
-  badge.hidden = !on;
-  btnFx?.classList.toggle('is-active', on);
-  if (!on) {
+  badge.hidden = !rateOff;
+  btnFx?.classList.toggle('is-active', rateOff);
+  if (!rateOff) {
     badge.textContent = '';
     badge.title = '';
     return;
   }
 
-  const parts = [];
-  if (rateOff) parts.push(`<span class="sb-rate">${fxTrim(fx.rate)}×</span>`);
-  if (semiOff) parts.push(`<span class="sb-semi">${fx.semitones > 0 ? `+${fx.semitones}` : fx.semitones}</span>`);
-  badge.innerHTML = parts.join(' ');
-
-  const tips = [];
-  if (rateOff) tips.push(`${fxTrim(fx.rate)} 倍速播放${fx.keepPitch ? '（保持音高）' : '（音高跟着变）'}`);
-  if (semiOff) tips.push(`移调 ${fx.semitones > 0 ? '+' : ''}${fx.semitones} 半音`);
-  badge.title = `${tips.join('，')} · 点这里调整`;
+  badge.innerHTML = `<span class="sb-rate">${fxTrim(fx.rate)}×</span>`;
+  badge.title = `${fxTrim(fx.rate)} 倍速播放（音高跟着变） · 点这里调整`;
 }
 
 function renderSleepLabel() {
@@ -2544,8 +2547,6 @@ function renderFx() {
 
   $('#fxKeepPitch').classList.remove('is-on');
   $('#fxKeepPitch').setAttribute('aria-checked', 'false');
-
-  $('#fxSemiVal').textContent = fx.semitones > 0 ? `+${fx.semitones}` : String(fx.semitones);
 
   $('#fxEqOn').classList.toggle('is-on', fx.eqEnabled);
   $('#fxEqOn').setAttribute('aria-checked', fx.eqEnabled ? 'true' : 'false');
@@ -2623,17 +2624,6 @@ $('#fxRateChips').addEventListener('click', (e) => {
   send('speed', { value: fx.rate });
   saveFx();
 });
-
-const nudgeSemitones = (delta) => {
-  const next = Math.min(12, Math.max(-12, fx.semitones + delta));
-  if (next === fx.semitones) return;
-  fx.semitones = next;
-  renderFx();
-  send('pitch-shift', { value: next });
-  saveFx();
-};
-$('#fxSemiDown').addEventListener('click', () => nudgeSemitones(-1));
-$('#fxSemiUp').addEventListener('click', () => nudgeSemitones(1));
 
 $('#fxEqOn').addEventListener('click', () => {
   fx.eqEnabled = !fx.eqEnabled;

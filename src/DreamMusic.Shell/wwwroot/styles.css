@@ -2712,13 +2712,13 @@ body.light .hlyric__row.is-cur {
 .fx-pair {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 8px;
   margin-top: 2px;
 }
 .fx-pair > .fx-row { flex: 1 1 0; min-width: 0; }
 .fx-pair > .fx-row + .fx-row {
   margin-top: 0;
-  padding-left: 16px;
+  padding-left: 8px;
   border-left: 1px solid var(--hairline);
 }
 .fx-row__label { font-size: 13px; color: var(--ink); }
@@ -2775,7 +2775,8 @@ body.light .hlyric__row.is-cur {
   line-height: 1;
   cursor: pointer;
 }
-.fx-step__btn:hover { background: var(--tone-2); }
+.fx-step__btn:hover:not(:disabled) { background: var(--tone-2); }
+.fx-step__btn:disabled { opacity: 0.42; cursor: not-allowed; }
 .fx-step__val {
   min-width: 30px;
   text-align: center;
@@ -2930,7 +2931,7 @@ body.light .hlyric__row.is-cur {
   border-color: color-mix(in srgb, var(--accent) 42%, transparent);
 }
 
-/* 播放条上的倍速/移调徽标：挂在 HI-RES 那行后面，只在非默认状态出现，免得用户以为音频坏了 */
+/* 播放条上的倍速徽标：挂在 HI-RES 那行后面，只在非默认状态出现，免得用户以为音频坏了 */
 .badge-row {
   display: flex;
   align-items: center;
@@ -2992,11 +2993,6 @@ body.light .hlyric__row.is-cur {
   border-radius: 50%;
   background: var(--accent);
   box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 70%, transparent);
-}
-
-/* 窗口窄的时候徽标只留倍数，移调信息回面板里看 */
-@media (max-width: 900px) {
-  .speed-badge .sb-semi { display: none; }
 }
 
 /* 睡眠定时徽标：跟倍速徽标同一行，排在它后面，有定时才出现 */
