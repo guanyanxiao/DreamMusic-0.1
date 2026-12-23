@@ -5,7 +5,6 @@
 //! SRC 把源统一到输出设备实际采样率，同采样率旁路；Mixer 不再触发 rodio 的线性插值转换。
 //! 限幅器的固定前瞻延迟由 `pos_ms` 扣减，进度与歌词以实际听到的内容为准。
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,16 +17,120 @@ use crate::library::Track;
 use crate::limiter::OutputLimiter;
 use crate::resample::{HighQualitySrc, ResampleStatus};
 
-/// 播放/跳转/暂停等 transport 动作的单调代号：慢速 open_src 返回时代号已变就丢弃结果，
-/// 防止多个线程并发点播/自动切歌/媒体键时旧结果覆盖新状态。
-static PLAY_GEN: AtomicU64 = AtomicU64::new(0);
-
-fn begin_gen() -> u64 {
-    PLAY_GEN.fetch_add(1, Ordering::SeqCst) + 1
+/// transport 代号分两路：select 管「选哪一首」（play_index/load_paused 的慢打开），
+/// engine 管「当前音源怎么重建」（暂停/Seek/A-B 回跳/重建）。
+/// 慢开新歌期间，旧歌的暂停/Seek/A-B 只推进 engine，不再把新歌的 select 代号顶掉。
+#[derive(Debug, Default)]
+struct GenState {
+    select: u64,
+    engine: u64,
+    /// 选歌请求进行中：`(select 代号, 新歌打开后是否播放)`；旧歌暂停/继续可改播放意图。
+    pending: Option<(u64, bool)>,
 }
 
-fn is_current(gen: u64) -> bool {
-    PLAY_GEN.load(Ordering::SeqCst) == gen
+impl GenState {
+    fn begin_select(&mut self, play: bool) -> u64 {
+        self.select += 1;
+        self.engine += 1;
+        self.pending = Some((self.select, play));
+        self.select
+    }
+
+    fn begin_engine(&mut self) -> u64 {
+        self.engine += 1;
+        self.engine
+    }
+
+    fn is_select_current(&self, gen: u64) -> bool {
+        self.select == gen
+    }
+
+    fn is_engine_current(&self, gen: u64) -> bool {
+        self.engine == gen
+    }
+
+    fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    fn set_pending_play(&mut self, play: bool) {
+        if let Some((_, want)) = self.pending.as_mut() {
+            *want = play;
+        }
+    }
+
+    /// 选歌结果回锁提交：仍是当前 select 才成功，同时推进 engine 让慢开期间启动的旧歌重建作废。
+    fn commit_select(&mut self, gen: u64) -> Option<bool> {
+        if self.select != gen {
+            return None;
+        }
+        self.engine += 1;
+        let play = match self.pending.take() {
+            Some((pending_gen, want)) if pending_gen == gen => want,
+            _ => true,
+        };
+        Some(play)
+    }
+
+    /// 当前选歌请求失败（非被新请求取代）时清掉 pending，避免挡住后续旧歌控制。
+    fn finish_select(&mut self, gen: u64) {
+        if self
+            .pending
+            .is_some_and(|(pending_gen, _)| pending_gen == gen)
+        {
+            self.pending = None;
+        }
+    }
+}
+
+static GEN: Mutex<GenState> = Mutex::new(GenState {
+    select: 0,
+    engine: 0,
+    pending: None,
+});
+
+fn begin_select(play: bool) -> u64 {
+    GEN.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .begin_select(play)
+}
+
+fn begin_engine() -> u64 {
+    GEN.lock().unwrap_or_else(|e| e.into_inner()).begin_engine()
+}
+
+fn is_select_current(gen: u64) -> bool {
+    GEN.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_select_current(gen)
+}
+
+fn is_engine_current(gen: u64) -> bool {
+    GEN.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_engine_current(gen)
+}
+
+fn pending_select() -> bool {
+    GEN.lock().unwrap_or_else(|e| e.into_inner()).is_pending()
+}
+
+fn set_pending_play(play: bool) {
+    GEN.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .set_pending_play(play);
+}
+
+fn commit_select(gen: u64) -> Option<bool> {
+    GEN.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .commit_select(gen)
+}
+
+fn finish_select(gen: u64) {
+    GEN.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .finish_select(gen);
 }
 
 /// `play_index` 的失败原因；`Superseded` 表示已被更新的 transport 动作取代，调用方应静默中止。
@@ -388,15 +491,17 @@ fn tick(win: &WebviewWindow) {
         push(win, pos);
         crate::sysmedia::set_playback(e.playing, position_ms, duration_ms as u64);
         crate::thumbar::set_playing(e.playing);
-        // 结束只认「真实 EOF + 环内 PCM 消费完 + 从有声变空」的边沿，欠载/异常不算结束。
+        // 结束只认「真实 EOF + 环内 PCM 消费完 + 从有声变空」的边沿，欠载/异常不算结束；
+        // 选歌慢开期间旧歌就算放空也不再自动续播，避免顶掉用户刚点的新歌。
+        let pending = pending_select();
         let status_eof = e.status.as_ref().is_some_and(|s| s.is_eof());
-        let ended_now = e.playing && e.player.empty() && status_eof;
+        let ended_now = e.playing && e.player.empty() && status_eof && !pending;
         let end_edge = ended_now && !e.ended;
         if ended_now {
             e.ended = true;
         }
         // A-B 循环：播放位置越过 B 点就锁外重建回 A（seek 要重新打开文件，不能持锁做）。
-        let ab_seek = if e.playing {
+        let ab_seek = if e.playing && !pending {
             crate::playfx::ab_cross(position_ms)
         } else {
             None
@@ -525,19 +630,20 @@ fn cleanup_opened(opened: Result<OpenedSrc, PlaybackError>) {
 /// 装载并立刻播放队列里的第 index 首。失败时不改队列下标，旧音源暂停/停住，返回错误给调用方决定是否跳过。
 pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) -> Result<(), PlayError> {
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
-    let my_gen = begin_gen();
+    let my_gen = begin_select(true);
     let (target_rate, created) = match ensure_engine(&mut guard, track, index, true, 0) {
         Ok(v) => v,
         Err(message) => {
             drop(guard);
-            if !is_current(my_gen) {
+            if !is_select_current(my_gen) {
                 return Err(PlayError::Superseded);
             }
+            finish_select(my_gen);
             push(win, json!({ "type": "error", "message": message }));
             return Err(PlayError::Failed(message));
         }
     };
-    if !is_current(my_gen) {
+    if !is_select_current(my_gen) {
         if created {
             *guard = None;
         }
@@ -556,9 +662,10 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) -> Result<(), 
         Err(err) => {
             let message = err.to_string();
             let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
-            if !is_current(my_gen) {
+            if !is_select_current(my_gen) {
                 return Err(PlayError::Superseded);
             }
+            finish_select(my_gen);
             let state = if created {
                 if guard.as_ref().is_some_and(|e| e.status.is_none()) {
                     *guard = None;
@@ -577,26 +684,32 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) -> Result<(), 
     };
 
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
-    if !is_current(my_gen) {
+    if !is_select_current(my_gen) {
         drop(guard);
         drop(src);
         worker.join();
         return Err(PlayError::Superseded);
     }
     let Some(e) = guard.as_mut() else {
+        finish_select(my_gen);
         drop(guard);
         drop(src);
         worker.join();
         return Err(PlayError::Failed("播放引擎已关闭".into()));
     };
+    let should_play = commit_select(my_gen).unwrap_or(true);
     let old_worker = e.worker.replace(worker);
     e.player.stop();
     e.player.set_volume(e.volume as f32 / 100.0);
     e.player.append(src);
-    e.player.play();
+    if should_play {
+        e.player.play();
+    } else {
+        e.player.pause();
+    }
     e.track = track.clone();
     e.index = index;
-    e.playing = true;
+    e.playing = should_play;
     e.base_ms = 0;
     e.status = Some(status);
     e.resample = Some(resample);
@@ -621,18 +734,19 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) -> Result<(), 
 /// 续播：把上次那一首摆上去，定位到上次那一秒，但保持暂停（用户按播放才出声）。
 pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
-    let my_gen = begin_gen();
+    let my_gen = begin_select(false);
     let (target_rate, created) = match ensure_engine(&mut guard, track, index, false, ms) {
         Ok(v) => v,
         Err(message) => {
             drop(guard);
-            if is_current(my_gen) {
+            if is_select_current(my_gen) {
+                finish_select(my_gen);
                 push(win, json!({ "type": "error", "message": message }));
             }
             return;
         }
     };
-    if !is_current(my_gen) {
+    if !is_select_current(my_gen) {
         if created {
             *guard = None;
         }
@@ -641,7 +755,7 @@ pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
     drop(guard);
     let opened = open_src(&track.path, ms, target_rate);
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
-    if !is_current(my_gen) {
+    if !is_select_current(my_gen) {
         drop(guard);
         cleanup_opened(opened);
         return;
@@ -656,6 +770,7 @@ pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
     } = match opened {
         Ok(s) => s,
         Err(err) => {
+            finish_select(my_gen);
             if created && guard.as_ref().is_some_and(|e| e.status.is_none()) {
                 *guard = None;
             }
@@ -666,18 +781,24 @@ pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
     };
 
     let Some(e) = guard.as_mut() else {
+        finish_select(my_gen);
         drop(guard);
         drop(src);
         worker.join();
         return;
     };
+    let should_play = commit_select(my_gen).unwrap_or(false);
     let old_worker = e.worker.replace(worker);
     e.player.stop();
     e.player.append(src);
-    e.player.pause();
+    if should_play {
+        e.player.play();
+    } else {
+        e.player.pause();
+    }
     e.track = track.clone();
     e.index = index;
-    e.playing = false;
+    e.playing = should_play;
     e.base_ms = base_ms;
     e.status = Some(status);
     e.resample = Some(resample);
@@ -718,18 +839,33 @@ pub fn toggle(win: &WebviewWindow) {
         crate::library::play_current(win);
         return;
     };
+    if pending_select() {
+        if e.playing {
+            let _ = begin_engine();
+            e.player.pause();
+            e.playing = false;
+            set_pending_play(false);
+            let v = state_json(e);
+            drop(guard);
+            push(win, v);
+            crate::prefs::apply_sleep_block();
+        } else {
+            set_pending_play(true);
+        }
+        return;
+    }
     if e.playing {
-        begin_gen();
+        begin_engine();
         e.player.pause();
         e.playing = false;
     } else if source_needs_rebuild(e) {
         let ms = rebuild_position(e);
-        let gen = begin_gen();
+        let gen = begin_engine();
         drop(guard);
         rebuild_at_gen(win, ms, None, Some(true), gen);
         return;
     } else {
-        begin_gen();
+        begin_engine();
         e.player.play();
         e.playing = true;
     }
@@ -742,17 +878,31 @@ pub fn toggle(win: &WebviewWindow) {
 pub fn set_playing(win: &WebviewWindow, on: bool) {
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(e) = guard.as_mut() else { return };
+    if pending_select() {
+        set_pending_play(on);
+        if !on && e.playing {
+            begin_engine();
+            e.player.pause();
+            e.playing = false;
+            e.last_tick = Instant::now();
+            let v = state_json(e);
+            drop(guard);
+            push(win, v);
+            crate::prefs::apply_sleep_block();
+        }
+        return;
+    }
     if on == e.playing {
         return;
     }
     if on && source_needs_rebuild(e) {
         let ms = rebuild_position(e);
-        let gen = begin_gen();
+        let gen = begin_engine();
         drop(guard);
         rebuild_at_gen(win, ms, None, Some(true), gen);
         return;
     }
-    begin_gen();
+    begin_engine();
     if on {
         e.player.play();
     } else {
@@ -786,14 +936,14 @@ pub fn pause_and_rewind(win: &WebviewWindow) {
 
 /// 按落点重建输出链。`force_play=None` 沿用当前播放/暂停态，`Some` 强制指定。
 fn rebuild_at(win: &WebviewWindow, ms: u64, sid: Option<i64>, force_play: Option<bool>) {
-    // 代号在 ENG 锁内推进：与 play_index / toggle 的锁内 begin_gen 串行，
+    // 代号在 ENG 锁内推进：与 play_index / load_paused / toggle / rebuild_at 串行，
     // 正在提交的旧结果不会跨过已排队的新请求。
     let my_gen = {
         let guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_none() {
             return;
         }
-        begin_gen()
+        begin_engine()
     };
     rebuild_at_gen(win, ms, sid, force_play, my_gen);
 }
@@ -809,7 +959,7 @@ fn rebuild_at_gen(
 ) {
     let (path, target_rate) = {
         let guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
-        if !is_current(my_gen) {
+        if !is_engine_current(my_gen) {
             return;
         }
         let Some(e) = guard.as_ref() else { return };
@@ -820,7 +970,7 @@ fn rebuild_at_gen(
        这里直接按落点重建输出链，位置、声音、歌词三者必然同一处起算。 */
     let opened = open_src(&path, ms, target_rate);
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
-    if !is_current(my_gen) {
+    if !is_engine_current(my_gen) {
         drop(guard);
         cleanup_opened(opened);
         return;
@@ -913,6 +1063,45 @@ mod tests {
     use super::*;
     use crate::audiodec_stream::fixtures::{ramp_pcm, write_wav, TempDir};
     use rodio::Source;
+
+    #[test]
+    fn pending_open_survives_old_engine_actions_and_keeps_pause_intent() {
+        let mut g = GenState::default();
+        // 新歌 play_index 已拿到 select 代号并在锁外慢速 open_src。
+        let pending = g.begin_select(true);
+        // 旧歌此时暂停/Seek/A-B 回跳只推进 engine，不得顶掉新歌。
+        let old_seek = g.begin_engine();
+        let _old_ab = g.begin_engine();
+        assert!(g.is_select_current(pending));
+        assert!(!g.is_engine_current(old_seek));
+        // 旧歌还在播时用户按暂停：记录关闭播放意图，但不丢弃新歌。
+        g.set_pending_play(false);
+        assert!(g.is_select_current(pending));
+        let during_open = g.begin_engine();
+        assert!(g.is_engine_current(during_open));
+        assert_eq!(g.commit_select(pending), Some(false));
+        assert!(!g.is_engine_current(during_open));
+        assert!(!g.is_pending());
+    }
+
+    #[test]
+    fn newer_selection_supersedes_old_open_and_invalidates_old_rebuild() {
+        let mut g = GenState::default();
+        let old_select = g.begin_select(true);
+        let old_rebuild = g.begin_engine();
+        let new_select = g.begin_select(true);
+        assert!(!g.is_select_current(old_select));
+        assert!(!g.is_engine_current(old_rebuild));
+        assert_eq!(g.commit_select(old_select), None);
+        assert!(g.is_select_current(new_select));
+        assert_eq!(g.commit_select(new_select), Some(true));
+        // 失败清理只清自己的 pending，不会误清新请求。
+        let a = g.begin_select(true);
+        let b = g.begin_select(true);
+        g.finish_select(a);
+        assert!(g.is_pending());
+        assert!(g.is_select_current(b));
+    }
 
     #[test]
     fn formal_chain_downmixes_each_format_once_and_taps_pcm_unchanged() {

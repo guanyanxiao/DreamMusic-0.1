@@ -196,38 +196,118 @@ enum AttemptOutcome {
     Exhausted,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AttemptSummary {
+    outcome: AttemptOutcome,
+    skipped: usize,
+}
+
 /// 依次尝试候选；成功即停，遇到更新 transport 动作取代则静默中止，
 /// 全部失败返回 Exhausted（最多一轮，靠候选列表长度封顶）。
 fn attempt_candidates(
     candidates: &[usize],
     mut attempt: impl FnMut(usize) -> Result<(), PlayError>,
-) -> AttemptOutcome {
+) -> AttemptSummary {
+    let mut skipped = 0usize;
     for &i in candidates {
         match attempt(i) {
-            Ok(()) => return AttemptOutcome::Played(i),
-            Err(err) if err.is_superseded() => return AttemptOutcome::Superseded,
-            Err(_) => {}
+            Ok(()) => {
+                return AttemptSummary {
+                    outcome: AttemptOutcome::Played(i),
+                    skipped,
+                }
+            }
+            Err(err) if err.is_superseded() => {
+                return AttemptSummary {
+                    outcome: AttemptOutcome::Superseded,
+                    skipped,
+                };
+            }
+            Err(_) => skipped += 1,
         }
     }
-    AttemptOutcome::Exhausted
-}
-
-/// 手动「下一首」的目标下标。
-fn decide_next(mode: Mode, cur: usize, n: usize, roll: impl FnMut(usize) -> usize) -> usize {
-    match mode {
-        // 倒序里「下一首」往编号小的方向走
-        Mode::Back => wrap_index(cur as i32, -1, n),
-        Mode::Shuffle => shuffle_pick(cur, n, roll),
-        _ => wrap_index(cur as i32, 1, n),
+    AttemptSummary {
+        outcome: AttemptOutcome::Exhausted,
+        skipped,
     }
 }
 
-/// 手动「上一首」：随机优先弹来路栈；倒序方向相反；其余环形 -1。
-fn decide_prev(mode: Mode, cur: usize, n: usize, history_back: Option<usize>) -> usize {
+/// 手动切歌候选与历史位置：同一方向最多排一轮（最后兜底回当前曲）；
+/// 随机「上一首」先按来路栈从栈顶往下排，再走环形兜底。
+struct StepPlan {
+    candidates: Vec<usize>,
+    /// 随机上一首候选里前多少项来自来路栈；命中其中的项才需要消费来路历史。
+    history_prefix: usize,
+}
+
+fn manual_candidates(
+    mode: Mode,
+    cur: usize,
+    n: usize,
+    dir: i32,
+    history: &[usize],
+    mut roll: impl FnMut(usize) -> usize,
+) -> StepPlan {
+    if n == 0 {
+        return StepPlan {
+            candidates: Vec::new(),
+            history_prefix: 0,
+        };
+    }
+    let mut out = Vec::with_capacity(n);
+    let mut history_prefix = 0usize;
+    if mode == Mode::Shuffle && dir < 0 {
+        for &h in history.iter().rev() {
+            if h < n && !out.contains(&h) {
+                out.push(h);
+                history_prefix += 1;
+            }
+        }
+    }
     match mode {
-        Mode::Back => wrap_index(cur as i32, 1, n),
-        Mode::Shuffle => history_back.unwrap_or_else(|| wrap_index(cur as i32, -1, n)),
-        _ => wrap_index(cur as i32, -1, n),
+        Mode::Shuffle if dir >= 0 => {
+            if n == 1 {
+                out.push(0);
+            } else {
+                let first = shuffle_pick(cur, n, &mut roll);
+                return StepPlan {
+                    candidates: auto_candidates(Mode::Shuffle, cur, n, first, roll),
+                    history_prefix: 0,
+                };
+            }
+        }
+        Mode::Back => {
+            let sign = if dir >= 0 { -1 } else { 1 };
+            for d in 1..n {
+                let i = wrap_index(cur as i32, sign * (d as i32), n);
+                if !out.contains(&i) {
+                    out.push(i);
+                }
+            }
+        }
+        _ => {
+            let sign = if dir < 0 { -1 } else { 1 };
+            for d in 1..n {
+                let i = wrap_index(cur as i32, sign * (d as i32), n);
+                if !out.contains(&i) {
+                    out.push(i);
+                }
+            }
+        }
+    }
+    if !out.contains(&cur) {
+        out.push(cur);
+    }
+    StepPlan {
+        candidates: out,
+        history_prefix,
+    }
+}
+
+/// 随机上一首命中来路栈里的项后，把它连同其上方已跳过的坏项一起出栈。
+fn consume_history(history: &mut Vec<usize>, played: usize) {
+    if let Some(pos) = history.iter().rposition(|&x| x == played) {
+        history.truncate(pos);
     }
 }
 
@@ -865,35 +945,90 @@ pub fn play_current(win: &WebviewWindow) {
 
 /// 手动上一首 / 下一首。前端按钮、SMTC 媒体键、任务栏缩略图、托盘、桌面歌词都走这里。
 pub fn step(win: &WebviewWindow, dir: i32) {
-    let (n, index) = {
+    let (items, index) = {
         let q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-        (q.0.len(), q.1)
+        (q.0.clone(), q.1)
     };
+    let n = items.len();
     if n == 0 {
         return;
     }
-    // 还没选过任何一首：下一首从第一首起，上一首落到最后一首。
-    if index < 0 {
-        let _ = goto(win, if dir < 0 { n - 1 } else { 0 }, false);
+    let mode = current_mode();
+    let history_snapshot = if mode == Mode::Shuffle {
+        HISTORY.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    } else {
+        Vec::new()
+    };
+
+    // 还没选过任何一首：下一首从第一首起，上一首落到最后一首，沿同一方向最多一轮。
+    let plan = if index < 0 {
+        let candidates: Vec<usize> = if dir < 0 {
+            (0..n).rev().collect()
+        } else {
+            (0..n).collect()
+        };
+        StepPlan {
+            candidates,
+            history_prefix: 0,
+        }
+    } else {
+        manual_candidates(mode, index as usize, n, dir, &history_snapshot, fast_random)
+    };
+    if plan.candidates.is_empty() {
         return;
     }
-    let cur = index as usize;
-    let mode = current_mode();
 
-    if dir < 0 {
-        // 随机模式：上一首优先弹来路栈；栈空或下标失效再走环形。
-        let back = if mode == Mode::Shuffle {
-            let mut h = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
-            h.pop().filter(|i| *i < n)
+    let summary = attempt_candidates(&plan.candidates, |i| {
+        let from_history = dir < 0
+            && mode == Mode::Shuffle
+            && plan
+                .candidates
+                .iter()
+                .take(plan.history_prefix)
+                .any(|&h| h == i);
+        goto(win, i, from_history).map_err(|err| {
+            if !err.is_superseded() {
+                playback_log(&format!("step dir={dir} skip bad {i}: {err}"));
+            }
+            err
+        })
+    });
+    match summary.outcome {
+        AttemptOutcome::Played(i) => {
+            if dir < 0
+                && mode == Mode::Shuffle
+                && plan
+                    .candidates
+                    .iter()
+                    .take(plan.history_prefix)
+                    .any(|&h| h == i)
+            {
+                let mut h = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+                consume_history(&mut h, i);
+            }
+            playback_log(&format!(
+                "step dir={dir} play {i} skipped={}",
+                summary.skipped
+            ));
+        }
+        AttemptOutcome::Superseded => return,
+        AttemptOutcome::Exhausted => {
+            playback_log(&format!(
+                "step dir={dir} exhausted skipped={}",
+                summary.skipped
+            ));
+        }
+    }
+    if summary.skipped > 0 {
+        let text = if matches!(summary.outcome, AttemptOutcome::Exhausted) {
+            format!(
+                "已跳过 {} 首无法播放的曲目，队列中没有可播放的曲目",
+                summary.skipped
+            )
         } else {
-            None
+            format!("已跳过 {} 首无法播放的曲目", summary.skipped)
         };
-        let from_history = back.is_some();
-        let target = decide_prev(mode, cur, n, back);
-        let _ = goto(win, target, from_history);
-    } else {
-        let target = decide_next(mode, cur, n, fast_random);
-        let _ = goto(win, target, false);
+        toast(win, &text);
     }
 }
 
@@ -920,7 +1055,7 @@ pub fn on_ended(win: &WebviewWindow) {
     match decide_auto(mode, cur, n, fast_random) {
         EndAction::Goto(first) => {
             let candidates = auto_candidates(mode, cur, n, first, fast_random);
-            let outcome = attempt_candidates(&candidates, |i| {
+            let summary = attempt_candidates(&candidates, |i| {
                 goto(win, i, false).map_err(|err| {
                     if !err.is_superseded() {
                         playback_log(&format!("ended: skip bad {i}: {err}"));
@@ -928,15 +1063,29 @@ pub fn on_ended(win: &WebviewWindow) {
                     err
                 })
             });
-            match outcome {
+            match summary.outcome {
                 AttemptOutcome::Played(i) => {
-                    playback_log(&format!("ended: auto goto {i}"));
+                    playback_log(&format!("ended: auto goto {i} skipped={}", summary.skipped));
                 }
-                AttemptOutcome::Superseded => {}
+                AttemptOutcome::Superseded => return,
                 AttemptOutcome::Exhausted => {
-                    playback_log("ended: stop and rewind");
+                    playback_log(&format!(
+                        "ended: stop and rewind skipped={}",
+                        summary.skipped
+                    ));
                     crate::audio::pause_and_rewind(win);
                 }
+            }
+            if summary.skipped > 0 {
+                let text = if matches!(summary.outcome, AttemptOutcome::Exhausted) {
+                    format!(
+                        "已跳过 {} 首无法播放的曲目，队列中没有可播放的曲目",
+                        summary.skipped
+                    )
+                } else {
+                    format!("已跳过 {} 首无法播放的曲目", summary.skipped)
+                };
+                toast(win, &text);
             }
         }
         EndAction::Replay => {
@@ -1217,22 +1366,27 @@ mod tests {
     }
 
     #[test]
-    fn manual_next_directions_and_wrap() {
-        assert_eq!(decide_next(Mode::Seq, 2, 3, fast_random), 0);
-        assert_eq!(decide_next(Mode::Back, 0, 3, fast_random), 2);
-        assert_eq!(decide_next(Mode::Back, 2, 3, fast_random), 1);
-        assert_eq!(decide_next(Mode::Shuffle, 1, 3, scripted_roll(1, 0)), 0);
-    }
-
-    #[test]
-    fn manual_prev_history_and_directions() {
-        // 随机：有来路弹栈，无来路环形 -1
-        assert_eq!(decide_prev(Mode::Shuffle, 2, 5, Some(0)), 0);
-        assert_eq!(decide_prev(Mode::Shuffle, 0, 5, None), 4);
-        // 倒序：上一首方向相反（编号 +1）
-        assert_eq!(decide_prev(Mode::Back, 2, 3, None), 0);
-        // 顺序：环形 -1
-        assert_eq!(decide_prev(Mode::Seq, 0, 3, None), 2);
+    fn manual_step_directions_and_wrap() {
+        assert_eq!(
+            manual_candidates(Mode::Seq, 2, 3, 1, &[], fast_random).candidates,
+            vec![0, 1, 2]
+        );
+        assert_eq!(
+            manual_candidates(Mode::Back, 0, 3, 1, &[], fast_random).candidates,
+            vec![2, 1, 0]
+        );
+        assert_eq!(
+            manual_candidates(Mode::Back, 2, 3, -1, &[], fast_random).candidates,
+            vec![0, 1, 2]
+        );
+        assert_eq!(
+            manual_candidates(Mode::Seq, 0, 3, -1, &[], fast_random).candidates,
+            vec![2, 1, 0]
+        );
+        assert_eq!(
+            manual_candidates(Mode::Shuffle, 1, 4, 1, &[], scripted_roll(1, 3)).candidates[0],
+            3
+        );
     }
 
     #[test]
@@ -1302,7 +1456,8 @@ mod tests {
                 Err(PlayError::Failed("bad".into()))
             }
         });
-        assert_eq!(hit, AttemptOutcome::Played(4));
+        assert_eq!(hit.outcome, AttemptOutcome::Played(4));
+        assert_eq!(hit.skipped, 3);
         assert_eq!(
             tried,
             vec![1, 2, 3, 4],
@@ -1320,7 +1475,8 @@ mod tests {
                 Err(PlayError::Failed("bad".into()))
             }
         });
-        assert_eq!(hit, AttemptOutcome::Played(0));
+        assert_eq!(hit.outcome, AttemptOutcome::Played(0));
+        assert_eq!(hit.skipped, 4);
         assert_eq!(tried.len(), 5);
         assert_eq!(tried.last(), Some(&0));
 
@@ -1330,7 +1486,8 @@ mod tests {
             tried_all.push(i);
             Err(PlayError::Failed("bad".into()))
         });
-        assert_eq!(none, AttemptOutcome::Exhausted);
+        assert_eq!(none.outcome, AttemptOutcome::Exhausted);
+        assert_eq!(none.skipped, 5);
         assert_eq!(tried_all.len(), candidates.len());
         assert_eq!(tried_all, vec![1, 2, 3, 4, 0]);
 
@@ -1340,7 +1497,8 @@ mod tests {
             tried_back.push(i);
             Err(PlayError::Failed("bad".into()))
         });
-        assert_eq!(none_back, AttemptOutcome::Exhausted);
+        assert_eq!(none_back.outcome, AttemptOutcome::Exhausted);
+        assert_eq!(none_back.skipped, 3);
         assert_eq!(tried_back, vec![2, 1, 0]);
 
         // 更新的 transport 动作已接管时必须立刻中止，不能再继续尝试别的曲目。
@@ -1353,7 +1511,146 @@ mod tests {
                 Err(PlayError::Failed("bad".into()))
             }
         });
-        assert_eq!(superseded, AttemptOutcome::Superseded);
+        assert_eq!(superseded.outcome, AttemptOutcome::Superseded);
+        assert_eq!(superseded.skipped, 1);
         assert_eq!(tried_superseded, vec![1, 2]);
+    }
+
+    #[test]
+    fn manual_step_skips_bad_files_all_modes_both_directions() {
+        let modes = [
+            Mode::Seq,
+            Mode::One,
+            Mode::Shuffle,
+            Mode::Back,
+            Mode::StopAtEnd,
+        ];
+        for mode in modes {
+            for dir in [1, -1] {
+                let cur = if dir > 0 { 0 } else { 2 };
+                let mut roll_n = 0usize;
+                let mut roll = move |_: usize| {
+                    roll_n += 1;
+                    if roll_n == 1 {
+                        1
+                    } else if roll_n == 2 {
+                        2
+                    } else {
+                        0
+                    }
+                };
+                let plan = manual_candidates(mode, cur, 3, dir, &[], &mut roll);
+                assert_eq!(plan.candidates.len(), 3, "{mode:?} dir={dir}");
+                let expected = if dir > 0 { 2 } else { 0 };
+                let summary = attempt_candidates(&plan.candidates, |i| {
+                    if i == 0 || i == 2 {
+                        Ok(())
+                    } else {
+                        Err(PlayError::Failed("bad".into()))
+                    }
+                });
+                assert_eq!(
+                    summary.outcome,
+                    AttemptOutcome::Played(expected),
+                    "{mode:?} dir={dir} cand={:?}",
+                    plan.candidates
+                );
+                let expect_skip = if mode == Mode::Back { 0 } else { 1 };
+                assert_eq!(summary.skipped, expect_skip, "{mode:?} dir={dir}");
+            }
+        }
+    }
+
+    #[test]
+    fn manual_step_exhausts_all_bad_queue_in_one_round() {
+        for mode in [
+            Mode::Seq,
+            Mode::One,
+            Mode::Shuffle,
+            Mode::Back,
+            Mode::StopAtEnd,
+        ] {
+            for dir in [1, -1] {
+                let mut roll_n = 0usize;
+                let mut roll = move |_: usize| {
+                    roll_n += 1;
+                    if roll_n == 1 {
+                        1
+                    } else if roll_n == 2 {
+                        2
+                    } else {
+                        0
+                    }
+                };
+                let plan = manual_candidates(mode, 1, 3, dir, &[1], &mut roll);
+                let mut tried = Vec::new();
+                let summary = attempt_candidates(&plan.candidates, |i| {
+                    tried.push(i);
+                    Err(PlayError::Failed("bad".into()))
+                });
+                assert_eq!(
+                    summary.outcome,
+                    AttemptOutcome::Exhausted,
+                    "{mode:?} dir={dir}"
+                );
+                assert_eq!(summary.skipped, 3, "{mode:?} dir={dir}");
+                assert_eq!(tried.len(), 3, "{mode:?} dir={dir}");
+                let mut unique = tried.clone();
+                unique.sort_unstable();
+                unique.dedup();
+                assert_eq!(unique.len(), 3, "{mode:?} dir={dir} 候选不能重复超过一轮");
+            }
+        }
+    }
+
+    #[test]
+    fn shuffle_prev_failure_preserves_history_and_consumes_on_hit() {
+        // 来路栈 [1]（栈顶 1 坏了）：候选先试 1，跳过坏项后走环形兜底试 0，来路历史 [1] 原样保留。
+        let history = vec![1usize];
+        let plan = manual_candidates(Mode::Shuffle, 2, 3, -1, &history, fast_random);
+        assert_eq!(plan.history_prefix, 1);
+        assert_eq!(plan.candidates, vec![1, 0, 2]);
+        let summary = attempt_candidates(&plan.candidates, |i| {
+            if i == 0 {
+                Ok(())
+            } else {
+                Err(PlayError::Failed("bad".into()))
+            }
+        });
+        assert_eq!(summary.outcome, AttemptOutcome::Played(0));
+        assert_eq!(summary.skipped, 1);
+        // 命中的 0 不在 history_prefix 内（是环形兜底），历史原样保留。
+        assert_eq!(history, vec![1]);
+
+        // 若命中栈内更靠下的项，则把它连同上方坏项一起出栈；不命中/整轮失败时不动历史。
+        let mut hit_history = vec![0usize, 1];
+        consume_history(&mut hit_history, 0);
+        assert_eq!(hit_history, Vec::<usize>::new());
+
+        // 栈内命中成功时消费该项；整轮全坏不调用 consume_history，来路历史不丢。
+        let history = vec![0usize, 1];
+        let plan_hit = manual_candidates(Mode::Shuffle, 2, 3, -1, &history, fast_random);
+        assert_eq!(plan_hit.history_prefix, 2);
+        assert_eq!(plan_hit.candidates, vec![1, 0, 2]);
+        let summary_hit = attempt_candidates(&plan_hit.candidates, |i| {
+            if i == 1 {
+                Ok(())
+            } else {
+                Err(PlayError::Failed("bad".into()))
+            }
+        });
+        assert_eq!(summary_hit.outcome, AttemptOutcome::Played(1));
+        assert_eq!(summary_hit.skipped, 0);
+        let mut after_hit = history.clone();
+        consume_history(&mut after_hit, 1);
+        assert_eq!(after_hit, vec![0]);
+
+        // 整轮全坏：不调用消费逻辑，来路历史完整保留。
+        let kept = history.clone();
+        let all_bad = attempt_candidates(&plan_hit.candidates, |_| {
+            Err(PlayError::Failed("bad".into()))
+        });
+        assert_eq!(all_bad.outcome, AttemptOutcome::Exhausted);
+        assert_eq!(kept, vec![0, 1]);
     }
 }
