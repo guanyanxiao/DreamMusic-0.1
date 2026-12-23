@@ -5,6 +5,7 @@
 //! SRC 把源统一到输出设备实际采样率，同采样率旁路；Mixer 不再触发 rodio 的线性插值转换。
 //! 限幅器的固定前瞻延迟由 `pos_ms` 扣减，进度与歌词以实际听到的内容为准。
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,43 @@ use tauri::{Emitter, WebviewWindow};
 use crate::audiodec_stream::{open_stream, PcmStream, PlaybackError, SourceStatus, WorkerHandle};
 use crate::library::Track;
 use crate::limiter::OutputLimiter;
-use crate::resample::HighQualitySrc;
+use crate::resample::{HighQualitySrc, ResampleStatus};
+
+/// 播放/跳转/暂停等 transport 动作的单调代号：慢速 open_src 返回时代号已变就丢弃结果，
+/// 防止多个线程并发点播/自动切歌/媒体键时旧结果覆盖新状态。
+static PLAY_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn begin_gen() -> u64 {
+    PLAY_GEN.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+fn is_current(gen: u64) -> bool {
+    PLAY_GEN.load(Ordering::SeqCst) == gen
+}
+
+/// `play_index` 的失败原因；`Superseded` 表示已被更新的 transport 动作取代，调用方应静默中止。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlayError {
+    Failed(String),
+    Superseded,
+}
+
+impl PlayError {
+    pub fn is_superseded(&self) -> bool {
+        matches!(self, Self::Superseded)
+    }
+}
+
+impl std::fmt::Display for PlayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Failed(msg) => write!(f, "{msg}"),
+            Self::Superseded => write!(f, "已被更新的播放操作取代"),
+        }
+    }
+}
+
+impl std::error::Error for PlayError {}
 
 struct Eng {
     /// 输出设备句柄，丢了声音就停，必须一直拿着
@@ -32,6 +69,10 @@ struct Eng {
     base_ms: u64,
     /// 当前这首的解码流状态与后台线程；换源后先取消旧源，再 join 旧线程收尾。
     status: Option<Arc<SourceStatus>>,
+    resample: Option<Arc<ResampleStatus>>,
+    /// 当前源（解码器原始）采样率：把欠载静音帧换算为毫秒并记录日志。
+    source_rate: u32,
+    last_underruns: u64,
     worker: Option<WorkerHandle>,
     /// 账本的三个节拍：累加、落盘、落续播位置
     last_tick: Instant,
@@ -114,6 +155,8 @@ type Src = crate::spectrum::Tap<OutputLimiter<HighQualitySrc<Stereoize<PcmStream
 struct OpenedSrc {
     src: Src,
     status: Arc<SourceStatus>,
+    resample: Arc<ResampleStatus>,
+    source_rate: u32,
     base_ms: u64,
     worker: WorkerHandle,
 }
@@ -124,6 +167,7 @@ struct OpenedSrc {
 fn open_src(path: &str, start_ms: u64, target_rate: u32) -> Result<OpenedSrc, PlaybackError> {
     let opened = open_stream(path, start_ms)?;
     let base_ms = opened.info.start_ms;
+    let source_rate = opened.info.sample_rate;
     let resampled = match HighQualitySrc::new(Stereoize::new(opened.stream), target_rate) {
         Ok(src) => src,
         Err(msg) => {
@@ -131,10 +175,13 @@ fn open_src(path: &str, start_ms: u64, target_rate: u32) -> Result<OpenedSrc, Pl
             return Err(PlaybackError::Resampler(msg));
         }
     };
+    let resample = resampled.status();
     let src = crate::spectrum::Tap::new(OutputLimiter::new(resampled));
     Ok(OpenedSrc {
         src,
         status: opened.status,
+        resample,
+        source_rate,
         base_ms,
         worker: opened.worker,
     })
@@ -168,6 +215,9 @@ fn ensure_engine(
         sid: None,
         base_ms,
         status: None,
+        resample: None,
+        source_rate: 0,
+        last_underruns: 0,
         worker: None,
         last_tick: now,
         last_stats_save: now,
@@ -177,10 +227,24 @@ fn ensure_engine(
     Ok((rate, true))
 }
 
-/// 对外报的位置 = 落点偏移 + 当前源内的实际出声位置；扣掉末端限幅器的固定前瞻延迟。
+/// 欠载静音帧数换算为毫秒（解码器原始采样率），用 u128 防大数乘法截断。
+fn underrun_silence_ms(frames: u64, source_rate: u32) -> u64 {
+    if source_rate == 0 {
+        0
+    } else {
+        (u128::from(frames) * 1000 / u128::from(source_rate)) as u64
+    }
+}
+
+/// 对外报的位置 = 落点偏移 + 当前源内的实际出声位置；扣掉末端限幅器的固定前瞻延迟，
+/// 以及欠载时 PcmStream 为对齐整帧插入的静音时长（get_pos 会计入这些静音帧）。
 fn pos_ms(e: &Eng) -> u64 {
     let elapsed_ms = e.player.get_pos().as_millis() as u64;
-    e.base_ms + elapsed_ms.saturating_sub(crate::limiter::LOOKAHEAD_MS)
+    let underruns = e.status.as_ref().map_or(0, |s| s.underruns());
+    let music_ms = elapsed_ms
+        .saturating_sub(crate::limiter::LOOKAHEAD_MS)
+        .saturating_sub(underrun_silence_ms(underruns, e.source_rate));
+    e.base_ms + music_ms
 }
 
 /// 中置/环绕的混入系数（-3dB）
@@ -280,17 +344,15 @@ fn tick(win: &WebviewWindow) {
         let now = Instant::now();
         let delta = now.duration_since(e.last_tick).as_secs_f64();
         e.last_tick = now;
-        // 解码中途错误：与 EOF 分开，只上报一次；停住播放，绝不当成自然结束去自动切歌。
-        let decode_error = e
-            .status
-            .as_ref()
-            .and_then(|s| s.take_error())
-            .map(|message| {
-                e.player.stop();
-                e.playing = false;
-                e.ended = true;
-                (state_json(e), message)
-            });
+        // 解码/重采样中途错误：与 EOF 分开，只上报一次；停住播放，绝不当成自然结束去自动切歌。
+        let status_error = e.status.as_ref().and_then(|s| s.take_error());
+        let resample_error = e.resample.as_ref().and_then(|r| r.take_error());
+        let decode_error = status_error.or(resample_error).map(|message| {
+            e.player.stop();
+            e.playing = false;
+            e.ended = true;
+            (state_json(e), message)
+        });
         // 听歌时长：只累加「真在出声」的这段，delta 异常大说明机器睡过去了，跨过它
         if e.playing && delta > 0.0 && delta < 5.0 {
             crate::stats::add(Some(&e.track.path), delta);
@@ -303,6 +365,14 @@ fn tick(win: &WebviewWindow) {
         if save_stats {
             e.last_stats_save = now;
         }
+        let total_underruns = e.status.as_ref().map_or(0, |s| s.underruns());
+        let underrun_log = if total_underruns > e.last_underruns {
+            let delta = total_underruns - e.last_underruns;
+            e.last_underruns = total_underruns;
+            Some((total_underruns, delta, e.source_rate, e.track.title.clone()))
+        } else {
+            None
+        };
         let position_ms = pos_ms(e);
         let duration_ms = e.track.duration_ms;
         let mut pos = json!({
@@ -310,6 +380,7 @@ fn tick(win: &WebviewWindow) {
             "positionMs": position_ms,
             "durationMs": duration_ms,
             "playing": e.playing,
+            "underruns": total_underruns,
         });
         if let Some(sid) = e.sid {
             pos["sid"] = json!(sid);
@@ -330,11 +401,17 @@ fn tick(win: &WebviewWindow) {
         } else {
             None
         };
-        (end_edge, save_stats, ab_seek, decode_error)
+        (end_edge, save_stats, ab_seek, decode_error, underrun_log)
     };
     if let Some((state, message)) = tick_out.3 {
         push(win, state);
         push(win, json!({ "type": "error", "message": message }));
+    }
+    if let Some((total, delta, rate, title)) = tick_out.4 {
+        // tick 在宿主线程运行，不在音频线程写日志。
+        crate::library::playback_log(&format!(
+            "underrun total={total} delta={delta} source_rate={rate} track={title}"
+        ));
     }
     if let Some(ms) = tick_out.2 {
         seek(win, ms, None);
@@ -421,71 +498,96 @@ fn push_track(win: &WebviewWindow, e: &Eng) {
     );
 }
 
-/// 已有的旧音源遇到点播/打开失败：停掉仍在出的声，并把旧曲暂停在一致状态。
+/// 已有的旧音源遇到点播/打开失败：停掉仍在出的声，并把旧曲暂停在一致状态（调用方持 ENG 锁）。
 /// 若旧曲本来就自然放空（player 为空），停回 0 并结束边沿置 true，避免留下假的播放态。
-fn pause_after_failed_open(win: &WebviewWindow) {
-    let state = {
-        let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(e) = guard.as_mut() else { return };
-        let was_playing = e.playing;
-        if e.player.empty() {
-            if was_playing || e.ended {
-                e.player.stop();
-                e.base_ms = 0;
-                e.ended = true;
-            }
-        } else if was_playing {
-            e.player.pause();
+fn pause_after_failed_open(e: &mut Eng) -> Option<Value> {
+    let was_playing = e.playing;
+    if e.player.empty() {
+        if was_playing || e.ended {
+            e.player.stop();
+            e.base_ms = 0;
+            e.ended = true;
         }
-        e.playing = false;
-        was_playing.then(|| state_json(e))
-    };
-    if let Some(state) = state {
-        push(win, state);
+    } else if was_playing {
+        e.player.pause();
+    }
+    e.playing = false;
+    was_playing.then(|| state_json(e))
+}
+
+fn cleanup_opened(opened: Result<OpenedSrc, PlaybackError>) {
+    if let Ok(OpenedSrc { src, worker, .. }) = opened {
+        drop(src);
+        worker.join();
     }
 }
 
 /// 装载并立刻播放队列里的第 index 首。失败时不改队列下标，旧音源暂停/停住，返回错误给调用方决定是否跳过。
-pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) -> Result<(), String> {
+pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) -> Result<(), PlayError> {
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+    let my_gen = begin_gen();
     let (target_rate, created) = match ensure_engine(&mut guard, track, index, true, 0) {
         Ok(v) => v,
         Err(message) => {
             drop(guard);
+            if !is_current(my_gen) {
+                return Err(PlayError::Superseded);
+            }
             push(win, json!({ "type": "error", "message": message }));
-            return Err(message);
+            return Err(PlayError::Failed(message));
         }
     };
+    if !is_current(my_gen) {
+        if created {
+            *guard = None;
+        }
+        return Err(PlayError::Superseded);
+    }
     drop(guard);
     let OpenedSrc {
         src,
         status,
+        resample,
+        source_rate,
         base_ms: _,
         worker,
     } = match open_src(&track.path, 0, target_rate) {
         Ok(s) => s,
         Err(err) => {
             let message = err.to_string();
-            if created {
-                let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+            if !is_current(my_gen) {
+                return Err(PlayError::Superseded);
+            }
+            let state = if created {
                 if guard.as_ref().is_some_and(|e| e.status.is_none()) {
                     *guard = None;
                 }
-                drop(guard);
+                None
             } else {
-                pause_after_failed_open(win);
+                guard.as_mut().and_then(pause_after_failed_open)
+            };
+            if let Some(state) = state {
+                push(win, state);
             }
             push(win, json!({ "type": "error", "message": message }));
-            return Err(message);
+            drop(guard);
+            return Err(PlayError::Failed(message));
         }
     };
 
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+    if !is_current(my_gen) {
+        drop(guard);
+        drop(src);
+        worker.join();
+        return Err(PlayError::Superseded);
+    }
     let Some(e) = guard.as_mut() else {
         drop(guard);
         drop(src);
         worker.join();
-        return Err("播放引擎已关闭".into());
+        return Err(PlayError::Failed("播放引擎已关闭".into()));
     };
     let old_worker = e.worker.replace(worker);
     e.player.stop();
@@ -497,6 +599,9 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) -> Result<(), 
     e.playing = true;
     e.base_ms = 0;
     e.status = Some(status);
+    e.resample = Some(resample);
+    e.source_rate = source_rate;
+    e.last_underruns = 0;
     e.ended = false;
     e.last_tick = Instant::now();
     crate::stats::touch(&track.path, &track.title, &track.artist);
@@ -516,35 +621,50 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) -> Result<(), 
 /// 续播：把上次那一首摆上去，定位到上次那一秒，但保持暂停（用户按播放才出声）。
 pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+    let my_gen = begin_gen();
     let (target_rate, created) = match ensure_engine(&mut guard, track, index, false, ms) {
         Ok(v) => v,
         Err(message) => {
             drop(guard);
-            push(win, json!({ "type": "error", "message": message }));
+            if is_current(my_gen) {
+                push(win, json!({ "type": "error", "message": message }));
+            }
             return;
         }
     };
+    if !is_current(my_gen) {
+        if created {
+            *guard = None;
+        }
+        return;
+    }
     drop(guard);
+    let opened = open_src(&track.path, ms, target_rate);
+    let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+    if !is_current(my_gen) {
+        drop(guard);
+        cleanup_opened(opened);
+        return;
+    }
     let OpenedSrc {
         src,
         status,
+        resample,
+        source_rate,
         base_ms,
         worker,
-    } = match open_src(&track.path, ms, target_rate) {
+    } = match opened {
         Ok(s) => s,
         Err(err) => {
-            if created {
-                let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
-                if guard.as_ref().is_some_and(|e| e.status.is_none()) {
-                    *guard = None;
-                }
+            if created && guard.as_ref().is_some_and(|e| e.status.is_none()) {
+                *guard = None;
             }
             push(win, json!({ "type": "error", "message": err.to_string() }));
+            drop(guard);
             return;
         }
     };
 
-    let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(e) = guard.as_mut() else {
         drop(guard);
         drop(src);
@@ -560,6 +680,9 @@ pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
     e.playing = false;
     e.base_ms = base_ms;
     e.status = Some(status);
+    e.resample = Some(resample);
+    e.source_rate = source_rate;
+    e.last_underruns = 0;
     e.ended = false;
     push_track(win, e);
     push(win, state_json(e));
@@ -569,12 +692,13 @@ pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
     }
 }
 
-/// 当前音源是否已经不能继续出声（错误/取消/空播放器），按播放前必须重建而不是直接 play。
+/// 当前音源是否已经不能继续出声（错误/取消/重采样失败/空播放器），按播放前必须重建而不是直接 play。
 fn source_needs_rebuild(e: &Eng) -> bool {
     e.player.empty()
         || e.status
             .as_ref()
             .map_or(true, |s| s.is_error() || s.is_cancelled())
+        || e.resample.as_ref().is_some_and(|r| r.is_error())
 }
 
 /// 按播放遇到坏源时的重建落点：自然放空从 0 重来，中途出错从当前位置续接；
@@ -595,14 +719,17 @@ pub fn toggle(win: &WebviewWindow) {
         return;
     };
     if e.playing {
+        begin_gen();
         e.player.pause();
         e.playing = false;
     } else if source_needs_rebuild(e) {
         let ms = rebuild_position(e);
+        let gen = begin_gen();
         drop(guard);
-        rebuild_at(win, ms, None, Some(true));
+        rebuild_at_gen(win, ms, None, Some(true), gen);
         return;
     } else {
+        begin_gen();
         e.player.play();
         e.playing = true;
     }
@@ -618,13 +745,15 @@ pub fn set_playing(win: &WebviewWindow, on: bool) {
     if on == e.playing {
         return;
     }
+    if on && source_needs_rebuild(e) {
+        let ms = rebuild_position(e);
+        let gen = begin_gen();
+        drop(guard);
+        rebuild_at_gen(win, ms, None, Some(true), gen);
+        return;
+    }
+    begin_gen();
     if on {
-        if source_needs_rebuild(e) {
-            let ms = rebuild_position(e);
-            drop(guard);
-            rebuild_at(win, ms, None, Some(true));
-            return;
-        }
         e.player.play();
     } else {
         e.player.pause();
@@ -657,18 +786,58 @@ pub fn pause_and_rewind(win: &WebviewWindow) {
 
 /// 按落点重建输出链。`force_play=None` 沿用当前播放/暂停态，`Some` 强制指定。
 fn rebuild_at(win: &WebviewWindow, ms: u64, sid: Option<i64>, force_play: Option<bool>) {
-    let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(e) = guard.as_mut() else { return };
+    // 代号在 ENG 锁内推进：与 play_index / toggle 的锁内 begin_gen 串行，
+    // 正在提交的旧结果不会跨过已排队的新请求。
+    let my_gen = {
+        let guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            return;
+        }
+        begin_gen()
+    };
+    rebuild_at_gen(win, ms, sid, force_play, my_gen);
+}
+
+/// 重建只在锁内取快照，open_src 在锁外执行；回锁时代号已变（更新的播放/暂停/跳转已发生）
+/// 就丢弃新源并回收 worker，不覆盖新状态。这样慢文件/网盘路径不会卡住声卡与 UI 命令。
+fn rebuild_at_gen(
+    win: &WebviewWindow,
+    ms: u64,
+    sid: Option<i64>,
+    force_play: Option<bool>,
+    my_gen: u64,
+) {
+    let (path, target_rate) = {
+        let guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+        if !is_current(my_gen) {
+            return;
+        }
+        let Some(e) = guard.as_ref() else { return };
+        (e.track.path.clone(), e._sink.config().sample_rate().get())
+    };
     /* 不走 Player::try_seek：它把单子塞进音频线程的周期钩子，暂停时钩子不跑，
        回执通道就一直不来；而且失败时它什么都不留，界面停在落点再也收不到位置帧。
        这里直接按落点重建输出链，位置、声音、歌词三者必然同一处起算。 */
-    let target_rate = e._sink.config().sample_rate().get();
+    let opened = open_src(&path, ms, target_rate);
+    let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+    if !is_current(my_gen) {
+        drop(guard);
+        cleanup_opened(opened);
+        return;
+    }
+    let Some(e) = guard.as_mut() else {
+        drop(guard);
+        cleanup_opened(opened);
+        return;
+    };
     let OpenedSrc {
         src,
         status,
+        resample,
+        source_rate,
         base_ms,
         worker,
-    } = match open_src(&e.track.path, ms, target_rate) {
+    } = match opened {
         Ok(s) => s,
         Err(err) => {
             let state = if e.playing && e.player.empty() {
@@ -680,11 +849,11 @@ fn rebuild_at(win: &WebviewWindow, ms: u64, sid: Option<i64>, force_play: Option
             } else {
                 None
             };
-            drop(guard);
             if let Some(state) = state {
                 push(win, state);
             }
             push(win, json!({ "type": "error", "message": err.to_string() }));
+            drop(guard);
             return;
         }
     };
@@ -700,6 +869,9 @@ fn rebuild_at(win: &WebviewWindow, ms: u64, sid: Option<i64>, force_play: Option
     e.playing = should_play;
     e.base_ms = base_ms;
     e.status = Some(status);
+    e.resample = Some(resample);
+    e.source_rate = source_rate;
+    e.last_underruns = 0;
     e.sid = sid;
     e.ended = false;
     e.last_tick = Instant::now();
@@ -809,6 +981,7 @@ mod tests {
             status,
             base_ms,
             worker,
+            ..
         } = open_src(path.to_str().unwrap(), 500, 44_100).unwrap();
         assert_eq!(base_ms, 500);
         assert_eq!(src.channels().get(), 2);
@@ -930,6 +1103,19 @@ mod tests {
             assert!((r - want).abs() < 1e-4, "frame {i} R={r} want={want}");
         }
         opened.worker.join();
+    }
+
+    #[test]
+    fn position_subtracts_underrun_silence_at_source_rate() {
+        assert_eq!(underrun_silence_ms(0, 48_000), 0);
+        assert_eq!(underrun_silence_ms(48, 48_000), 1);
+        assert_eq!(underrun_silence_ms(1_920, 192_000), 10);
+        assert_eq!(underrun_silence_ms(100, 0), 0, "未知源采样率不扣时基");
+
+        // 与 pos_ms 同口径：base 500 + elapsed 1005 − 前瞻 5 − 欠载静音 10 = 1490。
+        let elapsed_after_lookahead = 1_005u64.saturating_sub(crate::limiter::LOOKAHEAD_MS);
+        let music_ms = elapsed_after_lookahead.saturating_sub(underrun_silence_ms(1_920, 192_000));
+        assert_eq!(500 + music_ms, 1_490);
     }
 
     #[test]

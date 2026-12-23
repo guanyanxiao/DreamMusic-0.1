@@ -15,6 +15,8 @@ use serde_json::{json, Value};
 use tauri::{Emitter, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
+use crate::audio::PlayError;
+
 /// 一首歌在界面上的样子。字段名与前端 `library` 里用的完全一致。
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -187,17 +189,27 @@ fn auto_candidates(
     }
 }
 
-/// 依次尝试候选；遇到第一个成功即停，全部失败返回 None（最多一轮，靠候选列表长度封顶）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttemptOutcome {
+    Played(usize),
+    Superseded,
+    Exhausted,
+}
+
+/// 依次尝试候选；成功即停，遇到更新 transport 动作取代则静默中止，
+/// 全部失败返回 Exhausted（最多一轮，靠候选列表长度封顶）。
 fn attempt_candidates(
     candidates: &[usize],
-    mut attempt: impl FnMut(usize) -> Result<(), String>,
-) -> Option<usize> {
+    mut attempt: impl FnMut(usize) -> Result<(), PlayError>,
+) -> AttemptOutcome {
     for &i in candidates {
-        if attempt(i).is_ok() {
-            return Some(i);
+        match attempt(i) {
+            Ok(()) => return AttemptOutcome::Played(i),
+            Err(err) if err.is_superseded() => return AttemptOutcome::Superseded,
+            Err(_) => {}
         }
     }
-    None
+    AttemptOutcome::Exhausted
 }
 
 /// 手动「下一首」的目标下标。
@@ -656,12 +668,14 @@ fn play_and_replace_queue(
     items: Vec<Track>,
     target: usize,
     clear_history: bool,
-) -> Result<(), String> {
+) -> Result<(), PlayError> {
     let Some(track) = items.get(target).cloned() else {
-        return Err(format!("队列下标越界：{target}"));
+        return Err(PlayError::Failed(format!("队列下标越界：{target}")));
     };
     if let Err(err) = play(win, target as i32, &track) {
-        playback_log(&format!("goto {target} failed: {err}"));
+        if !err.is_superseded() {
+            playback_log(&format!("goto {target} failed: {err}"));
+        }
         return Err(err);
     }
     if clear_history {
@@ -679,11 +693,11 @@ fn play_and_replace_queue(
 
 /// 切到队列第 target 首并起播。
 /// `from_history=true` 表示随机模式「上一首」弹栈退回，本次不再压入来路栈。
-fn goto(win: &WebviewWindow, target: usize, from_history: bool) -> Result<(), String> {
+fn goto(win: &WebviewWindow, target: usize, from_history: bool) -> Result<(), PlayError> {
     let (t, old) = {
         let q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
         let Some(t) = q.0.get(target).cloned() else {
-            return Err(format!("队列下标越界：{target}"));
+            return Err(PlayError::Failed(format!("队列下标越界：{target}")));
         };
         (t, q.1)
     };
@@ -710,7 +724,9 @@ fn goto(win: &WebviewWindow, target: usize, from_history: bool) -> Result<(), St
             Ok(())
         }
         Err(err) => {
-            playback_log(&format!("goto {target} failed: {err}"));
+            if !err.is_superseded() {
+                playback_log(&format!("goto {target} failed: {err}"));
+            }
             Err(err)
         }
     }
@@ -821,7 +837,7 @@ pub fn queue_insert(win: &WebviewWindow, lib_index: usize) {
 }
 
 /// 装一首并开声（装载失败的提示由 audio 层发）
-fn play(win: &WebviewWindow, index: i32, t: &Track) -> Result<(), String> {
+fn play(win: &WebviewWindow, index: i32, t: &Track) -> Result<(), PlayError> {
     crate::audio::play_index(win, index, t)
 }
 
@@ -904,17 +920,23 @@ pub fn on_ended(win: &WebviewWindow) {
     match decide_auto(mode, cur, n, fast_random) {
         EndAction::Goto(first) => {
             let candidates = auto_candidates(mode, cur, n, first, fast_random);
-            let played = attempt_candidates(&candidates, |i| {
+            let outcome = attempt_candidates(&candidates, |i| {
                 goto(win, i, false).map_err(|err| {
-                    playback_log(&format!("ended: skip bad {i}: {err}"));
+                    if !err.is_superseded() {
+                        playback_log(&format!("ended: skip bad {i}: {err}"));
+                    }
                     err
                 })
             });
-            if let Some(i) = played {
-                playback_log(&format!("ended: auto goto {i}"));
-            } else {
-                playback_log("ended: stop and rewind");
-                crate::audio::pause_and_rewind(win);
+            match outcome {
+                AttemptOutcome::Played(i) => {
+                    playback_log(&format!("ended: auto goto {i}"));
+                }
+                AttemptOutcome::Superseded => {}
+                AttemptOutcome::Exhausted => {
+                    playback_log("ended: stop and rewind");
+                    crate::audio::pause_and_rewind(win);
+                }
             }
         }
         EndAction::Replay => {
@@ -1277,10 +1299,10 @@ mod tests {
             if i == 4 {
                 Ok(())
             } else {
-                Err("bad".into())
+                Err(PlayError::Failed("bad".into()))
             }
         });
-        assert_eq!(hit, Some(4));
+        assert_eq!(hit, AttemptOutcome::Played(4));
         assert_eq!(
             tried,
             vec![1, 2, 3, 4],
@@ -1295,10 +1317,10 @@ mod tests {
             if i == 0 {
                 Ok(())
             } else {
-                Err("bad".into())
+                Err(PlayError::Failed("bad".into()))
             }
         });
-        assert_eq!(hit, Some(0));
+        assert_eq!(hit, AttemptOutcome::Played(0));
         assert_eq!(tried.len(), 5);
         assert_eq!(tried.last(), Some(&0));
 
@@ -1306,9 +1328,9 @@ mod tests {
         let mut tried_all = Vec::new();
         let none = attempt_candidates(&candidates, |i| {
             tried_all.push(i);
-            Err("bad".into())
+            Err(PlayError::Failed("bad".into()))
         });
-        assert_eq!(none, None);
+        assert_eq!(none, AttemptOutcome::Exhausted);
         assert_eq!(tried_all.len(), candidates.len());
         assert_eq!(tried_all, vec![1, 2, 3, 4, 0]);
 
@@ -1316,9 +1338,22 @@ mod tests {
         let mut tried_back = Vec::new();
         let none_back = attempt_candidates(&back, |i| {
             tried_back.push(i);
-            Err("bad".into())
+            Err(PlayError::Failed("bad".into()))
         });
-        assert_eq!(none_back, None);
+        assert_eq!(none_back, AttemptOutcome::Exhausted);
         assert_eq!(tried_back, vec![2, 1, 0]);
+
+        // 更新的 transport 动作已接管时必须立刻中止，不能再继续尝试别的曲目。
+        let mut tried_superseded = Vec::new();
+        let superseded = attempt_candidates(&candidates, |i| {
+            tried_superseded.push(i);
+            if i == 2 {
+                Err(PlayError::Superseded)
+            } else {
+                Err(PlayError::Failed("bad".into()))
+            }
+        });
+        assert_eq!(superseded, AttemptOutcome::Superseded);
+        assert_eq!(tried_superseded, vec![1, 2]);
     }
 }

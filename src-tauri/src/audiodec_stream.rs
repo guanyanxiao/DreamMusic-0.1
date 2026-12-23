@@ -144,7 +144,7 @@ impl SourceStatus {
         self.state() == STATE_CANCELLED
     }
 
-    #[cfg(test)]
+    /// 累计欠载静音帧数（每输出一整帧 0.0 记 1），宿主据此换算静音时长并记录日志。
     pub fn underruns(&self) -> u64 {
         self.underruns.load(Ordering::Relaxed)
     }

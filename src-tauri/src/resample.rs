@@ -4,6 +4,8 @@
 //! 输出固定块长，按需从上游拉帧。实时路径只复用预分配缓冲，不分配、不做 I/O、不拿锁。
 //! 每次 Seek 由宿主重建整条源链，SRC 状态随新实例归零，不会混入旧曲残留样本。
 
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rodio::{ChannelCount, Sample as RodioSample, SampleRate, Source};
@@ -13,12 +15,58 @@ use rubato::{Fft, FixedSync, Indexing, Resampler};
 /// 固定输出块（帧）。4 个子块 → 内部 FFT 输出块约 256 帧，启动延迟约 128 个输出帧。
 const OUTPUT_CHUNK_FRAMES: usize = 1024;
 
+const RESAMPLE_OK: u8 = 0;
+const RESAMPLE_ERR_PROCESS: u8 = 1;
+const RESAMPLE_ERR_BUFFER: u8 = 2;
+const RESAMPLE_ERR_EMPTY: u8 = 3;
+
+/// 重采样运行期错误的无锁上报标记：实时回调只做原子写，不打日志、不分配、不拿锁；
+/// 宿主 tick 线程读取 `take_error` 后走与解码错误相同的上报与停机路径。
+pub struct ResampleStatus {
+    code: AtomicU8,
+    taken: AtomicBool,
+}
+
+impl ResampleStatus {
+    fn new() -> Self {
+        Self {
+            code: AtomicU8::new(RESAMPLE_OK),
+            taken: AtomicBool::new(false),
+        }
+    }
+
+    fn set_error(&self, code: u8) {
+        let _ = self
+            .code
+            .compare_exchange(RESAMPLE_OK, code, Ordering::AcqRel, Ordering::Acquire);
+    }
+
+    pub fn is_error(&self) -> bool {
+        self.code.load(Ordering::Acquire) != RESAMPLE_OK
+    }
+
+    pub fn take_error(&self) -> Option<String> {
+        let code = self.code.load(Ordering::Acquire);
+        if code == RESAMPLE_OK || self.taken.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        let reason = match code {
+            RESAMPLE_ERR_PROCESS => "rubato 处理返回错误",
+            RESAMPLE_ERR_BUFFER => "重采样输入/输出缓冲配置无效",
+            RESAMPLE_ERR_EMPTY => "非 EOF 状态下未输出有效帧",
+            _ => "未知重采样错误",
+        };
+        Some(format!("采样率转换失败：{reason}"))
+    }
+}
+
 /// 单声道/立体声/多声道通用重采样源；采样率一致时零开销透传。
 pub struct HighQualitySrc<S> {
     inner: S,
     channels: ChannelCount,
     out_rate: SampleRate,
     state: Option<ResampleState>,
+    status: Arc<ResampleStatus>,
 }
 
 impl<S: Source> HighQualitySrc<S> {
@@ -30,12 +78,14 @@ impl<S: Source> HighQualitySrc<S> {
             return Err("目标采样率不能为 0".to_string());
         }
         let out_rate = SampleRate::new(target_rate).ok_or("目标采样率不能为 0")?;
+        let status = Arc::new(ResampleStatus::new());
         if out_rate == in_rate {
             return Ok(Self {
                 inner,
                 channels,
                 out_rate,
                 state: None,
+                status,
             });
         }
 
@@ -77,7 +127,13 @@ impl<S: Source> HighQualitySrc<S> {
             channels,
             out_rate,
             state: Some(state),
+            status,
         })
+    }
+
+    /// 取共享的错误状态给宿主 tick 检查。
+    pub fn status(&self) -> Arc<ResampleStatus> {
+        self.status.clone()
     }
 }
 
@@ -89,12 +145,13 @@ impl<S: Source> Iterator for HighQualitySrc<S> {
             inner,
             channels,
             state,
+            status,
             ..
         } = self;
         let Some(st) = state.as_mut() else {
             return inner.next();
         };
-        if st.out_index >= st.out_end && !st.fill(inner) {
+        if st.out_index >= st.out_end && !st.fill(inner, status) {
             return None;
         }
         let sample = st.out_buf[st.out_index];
@@ -153,8 +210,8 @@ struct ResampleState {
 }
 
 impl ResampleState {
-    /// 拉取上游并产出一块输出；返回 false 表示整条源已经结束。
-    fn fill(&mut self, inner: &mut impl Source) -> bool {
+    /// 拉取上游并产出一块输出；返回 false 表示整条源已经结束或出错（错误另记入 status）。
+    fn fill(&mut self, inner: &mut impl Source, status: &ResampleStatus) -> bool {
         if self.out_index < self.out_end {
             return true;
         }
@@ -204,10 +261,19 @@ impl ResampleState {
             let partial = self.eof.then_some(got);
             let out_cap = self.out_buf.len() / ch;
             let result = {
-                let input_adapter = InterleavedSlice::new(&self.in_buf[..need * ch], ch, need)
-                    .expect("输入缓冲容量不足");
-                let mut output_adapter = InterleavedSlice::new_mut(&mut self.out_buf, ch, out_cap)
-                    .expect("输出缓冲容量不足");
+                let Ok(input_adapter) = InterleavedSlice::new(&self.in_buf[..need * ch], ch, need)
+                else {
+                    status.set_error(RESAMPLE_ERR_BUFFER);
+                    self.finished = true;
+                    return false;
+                };
+                let Ok(mut output_adapter) =
+                    InterleavedSlice::new_mut(&mut self.out_buf, ch, out_cap)
+                else {
+                    status.set_error(RESAMPLE_ERR_BUFFER);
+                    self.finished = true;
+                    return false;
+                };
                 let mut indexing = Indexing::new();
                 indexing.partial_len = partial;
                 self.resampler.process_into_buffer(
@@ -217,12 +283,14 @@ impl ResampleState {
                 )
             };
             let Ok((_frames_in, frames_out)) = result else {
+                status.set_error(RESAMPLE_ERR_PROCESS);
                 self.finished = true;
                 return false;
             };
             if frames_out == 0 {
-                if self.eof {
-                    self.finished = true;
+                self.finished = true;
+                if !self.eof {
+                    status.set_error(RESAMPLE_ERR_EMPTY);
                 }
                 return false;
             }
@@ -379,6 +447,21 @@ mod tests {
         assert_eq!(src.sample_rate().get(), 48_000);
         let output: Vec<f32> = src.collect();
         assert_eq!(output, input);
+    }
+
+    #[test]
+    fn resample_process_error_is_reported_and_taken_once() {
+        let data = sine_frames(44_100, 4_410, 1_000.0, 0.5, 2);
+        let mut src = HighQualitySrc::new(MemSource::new(data, 2, 44_100), 48_000).unwrap();
+        let status = src.status();
+        // 故障注入：把输出缓冲缩到 0 帧，rubato 处理会因输出缓冲不足返回 Err。
+        src.state.as_mut().unwrap().out_buf.clear();
+        assert!(src.next().is_none(), "处理失败必须结束该源，不能继续吐旧块");
+        assert!(status.is_error());
+        let msg = status.take_error().unwrap();
+        assert!(msg.contains("采样率转换失败"), "{msg}");
+        assert_eq!(status.take_error(), None, "错误只上报一次");
+        assert!(status.is_error(), "失败态保留，宿主据此重建音源");
     }
 
     #[test]
