@@ -16,20 +16,20 @@ mod eq;
 mod fonts;
 mod library;
 mod limiter;
-mod mini;
 mod lyric;
+mod mini;
 mod playfx;
+mod prefs;
 mod preset;
 mod resample;
-mod prefs;
 mod session;
 mod spectrum;
 mod stats;
 mod sysmedia;
 mod thumbar;
-mod winsize;
 mod tray;
 mod winassoc;
+mod winsize;
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
@@ -41,13 +41,8 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             bridge::bridge_msg,
-            desklyric::lyric_state,
             desklyric::lyric_style,
             desklyric::lyric_style_get,
-            desklyric::lyric_act,
-            desklyric::lyric_drag,
-            desklyric::lyric_volume,
-            desklyric::lyric_settings,
             desklyric::lyric_settings_close,
             mini::mini_state,
             mini::mini_cover,

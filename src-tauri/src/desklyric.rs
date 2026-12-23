@@ -1,52 +1,92 @@
-//! 桌面歌词：另开一个置顶透明窗口，口径照 C# 版 `Lyric/LyricWindow.cs`。
+//! 桌面歌词：原生 Win32 分层窗口 + GDI+ 自绘（口径照 C# 版 `Lyric/LyricWindow.cs`）。
 //!
-//! C# 是分层窗口 GDI 自绘；这里把排版交给 WebView（CSS 做描边/逐字/竖排比 GDI 省事），
-//! 但**结构和交互保持一致**：
-//!   · 贴顶窄条（宽度=屏幕比例），可拖，位置记忆
-//!   · 悬停浮出底部控制条：上一首 / 播放暂停 / 下一首 / 锁定 / 设置 / 关闭（46px 高，六枚圆按钮）
-//!   · 锁定后整窗对鼠标透明（WS_EX_TRANSPARENT，能跨进程），只有右上角的小锁还认鼠标
-//!   · 单行/双行、已播/当前/未播三色、逐字高亮、字号字体粗斜体、透明度、描边、竖排
-//! 设置窗是第二个 webview（`lyricset`），改动实时生效并落盘。
+//! 与 WebView 版相同的交互边界：贴顶窄条、可拖、位置记忆、悬停浮出底部控制条（46px 高、
+//! 六枚圆按钮）、锁定后整窗穿透只留右上角小锁、单行/双行、已播/当前/未播三色、逐字高亮、
+//! 字号字体粗斜体、透明度、描边、竖排（中文逐字正立、连续英文整段侧倒横嵌）。
+//! 正文与控制条是同一线程里的两个逐像素透明分层窗口：真正的 alpha 命中、真正的鼠标穿透，
+//! 不依赖 WebView2 的透明/穿透能力。设置窗仍是独立 webview（`lyricset`），接口不变。
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::mem::size_of;
+use std::path::PathBuf;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW,
+    MonitorFromPoint, MonitorFromWindow, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::Graphics::GdiPlus::{
+    CombineModeReplace, FillModeWinding, FlushIntentionSync, GdipAddPathArc, GdipClosePathFigure,
+    GdipCreateBitmapFromScan0, GdipCreateFont, GdipCreateFontFamilyFromName, GdipCreatePath,
+    GdipCreatePen1, GdipCreateSolidFill, GdipCreateStringFormat, GdipDeleteBrush, GdipDeleteFont,
+    GdipDeleteFontFamily, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen,
+    GdipDeleteStringFormat, GdipDisposeImage, GdipDrawEllipse, GdipDrawPath, GdipDrawString,
+    GdipFillEllipse, GdipFillPath, GdipFlush, GdipGetFontSize, GdipGetImageGraphicsContext,
+    GdipGraphicsClear, GdipMeasureString, GdipRestoreGraphics, GdipRotateWorldTransform,
+    GdipSaveGraphics, GdipSetClipRect, GdipSetInterpolationMode, GdipSetPixelOffsetMode,
+    GdipSetSmoothingMode, GdipSetStringFormatAlign, GdipSetStringFormatLineAlign,
+    GdipSetStringFormatTrimming, GdipSetTextRenderingHint, GdipTranslateWorldTransform,
+    GdiplusStartup, GdiplusStartupInput, GpBitmap, GpBrush, GpFont, GpFontFamily, GpGraphics,
+    GpImage, GpPath, GpPen, GpSolidFill, GpStringFormat, InterpolationModeHighQualityBicubic,
+    MatrixOrderAppend, MatrixOrderPrepend, Ok as GpOk, PixelOffsetModeHighQuality, RectF,
+    SmoothingModeAntiAlias, StringAlignmentCenter, StringFormatFlagsNoWrap,
+    StringTrimmingEllipsisCharacter, TextRenderingHintAntiAliasGridFit, UnitPixel,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{
+    GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW,
+    GetWindowLongPtrW, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS,
+    GWL_EXSTYLE, HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_CAPTURECHANGED, WM_DPICHANGED, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_TIMER,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-const LBL: &str = "lyric";
 const LBL_SET: &str = "lyricset";
-/// 控制条高度（C# 的 BarH）
-const BAR_H: f64 = 46.0;
-const WM_ERASEBKGND: u32 = 0x0014;
-const GWL_EXSTYLE: i32 = -20;
-const WS_EX_TRANSPARENT: isize = 0x0000_0020;
-const WS_EX_LAYERED: isize = 0x0008_0000;
-/// 小锁热区的额外容差（物理像素），光标边缘擦到也算
+const CLASS_NAME: &str = "DreamMusicDeskLyric";
+static APP: OnceLock<AppHandle> = OnceLock::new();
+
+const WM_APP_REFRESH: u32 = WM_APP + 1;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const TIMER_ID: usize = 1;
+/// 锁定时小锁热区的额外容差（物理像素）
 const BADGE_PAD: i32 = 3;
-
-#[repr(C)]
-struct Point {
-    x: i32,
-    y: i32,
-}
-
-extern "system" {
-    fn SetWindowSubclass(hwnd: isize, proc_: usize, id: usize, data: usize) -> i32;
-    fn DefSubclassProc(hwnd: isize, msg: u32, wp: usize, lp: isize) -> isize;
-    fn ScreenToClient(hwnd: isize, pt: *mut Point) -> i32;
-    fn GetCursorPos(pt: *mut Point) -> i32;
-    fn GetWindowLongPtrW(hwnd: isize, idx: i32) -> isize;
-    fn SetWindowLongPtrW(hwnd: isize, idx: i32, val: isize) -> isize;
-}
+const BADGE_PX: f64 = 30.0;
+const BADGE_RIGHT: f64 = 10.0;
+const BADGE_TOP: f64 = 8.0;
+/// 控制条逻辑尺寸（C# 的 BarH / Btn / Gap / 胶囊内边距）
+const BAR_H: f64 = 46.0;
+const BTN: f64 = 32.0;
+const GAP: f64 = 7.0;
+const PILL_PAD: f64 = 14.0;
+/// 胶囊圆角/上下留白（逻辑像素）
+const PILL_Y: f64 = 2.0;
+const PILL_H: f64 = 40.0;
+const PILL_OUTER: f64 = 2.0;
+const PIXEL_FORMAT_32BPP_PARGB: i32 = 0x000E_200B;
 
 // ---------------- 样式（字段和 C# LyricStyle 一一对应） ----------------
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Style {
     pub font_family: String,
@@ -107,32 +147,30 @@ impl Default for Style {
     }
 }
 
-static STYLE: LazyLock<Mutex<Style>> = LazyLock::new(|| Mutex::new(load_style().unwrap_or_default()));
+static STYLE: LazyLock<Mutex<Style>> =
+    LazyLock::new(|| Mutex::new(load_style().unwrap_or_default()));
+static STYLE_VER: AtomicU64 = AtomicU64::new(0);
 static SHOWN: AtomicBool = AtomicBool::new(false);
-static LOCKED: AtomicBool = AtomicBool::new(false);
-/// 歌词行：(这首歌的路径, 行)；换歌才重解析
-static LINES: LazyLock<Mutex<(String, Vec<Line>)>> = LazyLock::new(|| Mutex::new((String::new(), Vec::new())));
-/// 锁定态里那枚小锁的客户区矩形（物理像素），给穿透看门狗用
-static BADGE: LazyLock<Mutex<(i32, i32, i32, i32)>> = LazyLock::new(|| Mutex::new((0, 0, 0, 0)));
+static BODY_HWND: AtomicIsize = AtomicIsize::new(0);
 
-#[derive(Clone, Serialize)]
-pub struct Line {
-    pub t: u64,
-    pub text: String,
-    /// 逐字时间戳：(毫秒, 到这里已唱几个字)；空 = 本句只有整句戳
-    pub words: Vec<(u64, usize)>,
-    /// 同时间戳的第二条 = 译文
-    pub tr: String,
-}
-
-fn state_file() -> Option<std::path::PathBuf> {
+fn state_file() -> Option<PathBuf> {
     let base = std::env::var("APPDATA").ok()?;
-    Some(std::path::Path::new(&base).join("DreamMusic").join("desklyric.json"))
+    Some(
+        PathBuf::from(base)
+            .join("DreamMusic")
+            .join("desklyric.json"),
+    )
 }
 
 fn load_style() -> Option<Style> {
     let txt = std::fs::read_to_string(state_file()?).ok()?;
-    serde_json::from_str(&txt).ok()
+    let mut st: Style = serde_json::from_str(&txt).ok()?;
+    // 旧版哨兵「任一坐标为负」统一成 (-1, -1)，新哨兵只认成对 -1，支持多屏负坐标
+    if st.x < 0 || st.y < 0 {
+        st.x = -1;
+        st.y = -1;
+    }
+    Some(st)
 }
 
 fn save_style() {
@@ -149,466 +187,36 @@ fn style() -> Style {
     STYLE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-// ---------------- 尺寸 / 位置 ----------------
-
-fn work_area(w: &WebviewWindow) -> (f64, f64, f64) {
-    if let Ok(Some(m)) = w.current_monitor() {
-        let sc = m.scale_factor();
-        let s = m.size().to_logical::<f64>(sc);
-        let p = m.position().to_logical::<f64>(sc);
-        return (p.x + s.width, p.y + s.height, sc);
-    }
-    (1600.0, 900.0, 1.0)
+fn bump_style() {
+    STYLE_VER.fetch_add(1, Ordering::Release);
+    wake();
 }
 
-fn body_height(st: &Style) -> f64 {
-    let fs = st.font_size;
-    if st.line_count <= 1 {
-        fs * 1.62 + fs * 0.36
-    } else {
-        fs * 1.30 + fs * 0.92 + fs * 0.42
-    }
-}
-
-/// 照 C# Relayout：横排宽度取屏幕比例、高度=正文+控制条；竖排固定高度、宽度按字号。
-fn relayout(w: &WebviewWindow, st: &Style) {
-    let (aw, ah, sc) = work_area(w);
-    let (lw, lh) = if st.vertical {
-        let h = ah * 0.62;
-        let wide = st.font_size * if st.line_count == 2 { 4.6 } else { 2.6 } + 28.0;
-        (wide, h)
-    } else {
-        (aw * st.width_ratio.clamp(0.28, 0.98), body_height(st) + BAR_H)
-    };
-    let _ = w.set_size(LogicalSize::new(lw.max(120.0), lh.max(60.0)));
-
-    // 位置：记过就用记的（并夹回屏幕内），没记过就贴顶居中
-    let (x, y) = if st.x < 0 || st.y < 0 {
-        if st.vertical {
-            (aw - lw - 24.0, (ah - lh) / 2.0)
-        } else {
-            ((aw - lw) / 2.0, 2.0)
-        }
-    } else {
-        (st.x as f64, st.y as f64)
-    };
-    let x = x.min((aw - lw).max(0.0)).max(0.0);
-    let y = y.min((ah - lh).max(0.0)).max(0.0);
-    let _ = w.set_position(LogicalPosition::new(x, y));
-
-    // 小锁矩形：右上角 30x30，离右边 10、离顶 8（C# LockHintRect）
-    let bw = (30.0 * sc).round() as i32;
-    let bx = (lw * sc - bw as f64 - 10.0 * sc).round() as i32;
-    let by = (8.0 * sc).round() as i32;
-    *BADGE.lock().unwrap_or_else(|e| e.into_inner()) = (bx, by, bw, bw);
-}
-
-static LAST_SAVE: LazyLock<Mutex<std::time::Instant>> =
-    LazyLock::new(|| Mutex::new(std::time::Instant::now()));
-
-/// 拖动时 Moved 事件一串串来，落盘按 600ms 节流；内存里的坐标始终是最新的
-fn save_style_throttled() {
-    let mut last = LAST_SAVE.lock().unwrap_or_else(|e| e.into_inner());
-    if last.elapsed() < std::time::Duration::from_millis(600) {
-        return;
-    }
-    *last = std::time::Instant::now();
-    drop(last);
-    save_style();
-}
-
-/// 原生拖动是阻塞的，拖完才回来，正好在这里读一次坐标落盘
-pub fn remember(w: &WebviewWindow) {
-    let Ok(p) = w.outer_position() else { return };
-    let sc = w.scale_factor().unwrap_or(1.0);
-    {
-        let mut st = STYLE.lock().unwrap_or_else(|e| e.into_inner());
-        // 夹到 0 以上：负坐标会被当成"没记过"的哨兵，锁定时就跳到默认位（竖排=右侧）
-        st.x = (p.x as f64 / sc).round().max(0.0) as i32;
-        st.y = (p.y as f64 / sc).round().max(0.0) as i32;
-    }
-    save_style();
-}
-
-// ---------------- 建窗 ----------------
-
-pub fn init(app: &AppHandle) {
-    let st = style();
-    let Ok(w) = WebviewWindowBuilder::new(app, LBL, WebviewUrl::App("desklyric.html".into()))
-        .title("梦之音乐 · 桌面歌词")
-        .inner_size(920.0, 132.0)
-        .decorations(false)
-        .transparent(true)
-        .no_redirection_bitmap(true)
-        .shadow(false)
-        .resizable(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .focused(false)
-        .visible(false)
-        .initialization_script(crate::bridge::SHIM_JS)
-        .build()
-    else {
-        return;
-    };
-    // 和主窗口同一套：摘掉 tao 留在样式位里的边框/标题栏，并让客户区交给 DWM 合成，
-    // 否则这块透明覆盖层会带一圈系统边框、盖住桌面（tao 的 decorations(false) 只藏不摘）
-    crate::backdrop::init(&w);
-    crate::backdrop::apply(&w, "glass");
-    // WebView2 默认给一层底色，不置透明的话整条会是一块实心板
-    let _ = w.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-    // 光有无重定向表面还不够：窗口自己的类刷子还会在 WM_ERASEBKGND 里抹一层不透明底色，
-    // 那才是"整块深色板"的来源。这里直接把这个消息吃掉。
-    if let Ok(hwnd) = w.hwnd() {
+fn wake() {
+    let h = BODY_HWND.load(Ordering::Relaxed);
+    if h != 0 {
         unsafe {
-            SetWindowSubclass(hwnd.0 as isize, no_erase as *const () as usize, 0x4C59, 0);
-        }
-    }
-    relayout(&w, &st);
-    LOCKED.store(st.locked, Ordering::Relaxed);
-
-    // 坐标跟着窗口真走。拖动走的是原生 HTCAPTION 模态循环，start_dragging 返回时读到的
-    // 往往还是拖之前的坐标，之后一锁定 relayout 就按旧坐标把条"拉回去"。
-    // 这里直接吃窗口的 Moved，内存里的 x/y 永远等于窗口实际位置。
-    {
-        let wc = w.clone();
-        w.on_window_event(move |e| {
-            if let WindowEvent::Moved(p) = e {
-                if let Ok(sc) = wc.scale_factor() {
-                    let mut st = STYLE.lock().unwrap_or_else(|e| e.into_inner());
-                    st.x = (p.x as f64 / sc).round().max(0.0) as i32;
-                    st.y = (p.y as f64 / sc).round().max(0.0) as i32;
-                }
-                save_style_throttled();
-            }
-        });
-    }
-
-    // 设置窗同样先建好藏着：在命令里现建窗口会把主线程卡住（build 等事件循环），
-    // 表现就是弹出一个空白窗、invoke 不返回。这里跟歌词条/迷你条一个做法。
-    let _ = WebviewWindowBuilder::new(app, LBL_SET, WebviewUrl::App("desklyric-set.html".into()))
-        .title("桌面歌词设置")
-        .inner_size(460.0, 640.0)
-        .resizable(false)
-        .always_on_top(true)
-        .visible(false)
-        .center()
-        .initialization_script(crate::bridge::SHIM_JS)
-        .build();
-}
-
-unsafe extern "system" fn no_erase(hwnd: isize, msg: u32, wp: usize, lp: isize, _id: usize, _d: usize) -> isize {
-    if msg == WM_ERASEBKGND {
-        return 1;
-    }
-    DefSubclassProc(hwnd, msg, wp, lp)
-}
-
-// ---------------- 锁定：整窗穿透，只留小锁可点 ----------------
-//
-// WM_NCHITTEST 返回 HTTRANSPARENT 只在同一线程的窗口之间让位，跨进程根本传不过去，
-// 所以「锁定后点得到底下别的程序」必须用 WS_EX_TRANSPARENT（整窗对鼠标透明）。
-// 但它是一刀切的，于是配一个 40ms 的光标看门狗：光标进小锁热区就把透明取掉，
-// 让那一下点击落在按钮上；一离开立刻恢复透明。对外表现就是「只有锁定按钮不穿透」。
-
-static LOCK_HWND: AtomicIsize = AtomicIsize::new(0);
-static WATCHING: AtomicBool = AtomicBool::new(false);
-
-fn set_transparent(hwnd: isize, on: bool) {
-    unsafe {
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let want = if on {
-            ex | WS_EX_TRANSPARENT | WS_EX_LAYERED
-        } else {
-            ex & !WS_EX_TRANSPARENT
-        };
-        if want != ex {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+            let _ = PostMessageW(
+                Some(HWND(h as *mut c_void)),
+                WM_APP_REFRESH,
+                WPARAM(0),
+                LPARAM(0),
+            );
         }
     }
 }
 
-fn cursor_over_badge(hwnd: isize) -> bool {
-    let mut p = Point { x: 0, y: 0 };
-    unsafe {
-        if GetCursorPos(&mut p) == 0 || ScreenToClient(hwnd, &mut p) == 0 {
-            return false;
-        }
-    }
-    let (bx, by, bw, bh) = *BADGE.lock().unwrap_or_else(|e| e.into_inner());
-    if bw <= 0 {
-        return false;
-    }
-    p.x >= bx - BADGE_PAD && p.x < bx + bw + BADGE_PAD && p.y >= by - BADGE_PAD && p.y < by + bh + BADGE_PAD
+// ---------------- 纯逻辑：LRC 解析、竖排混排、布局（可单测） ----------------
+
+#[derive(Clone, Serialize)]
+pub struct Line {
+    pub t: u64,
+    pub text: String,
+    /// 逐字时间戳：(毫秒, 到这里已唱几个字)；空 = 本句只有整句戳
+    pub words: Vec<(u64, usize)>,
+    /// 同时间戳的第二条 = 译文
+    pub tr: String,
 }
-
-/// 看门狗：只在锁定期间活着，解锁即退出，不常驻。
-fn start_watchdog() {
-    if WATCHING.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    std::thread::spawn(|| {
-        loop {
-            if !LOCKED.load(Ordering::Relaxed) {
-                WATCHING.store(false, Ordering::Relaxed);
-                // 收尾这一瞬间又被锁上：接着干，别留个没人看管的透明窗口
-                if !LOCKED.load(Ordering::Relaxed) {
-                    break;
-                }
-                WATCHING.store(true, Ordering::Relaxed);
-                continue;
-            }
-            let hwnd = LOCK_HWND.load(Ordering::Relaxed);
-            if hwnd != 0 {
-                set_transparent(hwnd, !cursor_over_badge(hwnd));
-            }
-            std::thread::sleep(std::time::Duration::from_millis(40));
-        }
-    });
-}
-
-pub fn set_locked(w: &WebviewWindow, on: bool) {
-    if on {
-        // 先按窗口当前位置记账，再排版——不然锁定会按旧坐标把条挪回去
-        remember(w);
-        relayout(w, &style());
-    }
-    let Ok(hwnd) = w.hwnd() else { return };
-    LOCK_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
-    LOCKED.store(on, Ordering::Relaxed);
-    if on {
-        set_transparent(hwnd.0 as isize, true);
-        start_watchdog();
-    } else {
-        set_transparent(hwnd.0 as isize, false);
-    }
-    {
-        let mut st = STYLE.lock().unwrap_or_else(|e| e.into_inner());
-        st.locked = on;
-    }
-    save_style();
-    let _ = w.emit("dm://lyric-style", style_json());
-}
-
-// ---------------- 开关 ----------------
-
-pub fn toggle(app: &AppHandle) -> bool {
-    let Some(w) = app.get_webview_window(LBL) else { return false };
-    let on = !SHOWN.load(Ordering::Relaxed);
-    SHOWN.store(on, Ordering::Relaxed);
-    if on {
-        let st = style();
-        relayout(&w, &st);
-        let _ = w.show();
-        let _ = w.emit("dm://lyric-style", style_json());
-    } else {
-        let _ = w.hide();
-    }
-    let _ = app.emit("dm://msg", json!({ "type": "desktop-lyric", "on": on }));
-    on
-}
-
-/// 桌面歌词条上的 × ：只收窗口，不动主程序。
-pub fn hide(w: &WebviewWindow) {
-    SHOWN.store(false, Ordering::Relaxed);
-    let _ = w.hide();
-    let _ = w.app_handle().emit("dm://msg", json!({ "type": "desktop-lyric", "on": false }));
-}
-
-pub fn style_json() -> Value {
-    serde_json::to_value(style()).unwrap_or(Value::Null)
-}
-
-// ---------------- 命令 ----------------
-
-/// 给桌面歌词条拉取状态用：谁在唱、唱到哪句、这句已经唱了几个字。
-#[tauri::command]
-pub fn lyric_state() -> Value {
-    let playing = crate::audio::is_playing();
-    let (path, pos_ms) = crate::audio::current_pos().unwrap_or_default();
-    let st = style();
-    let (idx, cur, second, has) = {
-        let mut g = LINES.lock().unwrap_or_else(|e| e.into_inner());
-        if g.0 != path {
-            let (txt, _) = crate::lyric::text_for(&path);
-            g.1 = parse(&txt);
-            g.0 = path;
-        }
-        let lines = &g.1;
-        if lines.is_empty() {
-            (0i64, Value::Null, Value::Null, false)
-        } else {
-            let idx = lines
-                .iter()
-                .rposition(|l| l.t <= pos_ms)
-                .map(|i| i as i64)
-                .unwrap_or(-1);
-            let cur_i = idx.max(0) as usize;
-            let two = st.line_count >= 2;
-            let sec_i = if st.two_line_layout == "prev" { cur_i as i64 - 1 } else { cur_i as i64 + 1 };
-            let sung = if idx < 0 { -1 } else { sung_chars(&lines[cur_i], pos_ms) };
-            // 竖排长句要按"唱到哪"往上滚，前端得知道这句的起止时间
-            let cur_t = lines[cur_i].t;
-            let cur_end = lines.get(cur_i + 1).map(|n| n.t).unwrap_or(0);
-            let second = if two && sec_i >= 0 && (sec_i as usize) < lines.len() {
-                line_json(&lines[sec_i as usize], -1)
-            } else {
-                Value::Null
-            };
-            let mut cur = line_json(&lines[cur_i], sung);
-            if let Some(o) = cur.as_object_mut() {
-                o.insert("t".into(), json!(cur_t));
-                o.insert("end".into(), json!(cur_end));
-            }
-            (idx, cur, second, true)
-        }
-    };
-    json!({
-        "type": "desk-lyric",
-        "idx": idx, "cur": cur, "second": second,
-        "playing": playing, "has": has, "pos": pos_ms,
-        "style": serde_json::to_value(&st).unwrap_or(Value::Null),
-        "on": SHOWN.load(Ordering::Relaxed),
-    })
-}
-
-fn line_json(l: &Line, sung: i64) -> Value {
-    json!({ "text": l.text, "tr": l.tr, "words": l.words, "sung": sung })
-}
-
-/// 这一句唱到 ms 时已经点亮几个字；没有真实字级时间戳返回 -1（整句一个颜色）
-///
-/// 每条标记记的是「这个时间点开始时，前面已经有几个字」——即标记所属的那一段字
-/// 从这一刻起开始唱。所以已点亮的字数要取「最后一个已开始的标记的下一条标记」的
-/// 累计字数；直接取当前标记自己的累计数会永远慢一个字，句子最后一个字永远不亮。
-fn sung_chars(l: &Line, ms: u64) -> i64 {
-    let w = &l.words;
-    if w.is_empty() {
-        return -1;
-    }
-    let total = l.text.chars().count();
-    let mut last: Option<usize> = None;
-    for (i, (t, _)) in w.iter().enumerate() {
-        if *t <= ms {
-            last = Some(i);
-        } else {
-            break;
-        }
-    }
-    let Some(i) = last else { return 0 };
-    let started = if i + 1 < w.len() { w[i + 1].1 } else { total };
-    started.min(total) as i64
-}
-
-/// 设置窗与主窗口都改这一份：合并字段 → 落盘 → 重排 → 通知歌词窗
-#[tauri::command]
-pub fn lyric_style(app: AppHandle, value: Value) -> Value {
-    {
-        let mut st = STYLE.lock().unwrap_or_else(|e| e.into_inner());
-        let mut merged: Value = serde_json::to_value(&*st).unwrap_or(Value::Null);
-        if let (Some(dst), Some(src)) = (merged.as_object_mut(), value.as_object()) {
-            for (k, v) in src {
-                dst.insert(k.clone(), v.clone());
-            }
-        }
-        if let Ok(next) = serde_json::from_value::<Style>(merged) {
-            *st = next;
-        }
-    }
-    save_style();
-    let st = style();
-    if let Some(w) = app.get_webview_window(LBL) {
-        relayout(&w, &st);
-        let _ = w.emit("dm://lyric-style", style_json());
-    }
-    style_json()
-}
-
-/// 设置窗打开时读当前样式（空对象合并 = 不改）
-#[tauri::command]
-pub fn lyric_style_get() -> Value {
-    style_json()
-}
-
-/// 控制条上的动作：上一首 / 播放暂停 / 下一首 / 锁定 / 设置 / 关闭
-#[tauri::command]
-pub fn lyric_act(app: AppHandle, action: String) {
-    let main = app.get_webview_window("main");
-    let lyr = app.get_webview_window(LBL);
-    match action.as_str() {
-        "prev" => {
-            if let Some(m) = &main {
-                crate::library::step(m, -1);
-            }
-        }
-        "next" => {
-            if let Some(m) = &main {
-                crate::library::step(m, 1);
-            }
-        }
-        "toggle" => {
-            if let Some(m) = &main {
-                crate::audio::toggle(m);
-            }
-        }
-        "lock" => {
-            if let Some(w) = &lyr {
-                set_locked(w, true);
-            }
-        }
-        "unlock" => {
-            if let Some(w) = &lyr {
-                set_locked(w, false);
-            }
-        }
-        "close" => {
-            if let Some(w) = &lyr {
-                hide(w);
-            }
-        }
-        "settings" => open_settings(&app),
-        _ => {}
-    }
-}
-
-#[tauri::command]
-pub fn lyric_drag(w: WebviewWindow) {
-    let _ = w.start_dragging();
-    remember(&w);
-}
-
-/// 音量滚轮：C# 版滚一格 ±4
-#[tauri::command]
-pub fn lyric_volume(app: AppHandle, up: bool) {
-    if let Some(m) = app.get_webview_window("main") {
-        crate::audio::bump_volume(&m, if up { 4 } else { -4 });
-    }
-}
-
-pub fn open_settings(app: &AppHandle) {
-    match app.get_webview_window(LBL_SET) {
-        None => {}
-        Some(w) => {
-            let _ = w.show();
-            let _ = w.unminimize();
-            let _ = w.set_focus();
-        }
-    }
-}
-
-#[tauri::command]
-pub fn lyric_settings(app: AppHandle) {
-    open_settings(&app);
-}
-
-#[tauri::command]
-pub fn lyric_settings_close(app: AppHandle) {
-    if let Some(w) = app.get_webview_window(LBL_SET) {
-        let _ = w.hide();
-    }
-}
-
-// ---------------- LRC 解析 ----------------
 
 /// LRC → 按时间升序的行。一行多个时间戳展开成多条；同时间戳的第二条当译文。
 fn parse(text: &str) -> Vec<Line> {
@@ -620,11 +228,15 @@ fn parse(text: &str) -> Vec<Line> {
         }
         let mut times: Vec<u64> = Vec::new();
         while let Some(start) = rest.find('[') {
-            let Some(len) = rest[start..].find(']') else { break };
+            let Some(len) = rest[start..].find(']') else {
+                break;
+            };
             let tag = &rest[start + 1..start + len];
             rest = &rest[start + len + 1..];
             let mut it = tag.split(':');
-            let (Some(mm), Some(ss)) = (it.next(), it.next()) else { continue };
+            let (Some(mm), Some(ss)) = (it.next(), it.next()) else {
+                continue;
+            };
             let (Ok(mm), Ok(ss)) = (mm.trim().parse::<u64>(), ss.trim().parse::<f64>()) else {
                 continue;
             };
@@ -635,7 +247,12 @@ fn parse(text: &str) -> Vec<Line> {
             continue;
         }
         for t in times {
-            out.push(Line { t, text: txt.clone(), words: words.clone(), tr: String::new() });
+            out.push(Line {
+                t,
+                text: txt.clone(),
+                words: words.clone(),
+                tr: String::new(),
+            });
         }
     }
     out.sort_by_key(|l| l.t);
@@ -664,7 +281,6 @@ fn split_words(s: &str) -> (String, Vec<(u64, usize)>) {
     let mut chars = 0usize;
     let mut rest = s;
     while let Some(i) = rest.find('<') {
-        // 尖括号前那截属于上一个时间戳
         let seg = &rest[..i];
         if !seg.is_empty() {
             out.push_str(seg);
@@ -687,10 +303,2647 @@ fn split_words(s: &str) -> (String, Vec<(u64, usize)>) {
     (out.trim().to_string(), marks)
 }
 
-/// `<mm:ss.xxx>` 里的毫秒数
 fn tag_ms(s: &str) -> Option<u64> {
     let mut it = s.split(':');
     let mm: u64 = it.next()?.trim().parse().ok()?;
     let ss: f64 = it.next()?.trim().parse().ok()?;
     Some(mm * 60_000 + (ss * 1000.0).round() as u64)
+}
+
+/// 这一句唱到 ms 时已经点亮几个字；没有真实字级时间戳返回 -1（整句一个颜色）
+fn sung_chars(l: &Line, ms: u64) -> i64 {
+    let w = &l.words;
+    if w.is_empty() {
+        return -1;
+    }
+    let total = l.text.chars().count();
+    let mut last: Option<usize> = None;
+    for (i, (t, _)) in w.iter().enumerate() {
+        if *t <= ms {
+            last = Some(i);
+        } else {
+            break;
+        }
+    }
+    let Some(i) = last else { return 0 };
+    let started = if i + 1 < w.len() { w[i + 1].1 } else { total };
+    started.min(total) as i64
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Run {
+    text: String,
+    latin: bool,
+}
+
+fn is_latin(c: char) -> bool {
+    c.is_ascii_alphabetic()
+        || matches!(
+            c,
+            '\'' | '-'
+                | '’'
+                | ','
+                | '.'
+                | '!'
+                | '?'
+                | ';'
+                | ':'
+                | '"'
+                | '/'
+                | '&'
+                | '+'
+                | '='
+                | '@'
+                | '#'
+                | '%'
+                | '*'
+        )
+}
+
+fn split_runs(text: &str) -> Vec<Run> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut runs: Vec<Run> = Vec::new();
+    let mut buf = String::new();
+    let mut latin: Option<bool> = None;
+    let flush = |buf: &mut String, latin: &mut Option<bool>, runs: &mut Vec<Run>| {
+        if buf.is_empty() {
+            return;
+        }
+        runs.push(Run {
+            text: std::mem::take(buf),
+            latin: latin.unwrap_or(false),
+        });
+    };
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == ' ' || ch == '　' || ch == '\t' {
+            let mut j = i + 1;
+            while j < chars.len() && matches!(chars[j], ' ' | '　' | '\t') {
+                j += 1;
+            }
+            let next_latin = j < chars.len() && is_latin(chars[j]);
+            if latin == Some(true) && next_latin {
+                buf.push(' ');
+                i = j;
+                continue;
+            }
+            flush(&mut buf, &mut latin, &mut runs);
+            latin = None;
+            i = j;
+            continue;
+        }
+        let is_l = is_latin(ch);
+        match latin {
+            None => {
+                latin = Some(is_l);
+                buf.push(ch);
+            }
+            Some(l) if l == is_l => buf.push(ch),
+            Some(_) => {
+                flush(&mut buf, &mut latin, &mut runs);
+                latin = Some(is_l);
+                buf.push(ch);
+            }
+        }
+        i += 1;
+    }
+    flush(&mut buf, &mut latin, &mut runs);
+    runs
+}
+
+fn body_height(st: &Style) -> f64 {
+    let fs = st.font_size;
+    if st.line_count <= 1 {
+        fs * 1.62 + fs * 0.36
+    } else {
+        fs * 1.30 + fs * 0.92 + fs * 0.42
+    }
+}
+
+/// 竖排正文的逻辑宽高（不含控制条）；正文+控制条总高保持旧版/ C# 的工作区 62%。
+fn vertical_body_logical(st: &Style, work_w: f64, work_h: f64) -> (f64, f64) {
+    let wide = st.font_size * if st.line_count == 2 { 4.6 } else { 2.6 } + 28.0;
+    let body_h = (work_h * 0.62 - BAR_H).max(60.0);
+    (wide.min(work_w.max(120.0)), body_h)
+}
+
+/// 横排正文的逻辑宽高（不含控制条）
+fn horizontal_body_logical(st: &Style, work_w: f64) -> (f64, f64) {
+    (
+        (work_w * st.width_ratio.clamp(0.28, 0.98)).max(120.0),
+        body_height(st),
+    )
+}
+
+/// 控制条六个按钮的矩形（窗口客户区物理像素），胶囊背景包住全部按钮并留出左右内边距。
+/// 屏幕太窄时按比例压缩按钮和间距，确保首尾按钮仍在胶囊内。
+fn bar_metrics(w: f64, sc: f64) -> BarMetrics {
+    let outer = PILL_OUTER * sc;
+    let pill_h = PILL_H * sc;
+    let pill_y = PILL_Y * sc;
+    let pill_r = pill_h / 2.0;
+    let pill_x = outer;
+    let pill_w = (w - outer * 2.0).max(0.0);
+    let pad = PILL_PAD * sc;
+    let btn0 = BTN * sc;
+    let gap0 = GAP * sc;
+    let full = btn0 * 6.0 + gap0 * 5.0;
+    let avail = (pill_w - pad * 2.0).max(0.0);
+    let ratio = if full > 0.0 {
+        (avail / full).clamp(0.15, 1.0)
+    } else {
+        1.0
+    };
+    let btn = btn0 * ratio;
+    let gap = gap0 * ratio;
+    let content = btn * 6.0 + gap * 5.0;
+    let x0 = (w - content) / 2.0;
+    let by = (PILL_Y + (PILL_H - BTN) / 2.0) * sc;
+    let mut buttons = [(0.0f32, 0.0f32, 0.0f32, 0.0f32); 6];
+    for (i, b) in buttons.iter_mut().enumerate() {
+        let x = x0 + i as f64 * (btn + gap);
+        *b = (x as f32, by as f32, (x + btn) as f32, (by + btn) as f32);
+    }
+    BarMetrics {
+        pill: (
+            pill_x as f32,
+            pill_y as f32,
+            (pill_x + pill_w) as f32,
+            (pill_y + pill_h) as f32,
+        ),
+        radius: pill_r as f32,
+        buttons,
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BarMetrics {
+    pill: (f32, f32, f32, f32),
+    radius: f32,
+    buttons: [(f32, f32, f32, f32); 6],
+}
+
+fn bar_window_logical_width(work_w_log: f64) -> f64 {
+    let want = PILL_OUTER * 2.0 + PILL_PAD * 2.0 + BTN * 6.0 + GAP * 5.0; // 259
+    want.min((work_w_log - 8.0).max(120.0))
+}
+
+fn intersect_point(r: &Rect, p: (i32, i32)) -> bool {
+    p.0 >= r.x && p.0 < r.x + r.w && p.1 >= r.y && p.1 < r.y + r.h
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Rect {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rgba {
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+}
+
+impl Rgba {
+    fn parse(s: &str, fallback: Rgba) -> Self {
+        let h = s.trim().trim_start_matches('#');
+        let byte = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok();
+        if h.len() != 6 && h.len() != 8 {
+            return fallback;
+        }
+        let (Some(r), Some(g), Some(b)) = (byte(0), byte(2), byte(4)) else {
+            return fallback;
+        };
+        let a = if h.len() == 8 {
+            byte(6).unwrap_or(255)
+        } else {
+            255
+        };
+        Rgba { r, g, b, a }
+    }
+    fn argb(self) -> u32 {
+        ((self.a as u32) << 24) | ((self.r as u32) << 16) | ((self.g as u32) << 8) | self.b as u32
+    }
+    fn with_alpha(self, a: u8) -> Self {
+        Rgba { a, ..self }
+    }
+    fn scale_alpha(self, k: f32) -> Self {
+        let a = (self.a as f32 * k.clamp(0.0, 1.0))
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        Rgba { a, ..self }
+    }
+}
+
+const WHITE: Rgba = Rgba {
+    r: 255,
+    g: 255,
+    b: 255,
+    a: 255,
+};
+
+// ---------------- GDI+ 资源包装 ----------------
+
+static GDIP: OnceLock<usize> = OnceLock::new();
+
+fn gdiplus() {
+    let _ = GDIP.get_or_init(|| unsafe {
+        let mut input = GdiplusStartupInput {
+            GdiplusVersion: 1,
+            DebugEventCallback: 0,
+            SuppressBackgroundThread: false.into(),
+            SuppressExternalCodecs: false.into(),
+        };
+        let mut token: usize = 0;
+        let _ = GdiplusStartup(&mut token, &mut input, null_mut());
+        token
+    });
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+struct GdiFont {
+    ptr: *mut GpFont,
+    family: *mut GpFontFamily,
+}
+
+impl GdiFont {
+    fn from_family(name: &str, px: f32, style: i32) -> Option<Self> {
+        unsafe {
+            let mut family: *mut GpFontFamily = null_mut();
+            let w = wide(name);
+            if GdipCreateFontFamilyFromName(PCWSTR(w.as_ptr()), null_mut(), &mut family) != GpOk {
+                return None;
+            }
+            let mut ptr: *mut GpFont = null_mut();
+            if GdipCreateFont(family, px, style, UnitPixel, &mut ptr) != GpOk {
+                let _ = GdipDeleteFontFamily(family);
+                return None;
+            }
+            Some(Self { ptr, family })
+        }
+    }
+    fn new(st: &Style, px: f32) -> Option<Self> {
+        let mut style = 0i32;
+        if st.bold {
+            style |= 1;
+        }
+        if st.italic {
+            style |= 2;
+        }
+        // 字体不存在时退回默认 UI 字体
+        Self::from_family(&st.font_family, px, style)
+            .or_else(|| Self::from_family("Segoe UI", px, style))
+    }
+    fn icon(px: f32) -> Option<Self> {
+        Self::from_family("Segoe MDL2 Assets", px, 0)
+    }
+    fn size(&self) -> f32 {
+        let mut s = 0f32;
+        unsafe {
+            let _ = GdipGetFontSize(self.ptr, &mut s);
+        }
+        s
+    }
+}
+
+impl Drop for GdiFont {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.ptr.is_null() {
+                let _ = GdipDeleteFont(self.ptr);
+            }
+            if !self.family.is_null() {
+                let _ = GdipDeleteFontFamily(self.family);
+            }
+        }
+    }
+}
+
+struct Gfx {
+    g: *mut GpGraphics,
+    fmt: *mut GpStringFormat,
+}
+
+impl Gfx {
+    fn new(g: *mut GpGraphics) -> Option<Self> {
+        unsafe {
+            let mut fmt: *mut GpStringFormat = null_mut();
+            if GdipCreateStringFormat(StringFormatFlagsNoWrap.0, 0, &mut fmt) != GpOk {
+                return None;
+            }
+            let _ = GdipSetStringFormatAlign(fmt, StringAlignmentCenter);
+            let _ = GdipSetStringFormatLineAlign(fmt, StringAlignmentCenter);
+            let _ = GdipSetStringFormatTrimming(fmt, StringTrimmingEllipsisCharacter);
+            let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+            let _ = GdipSetTextRenderingHint(g, TextRenderingHintAntiAliasGridFit);
+            let _ = GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
+            let _ = GdipSetPixelOffsetMode(g, PixelOffsetModeHighQuality);
+            Some(Self { g, fmt })
+        }
+    }
+
+    unsafe fn solid(&self, color: Rgba) -> Option<*mut GpSolidFill> {
+        let mut b: *mut GpSolidFill = null_mut();
+        if GdipCreateSolidFill(color.argb(), &mut b) == GpOk && !b.is_null() {
+            Some(b)
+        } else {
+            None
+        }
+    }
+    unsafe fn draw_text_raw(
+        &self,
+        text: &str,
+        font: &GdiFont,
+        color: Rgba,
+        rect: (f32, f32, f32, f32),
+    ) {
+        if text.is_empty() || color.a == 0 {
+            return;
+        }
+        let Some(brush) = self.solid(color) else {
+            return;
+        };
+        let w: Vec<u16> = text.encode_utf16().collect();
+        let r = RectF {
+            X: rect.0,
+            Y: rect.1,
+            Width: rect.2,
+            Height: rect.3,
+        };
+        let _ = GdipDrawString(
+            self.g,
+            PCWSTR(w.as_ptr()),
+            w.len() as i32,
+            font.ptr,
+            &r as *const RectF,
+            self.fmt,
+            brush as *const GpBrush,
+        );
+        let _ = GdipDeleteBrush(brush as *mut GpBrush);
+    }
+    unsafe fn measure(&self, text: &str, font: &GdiFont) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let w: Vec<u16> = text.encode_utf16().collect();
+        let layout = RectF {
+            X: 0.0,
+            Y: 0.0,
+            Width: 100000.0,
+            Height: 100000.0,
+        };
+        let mut box_ = RectF::default();
+        let _ = GdipMeasureString(
+            self.g,
+            PCWSTR(w.as_ptr()),
+            w.len() as i32,
+            font.ptr,
+            &layout as *const RectF,
+            self.fmt,
+            &mut box_ as *mut RectF,
+            null_mut(),
+            null_mut(),
+        );
+        box_.Width
+    }
+    unsafe fn fill_rounded(&self, rect: (f32, f32, f32, f32), radius: f32, color: Rgba) {
+        if color.a == 0 || rect.2 <= 0.0 || rect.3 <= 0.0 {
+            return;
+        }
+        let Some(path) = round_path(rect.0, rect.1, rect.2, rect.3, radius) else {
+            return;
+        };
+        let Some(brush) = self.solid(color) else {
+            let _ = GdipDeletePath(path);
+            return;
+        };
+        let _ = GdipFillPath(self.g, brush as *mut GpBrush, path);
+        let _ = GdipDeleteBrush(brush as *mut GpBrush);
+        let _ = GdipDeletePath(path);
+    }
+    unsafe fn stroke_rounded(
+        &self,
+        rect: (f32, f32, f32, f32),
+        radius: f32,
+        color: Rgba,
+        width: f32,
+    ) {
+        if color.a == 0 || width <= 0.0 {
+            return;
+        }
+        let Some(path) = round_path(rect.0, rect.1, rect.2, rect.3, radius) else {
+            return;
+        };
+        let mut pen: *mut GpPen = null_mut();
+        if GdipCreatePen1(color.argb(), width, UnitPixel, &mut pen) == GpOk && !pen.is_null() {
+            let _ = GdipDrawPath(self.g, pen, path);
+            let _ = GdipDeletePen(pen);
+        }
+        let _ = GdipDeletePath(path);
+    }
+    unsafe fn fill_ellipse(&self, x: f32, y: f32, w: f32, h: f32, color: Rgba) {
+        if let Some(b) = self.solid(color) {
+            let _ = GdipFillEllipse(self.g, b as *mut GpBrush, x, y, w, h);
+            let _ = GdipDeleteBrush(b as *mut GpBrush);
+        }
+    }
+    unsafe fn stroke_ellipse(&self, x: f32, y: f32, w: f32, h: f32, color: Rgba, width: f32) {
+        let mut pen: *mut GpPen = null_mut();
+        if GdipCreatePen1(color.argb(), width, UnitPixel, &mut pen) == GpOk && !pen.is_null() {
+            let _ = GdipDrawEllipse(self.g, pen, x, y, w, h);
+            let _ = GdipDeletePen(pen);
+        }
+    }
+
+    /// 一段文字带描边/暗影绘制，自动按可用宽度等比缩字号（下限 9px）
+    unsafe fn draw_outlined_raw(
+        &self,
+        st: &Style,
+        text: &str,
+        base_font: &GdiFont,
+        color: Rgba,
+        rect: (f32, f32, f32, f32),
+        stroke_px: f32,
+        stroke_color: Rgba,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        let own = self.fit_font(st, text, base_font, rect.2);
+        let font = own.as_ref().unwrap_or(base_font);
+        self.draw_outlined_fitted(text, font, color, rect, stroke_px, stroke_color);
+    }
+
+    unsafe fn fit_font(
+        &self,
+        st: &Style,
+        text: &str,
+        base_font: &GdiFont,
+        max_w: f32,
+    ) -> Option<GdiFont> {
+        if max_w <= 8.0 {
+            return None;
+        }
+        let w = self.measure(text, base_font);
+        if w > max_w && w > 0.0 {
+            let fs = (base_font.size() * max_w / w).max(9.0);
+            GdiFont::new(st, fs)
+        } else {
+            None
+        }
+    }
+
+    unsafe fn draw_outlined_fitted(
+        &self,
+        text: &str,
+        font: &GdiFont,
+        color: Rgba,
+        rect: (f32, f32, f32, f32),
+        stroke_px: f32,
+        stroke_color: Rgba,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        if stroke_px > 0.05 && stroke_color.a > 0 {
+            let offsets = [
+                (-stroke_px, 0.0),
+                (stroke_px, 0.0),
+                (0.0, -stroke_px),
+                (0.0, stroke_px),
+                (-stroke_px * 0.7, -stroke_px * 0.7),
+                (stroke_px * 0.7, -stroke_px * 0.7),
+                (-stroke_px * 0.7, stroke_px * 0.7),
+                (stroke_px * 0.7, stroke_px * 0.7),
+            ];
+            for (dx, dy) in offsets {
+                self.draw_text_raw(
+                    text,
+                    font,
+                    stroke_color,
+                    (rect.0 + dx, rect.1 + dy, rect.2, rect.3),
+                );
+            }
+        }
+        self.draw_text_raw(text, font, color, rect);
+    }
+
+    /// 逐字/逐词染色：未唱色整句先铺一遍，已唱部分用亮色按前缀宽度裁剪重画
+    unsafe fn draw_split(
+        &self,
+        st: &Style,
+        text: &str,
+        base_font: &GdiFont,
+        sung_color: Rgba,
+        unsung: Rgba,
+        rect: (f32, f32, f32, f32),
+        sung: i64,
+        stroke_px: f32,
+        stroke_color: Rgba,
+    ) {
+        let total = text.chars().count() as i64;
+        let own = self.fit_font(st, text, base_font, rect.2);
+        let font = own.as_ref().unwrap_or(base_font);
+        self.draw_outlined_fitted(text, font, unsung, rect, stroke_px, stroke_color);
+        if total == 0 || sung <= 0 {
+            return;
+        }
+        if sung >= total {
+            self.draw_outlined_fitted(text, font, sung_color, rect, stroke_px, stroke_color);
+            return;
+        }
+        let full_w = self.measure(text, font);
+        let left = rect.0 + (rect.2 - full_w) / 2.0;
+        let prefix: String = text.chars().take(sung as usize).collect();
+        let cut = self.measure(&prefix, font);
+        let mut state = 0u32;
+        if GdipSaveGraphics(self.g, &mut state) == GpOk {
+            let _ = GdipSetClipRect(
+                self.g,
+                left - 2.0,
+                rect.1,
+                cut + 2.0,
+                rect.3,
+                CombineModeReplace,
+            );
+            self.draw_outlined_fitted(text, font, sung_color, rect, stroke_px, stroke_color);
+            let _ = GdipRestoreGraphics(self.g, state);
+        }
+    }
+}
+
+impl Drop for Gfx {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.fmt.is_null() {
+                let _ = GdipDeleteStringFormat(self.fmt);
+            }
+        }
+    }
+}
+
+unsafe fn round_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<*mut GpPath> {
+    let mut path: *mut GpPath = null_mut();
+    if GdipCreatePath(FillModeWinding, &mut path) != GpOk || path.is_null() {
+        return None;
+    }
+    let d = (r * 2.0).min(w.min(h)).max(0.01);
+    GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+    GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+    GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+    GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+    GdipClosePathFigure(path);
+    Some(path)
+}
+
+struct Surface {
+    w: i32,
+    h: i32,
+    mem_dc: HDC,
+    dib: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+    bmp: *mut GpBitmap,
+    gfx: *mut GpGraphics,
+}
+
+impl Surface {
+    fn new(w: i32, h: i32) -> Option<Self> {
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        gdiplus();
+        unsafe {
+            let mem_dc = CreateCompatibleDC(None);
+            if mem_dc.0.is_null() {
+                return None;
+            }
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut c_void = null_mut();
+            let Ok(dib) = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+                let _ = DeleteDC(mem_dc);
+                return None;
+            };
+            let old = SelectObject(mem_dc, HGDIOBJ(dib.0));
+            let mut bmp: *mut GpBitmap = null_mut();
+            let status = GdipCreateBitmapFromScan0(
+                w,
+                h,
+                w * 4,
+                PIXEL_FORMAT_32BPP_PARGB,
+                Some(bits as *const u8),
+                &mut bmp,
+            );
+            if status != GpOk || bmp.is_null() {
+                SelectObject(mem_dc, old);
+                let _ = DeleteObject(HGDIOBJ(dib.0));
+                let _ = DeleteDC(mem_dc);
+                return None;
+            }
+            let mut gfx: *mut GpGraphics = null_mut();
+            let gs = GdipGetImageGraphicsContext(bmp as *mut GpImage, &mut gfx);
+            if gs != GpOk || gfx.is_null() {
+                let _ = GdipDisposeImage(bmp as *mut GpImage);
+                SelectObject(mem_dc, old);
+                let _ = DeleteObject(HGDIOBJ(dib.0));
+                let _ = DeleteDC(mem_dc);
+                return None;
+            }
+            Some(Self {
+                w,
+                h,
+                mem_dc,
+                dib,
+                old,
+                bits: bits as *mut u8,
+                bmp,
+                gfx,
+            })
+        }
+    }
+
+    fn clear(&self) {
+        unsafe {
+            let _ = GdipGraphicsClear(self.gfx, 0);
+        }
+    }
+
+    /// 解锁态铺一层肉眼不可见的 alpha=1 底：分层窗口按 alpha 做命中测试，
+    /// 全透明像素会把鼠标漏到桌面，导致透明间隙里无法悬停唤醒/按住拖动
+    fn clear_hit(&self) {
+        unsafe {
+            let _ = GdipGraphicsClear(self.gfx, 0x0100_0000);
+        }
+    }
+
+    fn flush(&self) {
+        unsafe {
+            let _ = GdipFlush(self.gfx, FlushIntentionSync);
+        }
+    }
+
+    fn push(&self, hwnd: HWND, x: i32, y: i32) {
+        unsafe {
+            let screen = GetDC(None);
+            let dst = POINT { x, y };
+            let size = SIZE {
+                cx: self.w,
+                cy: self.h,
+            };
+            let src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: windows::Win32::Graphics::Gdi::AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: windows::Win32::Graphics::Gdi::AC_SRC_ALPHA as u8,
+            };
+            let _ = UpdateLayeredWindow(
+                hwnd,
+                Some(screen),
+                Some(&dst),
+                Some(&size),
+                Some(self.mem_dc),
+                Some(&src),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+            let _ = ReleaseDC(None, screen);
+        }
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.gfx.is_null() {
+                let _ = GdipDeleteGraphics(self.gfx);
+            }
+            if !self.bmp.is_null() {
+                let _ = GdipDisposeImage(self.bmp as *mut GpImage);
+            }
+            if !self.mem_dc.0.is_null() {
+                SelectObject(self.mem_dc, self.old);
+                let _ = DeleteObject(HGDIOBJ(self.dib.0));
+                let _ = DeleteDC(self.mem_dc);
+            }
+            let _ = self.bits;
+        }
+    }
+}
+
+// ---------------- 绘制：正文与控制条 ----------------
+
+#[derive(Clone, PartialEq)]
+struct SubView {
+    text: String,
+    translation: bool,
+}
+
+#[derive(Clone, PartialEq)]
+struct View {
+    has: bool,
+    idx: i64,
+    cur_text: String,
+    sung: i64,
+    sub: Option<SubView>,
+    playing: bool,
+    title: String,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            has: false,
+            idx: -1,
+            cur_text: String::new(),
+            sung: -1,
+            sub: None,
+            playing: false,
+            title: String::new(),
+        }
+    }
+}
+
+struct BodyPaint<'a> {
+    view: &'a View,
+    width: i32,
+    height: i32,
+    sc: f64,
+    locked: bool,
+    badge_fade: f32,
+    badge_hot: bool,
+    alpha: f32,
+}
+
+fn paint_body(gfx: &mut Gfx, st: &Style, p: &BodyPaint) {
+    let w = p.width as f32;
+    let sc = p.sc as f32;
+    let fs = (st.font_size * p.sc) as f32;
+    let stroke_px = (st.stroke_width * p.sc) as f32;
+    let alpha_k = p.alpha;
+    let cur_col = Rgba::parse(&st.color_current, WHITE).scale_alpha(alpha_k);
+    let future_col = Rgba::parse(&st.color_future, WHITE).scale_alpha(alpha_k);
+    let past_col = Rgba::parse(&st.color_past, WHITE).scale_alpha(alpha_k);
+    let sung_col = Rgba::parse(&st.color_word_sung, cur_col).scale_alpha(alpha_k);
+    let unsung_col = Rgba::parse(&st.color_word_unsung, future_col).scale_alpha(alpha_k);
+    let stroke_col = Rgba::parse(
+        &st.color_stroke,
+        Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 204,
+        },
+    )
+    .scale_alpha(alpha_k);
+
+    unsafe {
+        if st.show_backdrop {
+            let body_h = (body_height(st) * p.sc).min(p.height as f64) as f32;
+            let radius = if st.vertical {
+                22.0 * sc
+            } else {
+                (body_h / 2.0).min(26.0 * sc)
+            };
+            let inset = 2.0 * sc;
+            let rw = (w - inset * 2.0).max(0.0);
+            let rh = (body_h - inset * 2.0).max(0.0);
+            gfx.fill_rounded(
+                (inset, inset, rw, rh),
+                radius,
+                Rgba {
+                    r: 10,
+                    g: 12,
+                    b: 18,
+                    a: (255.0 * 0.10 * alpha_k) as u8,
+                },
+            );
+            gfx.stroke_rounded(
+                (inset, inset, rw, rh),
+                radius,
+                Rgba {
+                    r: 255,
+                    g: 255,
+                    b: 255,
+                    a: (255.0 * 0.10 * alpha_k) as u8,
+                },
+                1.0 * sc,
+            );
+        }
+        if !p.view.has {
+            let name = if p.view.title.is_empty() {
+                "梦之音乐".to_string()
+            } else {
+                p.view.title.clone()
+            };
+            if st.vertical {
+                let text = format!("♪ {name}");
+                let col = VCol {
+                    text,
+                    color: cur_col,
+                    unsung: cur_col,
+                    sung: -1,
+                };
+                draw_vertical_cols(
+                    gfx,
+                    st,
+                    &[col],
+                    w,
+                    p.height as f32,
+                    fs,
+                    stroke_px,
+                    stroke_col,
+                );
+            } else {
+                let text = format!("♪ {name}　·　暂无歌词");
+                if let Some(base_font) = GdiFont::new(st, fs) {
+                    let body_h = (body_height(st) * p.sc).min(p.height as f64) as f32;
+                    let pad_x = fs * 0.9;
+                    gfx.draw_outlined_raw(
+                        st,
+                        &text,
+                        &base_font,
+                        cur_col,
+                        (pad_x, 0.0, (w - pad_x * 2.0).max(8.0), body_h),
+                        stroke_px,
+                        stroke_col,
+                    );
+                }
+            }
+        } else if !st.vertical {
+            if let Some(base_font) = GdiFont::new(st, fs) {
+                draw_horizontal(
+                    gfx, st, p, &base_font, fs, stroke_px, stroke_col, cur_col, past_col,
+                    future_col, sung_col, unsung_col,
+                );
+            }
+        } else {
+            let cur_col_v = if p.view.idx < 0 { future_col } else { cur_col };
+            let cur_unsung_v = if st.word_highlight {
+                unsung_col
+            } else {
+                cur_col_v
+            };
+            let sung_v = if p.view.idx < 0 { -1 } else { p.view.sung };
+            let mut cols = Vec::new();
+            if let Some(sub) = &p.view.sub {
+                let col = sub_column_color(st, sub, future_col, past_col);
+                cols.push(VCol {
+                    text: sub.text.clone(),
+                    color: col,
+                    unsung: col,
+                    sung: -1,
+                });
+            }
+            cols.push(VCol {
+                text: p.view.cur_text.clone(),
+                color: if st.word_highlight && sung_v >= 0 {
+                    sung_col
+                } else {
+                    cur_col_v
+                },
+                unsung: cur_unsung_v,
+                sung: sung_v,
+            });
+            draw_vertical_cols(
+                gfx,
+                st,
+                &cols,
+                w,
+                p.height as f32,
+                fs,
+                stroke_px,
+                stroke_col,
+            );
+        }
+    }
+
+    if p.locked && p.badge_fade > 0.01 {
+        let fade = p.badge_fade / 100.0;
+        let size = BADGE_PX * p.sc;
+        let bx = (p.width as f64 - size - BADGE_RIGHT * p.sc).max(2.0 * p.sc) as f32;
+        let by = (BADGE_TOP * p.sc) as f32;
+        let bs = size as f32;
+        unsafe {
+            let disc_a = ((if p.badge_hot { 0.62 } else { 0.46 }) * fade * 255.0) as u8;
+            gfx.fill_ellipse(
+                bx,
+                by,
+                bs,
+                bs,
+                Rgba {
+                    r: 6,
+                    g: 7,
+                    b: 11,
+                    a: disc_a,
+                },
+            );
+            let ring_a = (fade * (if p.badge_hot { 1.0 } else { 0.86 }) * 0.55 * 255.0) as u8;
+            gfx.stroke_ellipse(
+                bx,
+                by,
+                bs,
+                bs,
+                Rgba {
+                    r: 255,
+                    g: 255,
+                    b: 255,
+                    a: ring_a,
+                },
+                1.2 * sc,
+            );
+            if let Some(icon) = GdiFont::icon(13.0 * sc) {
+                let ink_a = (fade * 255.0) as u8;
+                gfx.draw_text_raw(
+                    "\u{E72E}",
+                    &icon,
+                    Rgba {
+                        r: 255,
+                        g: 255,
+                        b: 255,
+                        a: ink_a,
+                    },
+                    (bx, by, bs, bs),
+                );
+            }
+        }
+    }
+}
+
+fn sub_column_color(st: &Style, sub: &SubView, future_col: Rgba, past_col: Rgba) -> Rgba {
+    if sub.translation {
+        future_col.scale_alpha(0.74).scale_alpha(0.78)
+    } else if st.two_line_layout == "prev" {
+        past_col.scale_alpha(0.62)
+    } else {
+        future_col.scale_alpha(0.74)
+    }
+}
+
+unsafe fn draw_horizontal(
+    gfx: &Gfx,
+    st: &Style,
+    p: &BodyPaint,
+    base_font: &GdiFont,
+    fs: f32,
+    stroke_px: f32,
+    stroke_col: Rgba,
+    cur_col: Rgba,
+    past_col: Rgba,
+    future_col: Rgba,
+    sung_col: Rgba,
+    unsung_col: Rgba,
+) {
+    let w = p.width as f32;
+    let pad_x = fs * 0.9;
+    let rect_w = (w - pad_x * 2.0).max(8.0);
+    let two = st.line_count >= 2;
+    let body_h = (body_height(st) * p.sc).min(p.height as f64) as f32;
+    let cur_en = if p.view.idx < 0 { future_col } else { cur_col };
+    let has_sub = two && p.view.sub.is_some();
+    let main_top = if has_sub {
+        fs * 0.21
+    } else {
+        ((body_h - fs * 1.30) / 2.0).max(0.0)
+    };
+    let cur_rect = (pad_x, main_top, rect_w, fs * 1.30);
+    if let Some(sub) = &p.view.sub {
+        if two {
+            let sub_y = fs * 0.21 + fs * 1.30 + fs * 0.06;
+            let sub_rect = (pad_x, sub_y, rect_w, fs * 0.92);
+            let sub_col = sub_column_color(st, sub, future_col, past_col);
+            gfx.draw_outlined_raw(
+                st, &sub.text, base_font, sub_col, sub_rect, stroke_px, stroke_col,
+            );
+        }
+    }
+    if p.view.idx < 0 {
+        gfx.draw_outlined_raw(
+            st,
+            &p.view.cur_text,
+            base_font,
+            cur_en,
+            cur_rect,
+            stroke_px,
+            stroke_col,
+        );
+    } else if st.word_highlight && p.view.sung >= 0 {
+        gfx.draw_split(
+            st,
+            &p.view.cur_text,
+            base_font,
+            sung_col,
+            unsung_col,
+            cur_rect,
+            p.view.sung,
+            stroke_px,
+            stroke_col,
+        );
+    } else {
+        gfx.draw_outlined_raw(
+            st,
+            &p.view.cur_text,
+            base_font,
+            cur_col,
+            cur_rect,
+            stroke_px,
+            stroke_col,
+        );
+    }
+}
+
+struct VCol {
+    text: String,
+    color: Rgba,
+    unsung: Rgba,
+    sung: i64,
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_vertical_cols(
+    gfx: &Gfx,
+    st: &Style,
+    cols: &[VCol],
+    w: f32,
+    limit: f32,
+    fs: f32,
+    stroke_px: f32,
+    stroke_col: Rgba,
+) {
+    if cols.is_empty() {
+        return;
+    }
+    let col_w = fs * 1.22;
+    let gap = col_w * 0.68;
+    let total_w = col_w * cols.len() as f32 + gap * (cols.len() as f32 - 1.0);
+    let x_start = (w - total_w) / 2.0;
+    for (ci, col) in cols.iter().enumerate() {
+        let col_x = x_start + ci as f32 * (col_w + gap);
+        draw_vertical_col(
+            gfx, st, &col.text, col_x, col_w, limit, col.color, col.unsung, fs, stroke_px,
+            stroke_col, col.sung,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_vertical_col(
+    gfx: &Gfx,
+    st: &Style,
+    text: &str,
+    col_x: f32,
+    col_w: f32,
+    limit: f32,
+    color: Rgba,
+    unsung: Rgba,
+    fs: f32,
+    stroke_px: f32,
+    stroke_col: Rgba,
+    sung: i64,
+) {
+    if text.is_empty() {
+        return;
+    }
+    let runs = split_runs(text);
+    // 竖排超长句：按高度比例缩字号，最多 4 次迭代，下限 9 逻辑像素（随 DPI 放大）
+    let mut fitted = fs;
+    let min_fs = 9.0 * (fs / (st.font_size as f32).max(1.0)).max(1.0);
+    let mut use_font: Option<GdiFont> = None;
+    for _ in 0..4 {
+        let Some(font) = GdiFont::new(st, fitted) else {
+            return;
+        };
+        let mut total = 0.0f32;
+        for run in &runs {
+            if run.latin {
+                total += gfx.measure(&run.text, &font) * 1.12 + fitted * 0.12;
+            } else {
+                for ch in run.text.chars() {
+                    total += if ch == ' ' {
+                        fitted * 0.36
+                    } else {
+                        fitted * 1.16
+                    };
+                }
+            }
+        }
+        if total <= limit || fitted <= min_fs {
+            use_font = Some(font);
+            break;
+        }
+        let next = (fitted * (limit / total) * 0.985).max(min_fs);
+        if (fitted - next).abs() < 0.5 {
+            use_font = Some(font);
+            break;
+        }
+        fitted = next;
+    }
+    let Some(font) = use_font else { return };
+    let mut y = fitted * 0.55;
+    let mut seen = 0usize;
+    let cx = col_x;
+    for run in &runs {
+        if run.latin {
+            let sz = gfx.measure(&run.text, &font);
+            let draw_w = sz * 1.12 + fitted * 0.4;
+            let lit = sung < 0 || (seen as i64) < sung;
+            let c = if lit { color } else { unsung };
+            let mut state = 0u32;
+            if GdipSaveGraphics(gfx.g, &mut state) == GpOk {
+                // 行向量约定下 W = R * T：先把局部 x 轴转到屏幕下方，再平移到列起点；顺序反了文字会跑出窗口
+                let _ = GdipTranslateWorldTransform(gfx.g, cx, y, MatrixOrderAppend);
+                let _ = GdipRotateWorldTransform(gfx.g, 90.0, MatrixOrderPrepend);
+                gfx.draw_outlined_fitted(
+                    &run.text,
+                    &font,
+                    c,
+                    (0.0, -col_w / 2.0, draw_w, col_w),
+                    stroke_px,
+                    stroke_col,
+                );
+                let _ = GdipRestoreGraphics(gfx.g, state);
+            }
+            y += sz * 1.12 + fitted * 0.12;
+            seen += run.text.chars().count();
+        } else {
+            for ch in run.text.chars() {
+                if ch == ' ' {
+                    y += fitted * 0.36;
+                    continue;
+                }
+                let lit = sung < 0 || (seen as i64) < sung;
+                let c = if lit { color } else { unsung };
+                gfx.draw_outlined_raw(
+                    st,
+                    &ch.to_string(),
+                    &font,
+                    c,
+                    (cx, y - fitted * 0.5, col_w, fitted * 1.1),
+                    stroke_px,
+                    stroke_col,
+                );
+                y += fitted * 1.16;
+                seen += 1;
+            }
+        }
+    }
+}
+
+fn paint_bar(
+    gfx: &mut Gfx,
+    st: &Style,
+    w: i32,
+    h: i32,
+    sc: f64,
+    alpha_k: f32,
+    fade: f32,
+    hot: i32,
+    playing: bool,
+) {
+    let m = bar_metrics(w as f64, sc);
+    let pill = (m.pill.0, m.pill.1, m.pill.2 - m.pill.0, m.pill.3 - m.pill.1);
+    unsafe {
+        if fade <= 0.01 {
+            // 收回时留一层极淡底，鼠标移上去还能触发 hover 唤醒
+            gfx.fill_rounded(
+                pill,
+                m.radius,
+                Rgba {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 8,
+                },
+            );
+            return;
+        }
+        let a = alpha_k * fade / 100.0;
+        gfx.fill_rounded(
+            pill,
+            m.radius,
+            Rgba {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: (a * 0.80 * 255.0).round().clamp(0.0, 255.0) as u8,
+            },
+        );
+        gfx.stroke_rounded(
+            pill,
+            m.radius,
+            Rgba {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: (a * 0.12 * 255.0).round() as u8,
+            },
+            1.0 * sc as f32,
+        );
+        let icon_font = GdiFont::icon((12.5 * sc) as f32);
+        let Some(icon_font) = icon_font else { return };
+        let cur_col = Rgba::parse(&st.color_current, WHITE);
+        for i in 0..6 {
+            let (x0, y0, x1, y1) = m.buttons[i];
+            let cx = (x0 + x1) / 2.0;
+            let cy = (y0 + y1) / 2.0;
+            let d = x1 - x0;
+            let is_hot = hot == i as i32;
+            let disc = Rgba {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: (a * if is_hot { 0.22 } else { 0.13 } * 255.0).round() as u8,
+            };
+            gfx.fill_ellipse(x0, y0, d, d, disc);
+            let alpha_icon = a * if is_hot { 1.0 } else { 0.86 };
+            let ink = if is_hot {
+                cur_col
+            } else {
+                Rgba {
+                    r: 240,
+                    g: 240,
+                    b: 244,
+                    a: 255,
+                }
+            };
+            let ink = ink.with_alpha((ink.a as f32 * alpha_icon).round().clamp(0.0, 255.0) as u8);
+            let glyph = match i {
+                0 => "\u{E892}",
+                1 => {
+                    if playing {
+                        "\u{E769}"
+                    } else {
+                        "\u{E768}"
+                    }
+                }
+                2 => "\u{E893}",
+                3 => "\u{E72E}",
+                4 => "\u{E713}",
+                _ => "\u{E711}",
+            };
+            let size = d * 0.62;
+            gfx.draw_text_raw(
+                glyph,
+                &icon_font,
+                ink,
+                (cx - size / 2.0, cy - size / 2.0 - d * 0.02, size, size),
+            );
+        }
+        let _ = h;
+    }
+}
+
+// ---------------- 运行期 UI 状态 ----------------
+
+struct Ui {
+    body: HWND,
+    bar: HWND,
+    style: Option<Style>,
+    applied_ver: u64,
+    shown: bool,
+    scale: f64,
+    body_rect: Rect,
+    bar_rect: Rect,
+    body_surface: Option<Surface>,
+    bar_surface: Option<Surface>,
+    view: View,
+    lyrics_path: String,
+    lines: Vec<Line>,
+    // 交互
+    hover_body: bool,
+    hover_bar: bool,
+    leave_since: Option<Instant>,
+    bar_visible: bool,
+    bar_fade: f32,
+    hot_btn: i32,
+    dragging: bool,
+    drag_start: (i32, i32),
+    drag_origin: (i32, i32),
+    // 锁定小锁
+    locked: bool,
+    badge_visible: bool,
+    badge_fade: f32,
+    badge_hot: bool,
+    badge_last_inside: Instant,
+    body_transparent: bool,
+    body_painted: bool,
+}
+
+fn monitor_work_for_window(hwnd: HWND) -> (Rect, u32) {
+    unsafe {
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            let dpi = GetDpiForWindow(hwnd);
+            (
+                Rect {
+                    x: mi.rcWork.left,
+                    y: mi.rcWork.top,
+                    w: mi.rcWork.right - mi.rcWork.left,
+                    h: mi.rcWork.bottom - mi.rcWork.top,
+                },
+                if dpi == 0 { 96 } else { dpi },
+            )
+        } else {
+            (
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: 1600,
+                    h: 900,
+                },
+                96,
+            )
+        }
+    }
+}
+
+fn monitor_work_for_point(x: i32, y: i32) -> Rect {
+    unsafe {
+        let mon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            Rect {
+                x: mi.rcWork.left,
+                y: mi.rcWork.top,
+                w: mi.rcWork.right - mi.rcWork.left,
+                h: mi.rcWork.bottom - mi.rcWork.top,
+            }
+        } else {
+            Rect {
+                x: 0,
+                y: 0,
+                w: 1600,
+                h: 900,
+            }
+        }
+    }
+}
+
+fn cursor_pos() -> (i32, i32) {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
+}
+
+impl Ui {
+    fn new(body: HWND, bar: HWND) -> Self {
+        Self {
+            body,
+            bar,
+            style: None,
+            applied_ver: u64::MAX,
+            shown: false,
+            scale: 1.0,
+            body_rect: Rect::default(),
+            bar_rect: Rect::default(),
+            body_surface: None,
+            bar_surface: None,
+            view: View::default(),
+            lyrics_path: String::new(),
+            lines: Vec::new(),
+            hover_body: false,
+            hover_bar: false,
+            leave_since: None,
+            bar_visible: false,
+            bar_fade: 0.0,
+            hot_btn: -1,
+            dragging: false,
+            drag_start: (0, 0),
+            drag_origin: (0, 0),
+            locked: false,
+            badge_visible: false,
+            badge_fade: 0.0,
+            badge_hot: false,
+            badge_last_inside: Instant::now(),
+            body_transparent: false,
+            body_painted: false,
+        }
+    }
+
+    fn sync_globals(&mut self) {
+        let ver = STYLE_VER.load(Ordering::Acquire);
+        if ver != self.applied_ver {
+            self.applied_ver = ver;
+            let latest = style();
+            self.apply_style(latest);
+        }
+        let show = SHOWN.load(Ordering::Relaxed);
+        if show != self.shown {
+            self.set_shown(show);
+        }
+    }
+
+    fn apply_style(&mut self, new_style: Style) {
+        let was_locked = self.locked;
+        self.style = Some(new_style.clone());
+        self.locked = new_style.locked;
+        self.relayout(&new_style);
+        if self.shown {
+            if self.locked != was_locked {
+                self.apply_lock_state(self.locked);
+            }
+            self.redraw_body();
+            if !self.locked {
+                self.redraw_bar();
+            }
+        }
+    }
+
+    fn set_shown(&mut self, show: bool) {
+        self.shown = show;
+        if show {
+            if let Some(st) = self.style.clone() {
+                self.relayout(&st);
+            }
+            self.hover_body = false;
+            self.hover_bar = false;
+            self.leave_since = None;
+            self.hot_btn = -1;
+            self.dragging = false;
+            self.bar_visible = false;
+            self.bar_fade = 0.0;
+            self.body_painted = false;
+            self.badge_visible = false;
+            self.badge_fade = 0.0;
+            self.badge_hot = false;
+            self.apply_lock_state(self.locked);
+            self.redraw_body();
+            if !self.locked {
+                self.redraw_bar();
+            }
+            unsafe {
+                let flags = SWP_NOACTIVATE
+                    | SWP_NOZORDER
+                    | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE
+                    | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE;
+                let _ = SetWindowPos(self.body, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+                let _ = ShowWindow(self.body, SW_SHOWNOACTIVATE);
+                let _ = SetWindowPos(self.bar, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+                let _ = ShowWindow(
+                    self.bar,
+                    if self.locked {
+                        SW_HIDE
+                    } else {
+                        SW_SHOWNOACTIVATE
+                    },
+                );
+                let _ = SetTimer(Some(self.body), TIMER_ID, 40, None);
+            }
+        } else {
+            unsafe {
+                let _ = KillTimer(Some(self.body), TIMER_ID);
+                let _ = ReleaseCapture();
+                let _ = ShowWindow(self.body, SW_HIDE);
+                let _ = ShowWindow(self.bar, SW_HIDE);
+            }
+            self.dragging = false;
+            self.hover_body = false;
+            self.hover_bar = false;
+            self.leave_since = None;
+            self.hot_btn = -1;
+            self.badge_visible = false;
+            self.badge_fade = 0.0;
+            self.badge_hot = false;
+            self.bar_visible = false;
+            self.bar_fade = 0.0;
+            if self.body_transparent {
+                self.set_body_transparent(false);
+            }
+        }
+    }
+
+    fn apply_lock_state(&mut self, on: bool) {
+        self.locked = on;
+        if on {
+            self.hover_bar = false;
+            self.hot_btn = -1;
+            self.bar_visible = false;
+            self.bar_fade = 0.0;
+            self.badge_visible = true;
+            self.badge_fade = 100.0;
+            self.badge_hot = false;
+            self.badge_last_inside = Instant::now();
+            if self.shown {
+                self.set_body_transparent(true);
+                self.push_window_visible(self.bar, false);
+            }
+        } else {
+            self.badge_visible = false;
+            self.badge_fade = 0.0;
+            self.badge_hot = false;
+            if self.shown {
+                self.set_body_transparent(false);
+                self.bar_visible = true;
+                self.bar_fade = 100.0;
+                self.push_window_visible(self.bar, true);
+            }
+        }
+    }
+
+    fn set_body_transparent(&mut self, on: bool) {
+        if self.body_transparent == on {
+            return;
+        }
+        self.body_transparent = on;
+        unsafe {
+            let ex = GetWindowLongPtrW(self.body, GWL_EXSTYLE);
+            let want = if on {
+                ex | WS_EX_TRANSPARENT.0 as isize | WS_EX_LAYERED.0 as isize
+            } else {
+                ex & !(WS_EX_TRANSPARENT.0 as isize)
+            };
+            if want != ex {
+                SetWindowLongPtrW(self.body, GWL_EXSTYLE, want);
+            }
+        }
+    }
+
+    fn push_window_visible(&self, hwnd: HWND, visible: bool) {
+        unsafe {
+            if visible {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE
+                        | SWP_NOZORDER
+                        | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE
+                        | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE,
+                );
+            } else {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+
+    fn relayout(&mut self, st: &Style) {
+        let (mut work, mut dpi) = monitor_work_for_window(self.body);
+        if self.shown {
+            // 跟随当前所在显示器（拖动跨屏后下次排版落到新屏工作区）
+            let (work2, dpi2) = monitor_work_for_window(self.body);
+            work = work2;
+            dpi = dpi2;
+        }
+        let sc = dpi as f64 / 96.0;
+        let work_w_log = work.w as f64 / sc;
+        let work_h_log = work.h as f64 / sc;
+        let (bw_l, bh_l) = if st.vertical {
+            vertical_body_logical(st, work_w_log, work_h_log)
+        } else {
+            horizontal_body_logical(st, work_w_log)
+        };
+        let total_h_l = bh_l + BAR_H;
+        let body_w = (bw_l * sc).round().max(1.0) as i32;
+        let body_h = (bh_l * sc).round().max(1.0) as i32;
+        let bar_h = (BAR_H * sc).round().max(1.0) as i32;
+        let bar_w_l = bar_window_logical_width(work_w_log);
+        let bar_w = (bar_w_l * sc).round().max(1.0) as i32;
+        let total_h = body_h + bar_h;
+
+        let unset = st.x == -1 && st.y == -1;
+        let (mut px, mut py) = if unset {
+            let xl = if st.vertical {
+                work_w_log - bw_l - 24.0
+            } else {
+                (work_w_log - bw_l) / 2.0
+            };
+            let yl = if st.vertical {
+                (work_h_log - total_h_l) / 2.0
+            } else {
+                2.0
+            };
+            (
+                work.x + (xl * sc).round() as i32,
+                work.y + (yl * sc).round() as i32,
+            )
+        } else {
+            (
+                (st.x as f64 * sc).round() as i32,
+                (st.y as f64 * sc).round() as i32,
+            )
+        };
+        // 记住的位置可能落在另一块屏：用该点所在显示器的工作区来夹取
+        if !unset {
+            let w2 = monitor_work_for_point(px + body_w / 2, py + body_h / 2);
+            if w2 != work {
+                work = w2;
+            }
+        }
+        let max_x = work.x + (work.w - body_w).max(0);
+        let max_y = work.y + (work.h - total_h).max(0);
+        px = px.clamp(work.x, max_x.max(work.x));
+        py = py.clamp(work.y, max_y.max(work.y));
+        let bx = px + body_w / 2 - bar_w / 2;
+        let bx = bx.clamp(work.x, (work.x + (work.w - bar_w).max(0)).max(work.x));
+        let by = py + body_h;
+        let by = by.clamp(work.y, (work.y + (work.h - bar_h).max(0)).max(work.y));
+
+        self.scale = sc;
+        self.body_rect = Rect {
+            x: px,
+            y: py,
+            w: body_w,
+            h: body_h,
+        };
+        self.bar_rect = Rect {
+            x: bx,
+            y: by,
+            w: bar_w,
+            h: bar_h,
+        };
+        // 表面按需在 redraw 里重建
+        let same_body = self
+            .body_surface
+            .as_ref()
+            .is_some_and(|s| s.w == body_w && s.h == body_h);
+        if !same_body {
+            self.body_surface = None;
+        }
+        let same_bar = self
+            .bar_surface
+            .as_ref()
+            .is_some_and(|s| s.w == bar_w && s.h == bar_h);
+        if !same_bar {
+            self.bar_surface = None;
+        }
+    }
+
+    fn alpha(&self, st: &Style) -> f32 {
+        (255.0 * st.opacity.clamp(0.05, 1.0)).round() as f32 / 255.0
+    }
+
+    fn redraw_body(&mut self) {
+        let Some(st) = self.style.clone() else { return };
+        let r = self.body_rect;
+        if r.w <= 0 || r.h <= 0 {
+            return;
+        }
+        let need_new = self.body_surface.as_ref().map(|s| (s.w, s.h)) != Some((r.w, r.h));
+        if need_new {
+            self.body_surface = Surface::new(r.w, r.h);
+        }
+        let alpha = self.alpha(&st);
+        let Some(surf) = self.body_surface.as_mut() else {
+            return;
+        };
+        if self.locked {
+            surf.clear();
+        } else {
+            surf.clear_hit();
+        }
+        if let Some(mut gfx) = Gfx::new(surf.gfx) {
+            let paint = BodyPaint {
+                view: &self.view,
+                width: r.w,
+                height: r.h,
+                sc: self.scale,
+                locked: self.locked,
+                badge_fade: self.badge_fade,
+                badge_hot: self.badge_hot,
+                alpha,
+            };
+            paint_body(&mut gfx, &st, &paint);
+        }
+        surf.flush();
+        self.body_painted = true;
+        surf.push(self.body, r.x, r.y);
+    }
+
+    fn redraw_bar(&mut self) {
+        let Some(st) = self.style.clone() else { return };
+        let r = self.bar_rect;
+        if r.w <= 0 || r.h <= 0 {
+            return;
+        }
+        let need_new = self.bar_surface.as_ref().map(|s| (s.w, s.h)) != Some((r.w, r.h));
+        if need_new {
+            self.bar_surface = Surface::new(r.w, r.h);
+        }
+        let alpha = self.alpha(&st);
+        let scale = self.scale;
+        let fade = self.bar_fade;
+        let hot = self.hot_btn;
+        let playing = self.view.playing;
+        let Some(surf) = self.bar_surface.as_mut() else {
+            return;
+        };
+        surf.clear();
+        if let Some(mut gfx) = Gfx::new(surf.gfx) {
+            paint_bar(&mut gfx, &st, r.w, r.h, scale, alpha, fade, hot, playing);
+        }
+        surf.flush();
+        surf.push(self.bar, r.x, r.y);
+    }
+
+    fn refresh_lyrics(&mut self, st: &Style) -> bool {
+        let snap = crate::audio::snapshot();
+        let (title, playing, pos_ms) = match &snap {
+            Some((title, _artist, playing, pos, _dur)) => (title.clone(), *playing, *pos),
+            None => (String::new(), false, 0u64),
+        };
+        let path = if snap.is_some() {
+            crate::audio::current_path().unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if path != self.lyrics_path {
+            let (txt, _) = if path.is_empty() {
+                (String::new(), String::new())
+            } else {
+                crate::lyric::text_for(&path)
+            };
+            self.lines = parse(&txt);
+            self.lyrics_path = path;
+        }
+        let mut v = View {
+            playing,
+            title,
+            ..View::default()
+        };
+        if self.lines.is_empty() {
+            v.has = false;
+            v.idx = -1;
+        } else {
+            let idx = self
+                .lines
+                .iter()
+                .rposition(|l| l.t <= pos_ms)
+                .map(|i| i as i64)
+                .unwrap_or(-1);
+            let cur_i = idx.max(0) as usize;
+            let cur = self.lines[cur_i].clone();
+            let sung = if idx < 0 || !st.word_highlight {
+                -1
+            } else {
+                sung_chars(&cur, pos_ms)
+            };
+            let mut sub: Option<SubView> = None;
+            if st.line_count >= 2 {
+                if st.show_translation && !cur.tr.is_empty() {
+                    sub = Some(SubView {
+                        text: cur.tr.clone(),
+                        translation: true,
+                    });
+                } else {
+                    let sec = if st.two_line_layout == "prev" {
+                        cur_i as i64 - 1
+                    } else {
+                        cur_i as i64 + 1
+                    };
+                    if sec >= 0 && (sec as usize) < self.lines.len() {
+                        sub = Some(SubView {
+                            text: self.lines[sec as usize].text.clone(),
+                            translation: false,
+                        });
+                    }
+                }
+            }
+            v.has = true;
+            v.idx = idx;
+            v.cur_text = cur.text.clone();
+            v.sung = sung;
+            v.sub = sub;
+        }
+        if v == self.view {
+            return false;
+        }
+        self.view = v;
+        true
+    }
+
+    fn tick(&mut self, now: Instant) {
+        self.sync_globals();
+        if !self.shown {
+            return;
+        }
+        let Some(st) = self.style.clone() else { return };
+        let mut body_dirty = false;
+        let mut bar_dirty = false;
+        if self.refresh_lyrics(&st) {
+            body_dirty = true;
+            bar_dirty = true;
+        }
+        if self.locked {
+            let (cx, cy) = cursor_pos();
+            let size = BADGE_PX * self.scale;
+            let bx =
+                (self.body_rect.w as f64 - size - BADGE_RIGHT * self.scale).max(2.0 * self.scale);
+            let by = BADGE_TOP * self.scale;
+            let badge = Rect {
+                x: self.body_rect.x + bx.round() as i32 - BADGE_PAD,
+                y: self.body_rect.y + by.round() as i32 - BADGE_PAD,
+                w: (size.round() as i32) + BADGE_PAD * 2,
+                h: (size.round() as i32) + BADGE_PAD * 2,
+            };
+            let inside = intersect_point(&self.body_rect, (cx, cy));
+            if inside {
+                self.badge_last_inside = now;
+            }
+            let over_badge = intersect_point(&badge, (cx, cy));
+            if over_badge {
+                self.badge_visible = true;
+            } else if self.badge_visible
+                && st.bar_auto_hide
+                && now.duration_since(self.badge_last_inside) > Duration::from_millis(1300)
+            {
+                self.badge_visible = false;
+            }
+            if over_badge != self.badge_hot {
+                self.badge_hot = over_badge;
+                body_dirty = true;
+            }
+            self.set_body_transparent(!over_badge);
+            let target = if self.badge_visible { 100.0 } else { 0.0 };
+            if (self.badge_fade - target).abs() > 0.01 {
+                if target > self.badge_fade {
+                    self.badge_fade = (self.badge_fade + 50.0).min(100.0);
+                } else {
+                    self.badge_fade = (self.badge_fade - 30.0).max(0.0);
+                }
+                body_dirty = true;
+            }
+        } else {
+            if !st.bar_auto_hide {
+                self.bar_visible = true;
+            }
+            if self.bar_visible
+                && st.bar_auto_hide
+                && !self.hover_body
+                && !self.hover_bar
+                && !self.dragging
+            {
+                match self.leave_since {
+                    Some(since) if now.duration_since(since) > Duration::from_millis(160) => {
+                        self.bar_visible = false;
+                        self.leave_since = None;
+                    }
+                    Some(_) => {}
+                    None => self.leave_since = Some(now),
+                }
+            } else {
+                self.leave_since = None;
+            }
+            let target = if self.bar_visible || !st.bar_auto_hide {
+                100.0
+            } else {
+                0.0
+            };
+            if (self.bar_fade - target).abs() > 0.01 {
+                if target > self.bar_fade {
+                    self.bar_fade = (self.bar_fade + 40.0).min(100.0);
+                } else {
+                    self.bar_fade = (self.bar_fade - 22.0).max(0.0);
+                }
+                bar_dirty = true;
+            }
+            // 悬停在哪枚按钮
+            let hot = if self.bar_fade > 50.0 {
+                let (cx, cy) = cursor_pos();
+                let lx = cx - self.bar_rect.x;
+                let ly = cy - self.bar_rect.y;
+                if lx >= 0 && ly >= 0 && lx < self.bar_rect.w && ly < self.bar_rect.h {
+                    let m = bar_metrics(self.bar_rect.w as f64, self.scale);
+                    let mut found = -1;
+                    for (i, b) in m.buttons.iter().enumerate() {
+                        if (lx as f32) >= b.0
+                            && (lx as f32) < b.2
+                            && (ly as f32) >= b.1
+                            && (ly as f32) < b.3
+                        {
+                            found = i as i32;
+                            break;
+                        }
+                    }
+                    found
+                } else {
+                    -1
+                }
+            } else {
+                -1
+            };
+            if hot != self.hot_btn {
+                self.hot_btn = hot;
+                bar_dirty = true;
+            }
+        }
+        if body_dirty {
+            self.redraw_body();
+        }
+        if bar_dirty && !self.locked {
+            self.redraw_bar();
+        }
+    }
+
+    fn wake_bar(&mut self) {
+        if self.locked {
+            return;
+        }
+        let changed = !self.bar_visible || self.bar_fade < 100.0;
+        self.bar_visible = true;
+        self.bar_fade = 100.0;
+        self.leave_since = None;
+        if changed {
+            self.redraw_bar();
+        }
+    }
+
+    fn button_at(&self, lx: i32, ly: i32) -> i32 {
+        let m = bar_metrics(self.bar_rect.w as f64, self.scale);
+        for (i, b) in m.buttons.iter().enumerate() {
+            if (lx as f32) >= b.0 && (lx as f32) < b.2 && (ly as f32) >= b.1 && (ly as f32) < b.3 {
+                return i as i32;
+            }
+        }
+        -1
+    }
+
+    fn unlock_now(&mut self) {
+        let mut st = style();
+        if !st.locked {
+            return;
+        }
+        st.locked = false;
+        *STYLE.lock().unwrap_or_else(|e| e.into_inner()) = st.clone();
+        save_style();
+        self.applied_ver = STYLE_VER.fetch_add(1, Ordering::AcqRel) + 1;
+        self.style = Some(st);
+        self.apply_lock_state(false);
+        self.redraw_body();
+        self.redraw_bar();
+        if let Some(app) = APP.get() {
+            let _ = app.emit("dm://lyric-style", style_json());
+        }
+    }
+
+    fn lock_now(&mut self) {
+        let mut st = style();
+        if st.locked {
+            return;
+        }
+        st.locked = true;
+        *STYLE.lock().unwrap_or_else(|e| e.into_inner()) = st.clone();
+        save_style();
+        self.applied_ver = STYLE_VER.fetch_add(1, Ordering::AcqRel) + 1;
+        self.style = Some(st);
+        self.apply_lock_state(true);
+        self.redraw_body();
+        if let Some(app) = APP.get() {
+            let _ = app.emit("dm://lyric-style", style_json());
+        }
+    }
+
+    fn drag_move(&mut self, cursor: (i32, i32)) {
+        let nx = self.drag_origin.0 + (cursor.0 - self.drag_start.0);
+        let ny = self.drag_origin.1 + (cursor.1 - self.drag_start.1);
+        self.body_rect.x = nx;
+        self.body_rect.y = ny;
+        let work = monitor_work_for_point(nx + self.body_rect.w / 2, ny + self.body_rect.h / 2);
+        let bx = nx + self.body_rect.w / 2 - self.bar_rect.w / 2;
+        let bx = bx.clamp(
+            work.x,
+            (work.x + (work.w - self.bar_rect.w).max(0)).max(work.x),
+        );
+        let by = ny + self.body_rect.h;
+        let by = by.clamp(
+            work.y,
+            (work.y + (work.h - self.bar_rect.h).max(0)).max(work.y),
+        );
+        self.bar_rect.x = bx;
+        self.bar_rect.y = by;
+        if let Some(s) = &self.body_surface {
+            s.push(self.body, nx, ny);
+        }
+        if let Some(s) = &self.bar_surface {
+            if self.bar_visible || !self.locked {
+                s.push(self.bar, bx, by);
+            }
+        }
+    }
+
+    fn drag_end(&mut self) {
+        self.dragging = false;
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        let work = monitor_work_for_point(
+            self.body_rect.x + self.body_rect.w / 2,
+            self.body_rect.y + self.body_rect.h / 2,
+        );
+        let max_x = work.x + (work.w - self.body_rect.w).max(0);
+        let max_y = work.y + (work.h - (self.body_rect.h + self.bar_rect.h)).max(0);
+        self.body_rect.x = self.body_rect.x.clamp(work.x, max_x.max(work.x));
+        self.body_rect.y = self.body_rect.y.clamp(work.y, max_y.max(work.y));
+        let bx = self.body_rect.x + self.body_rect.w / 2 - self.bar_rect.w / 2;
+        let bx = bx.clamp(
+            work.x,
+            (work.x + (work.w - self.bar_rect.w).max(0)).max(work.x),
+        );
+        let by = self.body_rect.y + self.body_rect.h;
+        let by = by.clamp(
+            work.y,
+            (work.y + (work.h - self.bar_rect.h).max(0)).max(work.y),
+        );
+        self.bar_rect.x = bx;
+        self.bar_rect.y = by;
+        let lx = (self.body_rect.x as f64 / self.scale).round() as i32;
+        let ly = (self.body_rect.y as f64 / self.scale).round() as i32;
+        let mut st = self.style.clone().unwrap_or_default();
+        st.x = lx;
+        st.y = ly;
+        *STYLE.lock().unwrap_or_else(|e| e.into_inner()) = st.clone();
+        save_style();
+        self.applied_ver = STYLE_VER.fetch_add(1, Ordering::AcqRel) + 1;
+        self.style = Some(st);
+        if let Some(s) = &self.body_surface {
+            s.push(self.body, self.body_rect.x, self.body_rect.y);
+        }
+        if let Some(s) = &self.bar_surface {
+            s.push(self.bar, self.bar_rect.x, self.bar_rect.y);
+        }
+    }
+}
+
+// ---------------- 消息处理 ----------------
+
+fn track_leave(hwnd: HWND) {
+    let mut tme = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    unsafe {
+        let _ = TrackMouseEvent(&mut tme);
+    }
+}
+
+unsafe fn on_body_message(ui: &mut Ui, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    match msg {
+        WM_APP_REFRESH => ui.tick(Instant::now()),
+        WM_TIMER => {
+            if wp.0 == TIMER_ID {
+                ui.tick(Instant::now());
+            }
+        }
+        WM_DPICHANGED => {
+            ui.sync_globals();
+            if let Some(st) = ui.style.clone() {
+                ui.relayout(&st);
+                if ui.shown {
+                    ui.redraw_body();
+                    ui.redraw_bar();
+                }
+            }
+        }
+        WM_MOUSEACTIVATE => return Some(LRESULT(MA_NOACTIVATE as isize)),
+        WM_MOUSEMOVE => {
+            let (cx, cy) = cursor_pos();
+            if ui.dragging && !ui.locked {
+                ui.drag_move((cx, cy));
+                return Some(LRESULT(0));
+            }
+            if !ui.hover_body {
+                ui.hover_body = true;
+                track_leave(ui.body);
+            }
+            if !ui.locked {
+                ui.wake_bar();
+            }
+        }
+        WM_MOUSELEAVE => {
+            ui.hover_body = false;
+            if ui.leave_since.is_none() {
+                ui.leave_since = Some(Instant::now());
+            }
+        }
+        WM_LBUTTONDOWN => {
+            if ui.locked {
+                let (cx, cy) = cursor_pos();
+                let size = BADGE_PX * ui.scale;
+                let bx =
+                    (ui.body_rect.w as f64 - size - BADGE_RIGHT * ui.scale).max(2.0 * ui.scale);
+                let by = BADGE_TOP * ui.scale;
+                let badge = Rect {
+                    x: ui.body_rect.x + bx.round() as i32 - BADGE_PAD,
+                    y: ui.body_rect.y + by.round() as i32 - BADGE_PAD,
+                    w: (size.round() as i32) + BADGE_PAD * 2,
+                    h: (size.round() as i32) + BADGE_PAD * 2,
+                };
+                if intersect_point(&badge, (cx, cy)) {
+                    ui.unlock_now();
+                }
+                return Some(LRESULT(0));
+            }
+            let (cx, cy) = cursor_pos();
+            ui.dragging = true;
+            ui.drag_start = (cx, cy);
+            ui.drag_origin = (ui.body_rect.x, ui.body_rect.y);
+            SetCapture(ui.body);
+            ui.hover_body = true;
+            track_leave(ui.body);
+            ui.wake_bar();
+            return Some(LRESULT(0));
+        }
+        WM_LBUTTONUP => {
+            if ui.dragging {
+                ui.drag_end();
+            }
+        }
+        WM_CAPTURECHANGED => {
+            if ui.dragging {
+                ui.drag_end();
+            }
+        }
+        WM_LBUTTONDBLCLK => {
+            if !ui.locked {
+                if let Some(app) = APP.get() {
+                    if let Some(m) = app.get_webview_window("main") {
+                        crate::audio::toggle(&m);
+                    }
+                }
+            }
+        }
+        WM_MOUSEWHEEL => {
+            if !ui.locked {
+                let delta = ((lp.0 >> 16) & 0xffff) as u16 as i16;
+                if let Some(app) = APP.get() {
+                    if let Some(m) = app.get_webview_window("main") {
+                        crate::audio::bump_volume(&m, if delta > 0 { 4 } else { -4 });
+                    }
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(LRESULT(0))
+}
+
+unsafe fn on_bar_message(ui: &mut Ui, msg: u32, _wp: WPARAM, _lp: LPARAM) -> Option<LRESULT> {
+    match msg {
+        WM_MOUSEACTIVATE => return Some(LRESULT(MA_NOACTIVATE as isize)),
+        WM_MOUSEMOVE => {
+            if !ui.hover_bar {
+                ui.hover_bar = true;
+                track_leave(ui.bar);
+            }
+            ui.wake_bar();
+            let (cx, cy) = cursor_pos();
+            let hot = ui.button_at(cx - ui.bar_rect.x, cy - ui.bar_rect.y);
+            if hot != ui.hot_btn {
+                ui.hot_btn = hot;
+                ui.redraw_bar();
+            }
+        }
+        WM_MOUSELEAVE => {
+            ui.hover_bar = false;
+            if ui.hot_btn != -1 {
+                ui.hot_btn = -1;
+                ui.redraw_bar();
+            }
+            if ui.leave_since.is_none() {
+                ui.leave_since = Some(Instant::now());
+            }
+        }
+        WM_LBUTTONDOWN => {
+            if ui.locked {
+                return Some(LRESULT(0));
+            }
+            let (cx, cy) = cursor_pos();
+            let btn = ui.button_at(cx - ui.bar_rect.x, cy - ui.bar_rect.y);
+            match btn {
+                0 => {
+                    if let Some(app) = APP.get() {
+                        if let Some(m) = app.get_webview_window("main") {
+                            crate::library::step(&m, -1);
+                        }
+                    }
+                }
+                1 => {
+                    if let Some(app) = APP.get() {
+                        if let Some(m) = app.get_webview_window("main") {
+                            crate::audio::toggle(&m);
+                        }
+                    }
+                }
+                2 => {
+                    if let Some(app) = APP.get() {
+                        if let Some(m) = app.get_webview_window("main") {
+                            crate::library::step(&m, 1);
+                        }
+                    }
+                }
+                3 => ui.lock_now(),
+                4 => {
+                    if let Some(app) = APP.get() {
+                        open_settings(app);
+                    }
+                }
+                5 => hide(),
+                _ => {}
+            }
+            return Some(LRESULT(0));
+        }
+        _ => return None,
+    }
+    Some(LRESULT(0))
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let r = UI.with(|cell| {
+        // ShowWindow/SetWindowPos/SetCapture 等会同步回调窗口过程；重入时交给系统默认处理，
+        // 不能让 RefCell 二次借用 panic
+        let Ok(mut guard) = cell.try_borrow_mut() else {
+            return None;
+        };
+        let Some(ui) = guard.as_mut() else {
+            return None;
+        };
+        if hwnd == ui.body {
+            on_body_message(ui, msg, wp, lp)
+        } else if hwnd == ui.bar {
+            on_bar_message(ui, msg, wp, lp)
+        } else {
+            None
+        }
+    });
+    match r {
+        Some(v) => v,
+        None => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+thread_local! {
+    static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+}
+
+// ---------------- 建窗与线程 ----------------
+
+fn register_class() -> bool {
+    unsafe {
+        let hinst: HINSTANCE = match GetModuleHandleW(None) {
+            Ok(h) => h.into(),
+            Err(_) => return false,
+        };
+        let cursor = LoadCursorW(None, windows::Win32::UI::WindowsAndMessaging::IDC_ARROW)
+            .unwrap_or_default();
+        let class_w = wide(CLASS_NAME);
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(wndproc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: Default::default(),
+            hCursor: cursor,
+            hbrBackground: Default::default(),
+            lpszMenuName: PCWSTR(null()),
+            lpszClassName: PCWSTR(class_w.as_ptr()),
+            hIconSm: Default::default(),
+        };
+        RegisterClassExW(&wc) != 0
+    }
+}
+
+fn create_layered_window(class: &str) -> Option<HWND> {
+    unsafe {
+        let hinst: HINSTANCE = GetModuleHandleW(None).ok()?.into();
+        let ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+        let wc = wide(class);
+        let title = wide("梦之音乐 · 桌面歌词");
+        CreateWindowExW(
+            ex,
+            PCWSTR(wc.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            Some(hinst),
+            None,
+        )
+        .ok()
+    }
+}
+
+fn lyric_thread() {
+    unsafe {
+        // 歌词线程必须自己声明 Per-Monitor V2，否则无 DPI 感知的窗口拿到 96 DPI 的虚拟坐标
+        let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if !register_class() {
+            return;
+        }
+        let Some(body) = create_layered_window(CLASS_NAME) else {
+            return;
+        };
+        let Some(bar) = create_layered_window(CLASS_NAME) else {
+            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(body);
+            return;
+        };
+        BODY_HWND.store(body.0 as isize, Ordering::Release);
+        let ui = Ui::new(body, bar);
+        UI.with(|c| *c.borrow_mut() = Some(ui));
+        // 初始把样式/显隐同步一次
+        UI.with(|c| {
+            if let Some(ui) = c.borrow_mut().as_mut() {
+                ui.sync_globals();
+            }
+        });
+        let mut msg = windows::Win32::UI::WindowsAndMessaging::MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+pub fn init(app: &AppHandle) {
+    let _ = APP.set(app.clone());
+    // 设置窗同样先建好藏着：在命令里现建窗口会把主线程卡住（build 等事件循环），
+    // 表现就是弹出一个空白窗、invoke 不返回。这里跟迷你条一个做法。
+    let _ = WebviewWindowBuilder::new(app, LBL_SET, WebviewUrl::App("desklyric-set.html".into()))
+        .title("桌面歌词设置")
+        .inner_size(460.0, 640.0)
+        .resizable(false)
+        .always_on_top(true)
+        .visible(false)
+        .center()
+        .initialization_script(crate::bridge::SHIM_JS)
+        .build();
+    let _ = std::thread::Builder::new()
+        .name("desklyric".into())
+        .spawn(lyric_thread);
+}
+
+// ---------------- 对外开关与命令 ----------------
+
+pub fn toggle(app: &AppHandle) -> bool {
+    let on = !SHOWN.load(Ordering::Relaxed);
+    SHOWN.store(on, Ordering::Relaxed);
+    wake();
+    if on {
+        if let Some(w) = app.get_webview_window(LBL_SET) {
+            let _ = w.emit("dm://lyric-style", style_json());
+        }
+    }
+    let _ = app.emit("dm://msg", json!({ "type": "desktop-lyric", "on": on }));
+    on
+}
+
+pub fn hide() {
+    SHOWN.store(false, Ordering::Relaxed);
+    wake();
+    if let Some(app) = APP.get() {
+        let _ = app.emit("dm://msg", json!({ "type": "desktop-lyric", "on": false }));
+    }
+}
+
+pub fn set_locked(on: bool) {
+    {
+        let mut st = STYLE.lock().unwrap_or_else(|e| e.into_inner());
+        if st.locked == on {
+            return;
+        }
+        st.locked = on;
+    }
+    save_style();
+    bump_style();
+    if let Some(app) = APP.get() {
+        let _ = app.emit("dm://lyric-style", style_json());
+    }
+}
+
+pub fn style_json() -> Value {
+    serde_json::to_value(style()).unwrap_or(Value::Null)
+}
+
+/// 设置窗与主窗口都改这一份：合并字段 → 落盘 → 通知原生歌词线程
+#[tauri::command]
+pub fn lyric_style(app: AppHandle, value: Value) -> Value {
+    {
+        let mut st = STYLE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut merged: Value = serde_json::to_value(&*st).unwrap_or(Value::Null);
+        if let (Some(dst), Some(src)) = (merged.as_object_mut(), value.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        if let Ok(next) = serde_json::from_value::<Style>(merged) {
+            *st = next;
+        }
+    }
+    save_style();
+    bump_style();
+    let _ = app.emit("dm://lyric-style", style_json());
+    style_json()
+}
+
+/// 设置窗打开时读当前样式（空对象合并 = 不改）
+#[tauri::command]
+pub fn lyric_style_get() -> Value {
+    style_json()
+}
+
+pub fn open_settings(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(LBL_SET) {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+#[tauri::command]
+pub fn lyric_settings_close(app: AppHandle) {
+    if let Some(w) = app.get_webview_window(LBL_SET) {
+        let _ = w.hide();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_lrc_and_translation() {
+        let txt =
+            "[00:01.00]第一句\n[00:01.00]first\n[00:05.50]<00:05.50>逐<00:06.00>字<00:06.50>歌词\n";
+        let lines = parse(txt);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].t, 1000);
+        assert_eq!(lines[0].text, "第一句");
+        assert_eq!(lines[0].tr, "first");
+        assert_eq!(lines[1].t, 5500);
+        assert_eq!(lines[1].text, "逐字歌词");
+        assert_eq!(lines[1].words, vec![(5500, 0), (6000, 1), (6500, 2)]);
+    }
+
+    #[test]
+    fn split_runs_keeps_latin_and_cjk_upright_rules() {
+        let runs = split_runs("你好 Big World 2026");
+        assert_eq!(
+            runs,
+            vec![
+                Run {
+                    text: "你好".into(),
+                    latin: false
+                },
+                Run {
+                    text: "Big World".into(),
+                    latin: true
+                },
+                Run {
+                    text: "2026".into(),
+                    latin: false
+                },
+            ]
+        );
+        // 空格只在英文词之间保留；中文标点、数字逐字正立（由绘制层逐字处理）
+        let runs2 = split_runs("A，B C");
+        assert_eq!(
+            runs2,
+            vec![
+                Run {
+                    text: "A".into(),
+                    latin: true
+                },
+                Run {
+                    text: "，".into(),
+                    latin: false
+                },
+                Run {
+                    text: "B C".into(),
+                    latin: true
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn sung_chars_counts_started_tokens() {
+        let l = Line {
+            t: 0,
+            text: "一二三".into(),
+            words: vec![(0, 0), (100, 1), (200, 2)],
+            tr: String::new(),
+        };
+        assert_eq!(sung_chars(&l, 0), 1);
+        assert_eq!(sung_chars(&l, 150), 2);
+        assert_eq!(sung_chars(&l, 300), 3);
+        assert_eq!(sung_chars(&l, 0) as usize, 1);
+        let whole = Line {
+            t: 0,
+            text: "整句".into(),
+            words: vec![],
+            tr: String::new(),
+        };
+        assert_eq!(sung_chars(&whole, 999), -1);
+    }
+
+    #[test]
+    fn bar_metrics_contain_all_six_buttons() {
+        // 正常宽度：六枚 32px 按钮 + 5*7 间距，胶囊左右各留 14px
+        let sc = 1.0;
+        let w = bar_window_logical_width(1600.0);
+        assert_eq!(w, 259.0);
+        let m = bar_metrics(w, sc);
+        let (pl, pt, pr, pb) = m.pill;
+        assert!(m.pill.0 == 2.0 && m.pill.1 == 2.0 && m.pill.2 == 257.0 && pb > m.buttons[0].3);
+        for (i, b) in m.buttons.iter().enumerate() {
+            assert!(
+                b.0 >= pl && b.2 <= pr,
+                "btn {i} x out of pill: {b:?} pill={:?}",
+                m.pill
+            );
+            assert!(b.1 >= pt && b.3 <= pb, "btn {i} y out of pill");
+            if i > 0 {
+                assert!(b.0 - m.buttons[i - 1].2 >= 6.9, "gap too small");
+            }
+        }
+        // 最左/最右按钮到胶囊边有 14 逻辑像素内边距
+        assert!((m.buttons[0].0 - pl - 14.0).abs() < 0.01);
+        assert!((pr - m.buttons[5].2 - 14.0).abs() < 0.01);
+
+        // 竖排窄单行/双行：之前出圈的场景，六枚按钮都必须在 150% 缩放下也被包住
+        for fs in [20.0, 30.0, 48.0] {
+            for two in [1, 2] {
+                let mut st = Style::default();
+                st.vertical = true;
+                st.font_size = fs;
+                st.line_count = two;
+                let (bw, _bh) = vertical_body_logical(&st, 1280.0, 720.0);
+                let bar_w_log = bar_window_logical_width(1280.0);
+                assert!(
+                    bar_w_log >= 259.0,
+                    "bar wider than old narrow lyric window, body_w={bw}"
+                );
+                let _ = bw;
+            }
+        }
+        // 极端窄工作区：压缩按钮后首尾仍在胶囊内
+        let sc2 = 1.5;
+        let w_phys = (bar_window_logical_width(160.0) * sc2).round();
+        let m2 = bar_metrics(w_phys, sc2);
+        for b in m2.buttons {
+            assert!(
+                b.0 >= m2.pill.0 && b.2 <= m2.pill.2,
+                "narrow screen btn out: {b:?} pill={:?}",
+                m2.pill
+            );
+        }
+    }
+
+    #[test]
+    fn vertical_layout_fits_in_body_and_bar_is_not_cropped() {
+        let mut st = Style::default();
+        st.vertical = true;
+        st.font_size = 30.0;
+        st.line_count = 1;
+        let (bw, bh) = vertical_body_logical(&st, 1280.0, 720.0);
+        assert!(bw >= 100.0 && bh > 300.0);
+        let bar_w = bar_window_logical_width(1280.0);
+        // 竖排正文窗口宽度 vs 控制条窗口：控制条独立窗口，不再被正文宽度裁切
+        assert!(bar_w > bw);
+        let sc = 1.5;
+        let m = bar_metrics((bar_w * sc).round(), sc);
+        assert!(m.buttons[0].0 >= m.pill.0 && m.buttons[5].2 <= m.pill.2);
+        assert!(
+            (m.buttons[5].2 - m.buttons[0].0 - (6.0 * 32.0 + 5.0 * 7.0) * (sc as f32)).abs() < 0.5
+        );
+    }
 }

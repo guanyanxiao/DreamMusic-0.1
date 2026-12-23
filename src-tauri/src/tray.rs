@@ -32,7 +32,9 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
         // 左键留给“叫出窗口”，右键才弹菜单
         .show_menu_on_left_click(false)
         .on_menu_event(|app, ev| {
-            let Some(win) = app.get_webview_window("main") else { return };
+            let Some(win) = app.get_webview_window("main") else {
+                return;
+            };
             match ev.id().as_ref() {
                 "show" => show_main(app),
                 "play" => crate::audio::toggle(&win),
@@ -43,16 +45,19 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
                     crate::desklyric::toggle(app);
                 }
                 "unlock" => {
-                    if let Some(l) = app.get_webview_window("lyric") {
-                        crate::desklyric::set_locked(&l, false);
-                    }
+                    crate::desklyric::set_locked(false);
                 }
                 "quit" => app.exit(0),
                 _ => {}
             }
         })
         .on_tray_icon_event(|tray, ev| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = ev
+            {
                 show_main(tray.app_handle());
             }
         });
