@@ -7,8 +7,7 @@
 //!
 //! 倍速口径与 C# 旧树一致：0.5–2.0，默认 1.0，音高随速度变化；改变速度通过
 //! `SpeedShared` 原子快照发布，音频线程只读快照，不重开文件。为避免高倍速时混叠，
-//! 开启时并行维护两组滤波器尖峰（≤1.0 倍用全频带自动截止，>1.0 倍用 0.6 相对截止），
-//! 跨 1.0 倍时在两组输出间平滑交叉淡化。
+//! 三组滤波器按倍速分档：稳定状态只运行当前档位，跨档时仅同时运行相邻两档并平滑交叉淡化。
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -466,25 +465,65 @@ fn allowed_eof_frames(
     n
 }
 
+const BANK_COUNT: usize = 3;
+
+/// 对一组 rubato 重采样器执行一块交错输入，输出写入复用缓冲。
+fn process_bank(
+    bank: &mut Async<f32>,
+    out: &mut [f32],
+    input: &[f32],
+    need: usize,
+    ch: usize,
+    status: &ResampleStatus,
+) -> Result<usize, ()> {
+    let Ok(input_adapter) = InterleavedSlice::new(input, ch, need) else {
+        status.set_error(RESAMPLE_ERR_BUFFER);
+        return Err(());
+    };
+    let Some(out_cap_frames) = out.len().checked_div(ch) else {
+        status.set_error(RESAMPLE_ERR_BUFFER);
+        return Err(());
+    };
+    let Ok(mut output_adapter) = InterleavedSlice::new_mut(out, ch, out_cap_frames) else {
+        status.set_error(RESAMPLE_ERR_BUFFER);
+        return Err(());
+    };
+    match bank.process_into_buffer(&input_adapter, &mut output_adapter, None) {
+        Ok((_, frames_out)) => Ok(frames_out),
+        Err(_) => {
+            status.set_error(RESAMPLE_ERR_PROCESS);
+            Err(())
+        }
+    }
+}
+
 struct ResampleState {
     nominal_ratio: f64,
     channels: usize,
-    slow: Async<f32>,
-    mid: Async<f32>,
-    fast: Async<f32>,
-    /// 交错输入/输出复用缓冲；只在构造时分配一次。
+    banks: [Async<f32>; BANK_COUNT],
+    outs: [Vec<f32>; BANK_COUNT],
+    /// 交错输入复用缓冲；只在构造时分配一次。
     in_buf: Vec<f32>,
-    out_slow: Vec<f32>,
-    out_mid: Vec<f32>,
-    out_fast: Vec<f32>,
+    /// 最近源输入帧的环形历史，用于新档位滤波器预热及跨档相位衔接。
+    history: Vec<f32>,
+    history_cap: usize,
     pub(crate) out_buf: Vec<f32>,
     /// 当前输出块可读区间 `[out_index, out_end)`（按 f32 元素计）。
     pub(crate) out_index: usize,
     pub(crate) out_end: usize,
+    /// 各档位下一次输入对应的源时间位置（帧，相对 activate 起点）。
+    cursors: [u64; BANK_COUNT],
+    /// 稳定状态当前档位；未淡化时只运行这一组。
+    bank_cur: usize,
+    /// 跨档淡化期间的目标档位；None 表示稳定状态。
+    fade_bank: Option<usize>,
+    /// 0 = 全 bank_cur，1 = 全 fade_bank。
+    fade_pos: f32,
+    fade_step: f32,
     /// 启动群延迟：只裁启动段，输出帧与源时间轴对齐。
     frames_left_to_trim: usize,
     eof: bool,
-    /// 本次重采样启用后累计从上游取得的完整输入帧数。
+    /// 已从上游实际读取的完整输入帧数（相对 activate 起点）。
     active_in: u64,
     /// 已输出帧对应的输入源位置（输入帧，浮点）。
     source_pos: f64,
@@ -492,19 +531,15 @@ struct ResampleState {
     /// 当前目标倍速与目标比率（nominal / speed）。
     speed: f64,
     target_ratio: f64,
-    /// 三组滤波器输出的混合位置：0 = 慢速全频带组，1 = 中速组，2 = 高速组。
-    bank_pos: f32,
-    bank_target: f32,
-    bank_step: f32,
 }
 
-fn bank_index_for_speed(speed: f64) -> f32 {
+fn bank_index_for_speed(speed: f64) -> usize {
     if speed <= 1.25 {
-        0.0
+        0
     } else if speed <= 1.60 {
-        1.0
+        1
     } else {
-        2.0
+        2
     }
 }
 
@@ -527,28 +562,34 @@ impl ResampleState {
             )
             .map_err(|err| format!("无法建立 {in_rate}→{out_rate} Hz 重采样器：{err}"))
         };
-        let slow = make(None)?;
-        let mid = make(Some(MID_CUTOFF))?;
-        let fast = make(Some(FAST_CUTOFF))?;
-        let in_cap = slow
-            .input_frames_max()
-            .max(mid.input_frames_max())
-            .max(fast.input_frames_max());
-        let out_cap = OUTPUT_CHUNK_FRAMES;
-        let bank_step = 1.0 / fade_frames(out_rate, BANK_FADE_MS) as f32;
+        let banks = [make(None)?, make(Some(MID_CUTOFF))?, make(Some(FAST_CUTOFF))?];
+        let in_cap = banks
+            .iter()
+            .map(|b| b.input_frames_max())
+            .max()
+            .unwrap_or(0);
+        let history_cap = in_cap * 2 + 4 * SINC_LEN;
+        let out_cap = OUTPUT_CHUNK_FRAMES * ch;
         Ok(Self {
             nominal_ratio,
             channels: ch,
-            slow,
-            mid,
-            fast,
+            banks,
+            outs: [
+                vec![0.0; out_cap],
+                vec![0.0; out_cap],
+                vec![0.0; out_cap],
+            ],
             in_buf: vec![0.0; in_cap * ch],
-            out_slow: vec![0.0; out_cap * ch],
-            out_mid: vec![0.0; out_cap * ch],
-            out_fast: vec![0.0; out_cap * ch],
-            out_buf: vec![0.0; out_cap * ch],
+            history: vec![0.0; history_cap * ch],
+            history_cap,
+            out_buf: vec![0.0; out_cap],
             out_index: 0,
             out_end: 0,
+            cursors: [0; BANK_COUNT],
+            bank_cur: 0,
+            fade_bank: None,
+            fade_pos: 0.0,
+            fade_step: 1.0 / fade_frames(out_rate, BANK_FADE_MS) as f32,
             frames_left_to_trim: 0,
             eof: false,
             active_in: 0,
@@ -556,38 +597,36 @@ impl ResampleState {
             finished: false,
             speed: 1.0,
             target_ratio: nominal_ratio,
-            bank_pos: 0.0,
-            bank_target: 0.0,
-            bank_step,
         })
     }
 
-    /// 从直通/新曲启动重采样：滤波器历史和源输入位置全部归零，裁掉启动群延迟。
+    /// 从直通/新曲启动重采样：只重置当前档位；其余档位在需要跨档时再预热。
     fn activate(&mut self, speed: f64, status: &ResampleStatus) -> bool {
-        self.slow.reset();
-        self.mid.reset();
-        self.fast.reset();
+        let target = bank_index_for_speed(speed);
         let rel = (1.0 / speed).clamp(1.0 / MAX_RELATIVE_RATIO, MAX_RELATIVE_RATIO);
-        if self.slow.set_resample_ratio_relative(rel, false).is_err()
-            || self.mid.set_resample_ratio_relative(rel, false).is_err()
-            || self.fast.set_resample_ratio_relative(rel, false).is_err()
+        self.banks[target].reset();
+        if self.banks[target]
+            .set_resample_ratio_relative(rel, false)
+            .is_err()
         {
             status.set_error(RESAMPLE_ERR_RATIO);
             self.finished = true;
             return false;
         }
         // 实测群延迟是 (SINC_LEN−1)/2 个输入帧折算到输出帧；rubato 的 output_delay 按
-// SINC_LEN/2 计算并向下取整，44.1→48 kHz 会多裁约 1 帧导致相位提前。
+        // SINC_LEN/2 计算并向下取整，44.1→48 kHz 会多裁约 1 帧导致相位提前。
         self.frames_left_to_trim =
-            ((SINC_LEN as f64 - 1.0) * self.slow.resample_ratio() / 2.0) as usize;
+            ((SINC_LEN as f64 - 1.0) * self.banks[target].resample_ratio() / 2.0) as usize;
         self.eof = false;
         self.active_in = 0;
         self.source_pos = 0.0;
         self.finished = false;
         self.speed = speed;
         self.target_ratio = self.nominal_ratio / speed;
-        self.bank_target = bank_index_for_speed(speed);
-        self.bank_pos = self.bank_target;
+        self.bank_cur = target;
+        self.fade_bank = None;
+        self.fade_pos = 0.0;
+        self.cursors = [0; BANK_COUNT];
         self.out_index = 0;
         self.out_end = 0;
         true
@@ -599,17 +638,147 @@ impl ResampleState {
             return true;
         }
         let rel = (1.0 / speed).clamp(1.0 / MAX_RELATIVE_RATIO, MAX_RELATIVE_RATIO);
-        if self.slow.set_resample_ratio_relative(rel, true).is_err()
-            || self.mid.set_resample_ratio_relative(rel, true).is_err()
-            || self.fast.set_resample_ratio_relative(rel, true).is_err()
-        {
+        let mut ok = self.banks[self.bank_cur]
+            .set_resample_ratio_relative(rel, true)
+            .is_ok();
+        if let Some(fb) = self.fade_bank {
+            ok = self.banks[fb].set_resample_ratio_relative(rel, true).is_ok() && ok;
+        }
+        if !ok {
             status.set_error(RESAMPLE_ERR_RATIO);
             self.finished = true;
             return false;
         }
         self.speed = speed;
         self.target_ratio = self.nominal_ratio / speed;
-        self.bank_target = bank_index_for_speed(speed);
+        true
+    }
+
+    fn ensure_read(&mut self, inner: &mut impl Source, target_end: u64) {
+        let ch = self.channels;
+        while self.active_in < target_end && !self.eof {
+            let slot = (self.active_in as usize) % self.history_cap;
+            let base = slot * ch;
+            let mut complete = true;
+            for c in 0..ch {
+                match inner.next() {
+                    Some(v) => self.history[base + c] = v,
+                    None => {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+            if !complete {
+                self.eof = true;
+                break;
+            }
+            self.active_in += 1;
+        }
+    }
+
+    /// 把源时间轴 `[start_abs, start_abs + frames)` 的样本填入交错输入缓冲；
+    /// 超出已读历史或起点为负的部分补零（用于开头预热与 EOF 尾部）。
+    fn copy_history_range(&mut self, start_abs: i128, frames: usize) {
+        let ch = self.channels;
+        let available = self.active_in;
+        let cap = self.history_cap;
+        for i in 0..frames {
+            let dst = i * ch;
+            let abs = start_abs + i as i128;
+            if abs >= 0 {
+                let idx = abs as u64;
+                if idx < available && available - idx <= cap as u64 {
+                    let src = (idx as usize % cap) * ch;
+                    self.in_buf[dst..dst + ch]
+                        .copy_from_slice(&self.history[src..src + ch]);
+                    continue;
+                }
+            }
+            self.in_buf[dst..dst + ch].fill(0.0);
+        }
+    }
+
+    /// 用最近历史预热即将切入的档位：继承滤波器历史，并保持与当前档相同的比率爬坡。
+    fn prime_bank(&mut self, bank_idx: usize, status: &ResampleStatus) -> bool {
+        let ch = self.channels;
+        let active_ratio = self.banks[self.bank_cur].resample_ratio();
+        let rel_now = (active_ratio / self.nominal_ratio)
+            .clamp(1.0 / MAX_RELATIVE_RATIO, MAX_RELATIVE_RATIO);
+        // 与 rubato 相同公式推演恒定比率下的块输入长度，取够 2*SINC_LEN 历史预热帧。
+        let mut last_index = -(SINC_LEN as f64 - 1.0);
+        let t_ratio = 1.0 / active_ratio;
+        let mut blocks = 0usize;
+        let mut total = 0usize;
+        while total < 2 * SINC_LEN {
+            let need =
+                (last_index + OUTPUT_CHUNK_FRAMES as f64 * t_ratio + SINC_LEN as f64).ceil()
+                    as usize;
+            if need == 0 || need * ch > self.in_buf.len() {
+                status.set_error(RESAMPLE_ERR_BUFFER);
+                self.finished = true;
+                return false;
+            }
+            total += need;
+            last_index += OUTPUT_CHUNK_FRAMES as f64 * t_ratio - need as f64;
+            blocks += 1;
+            if blocks > 64 || total > self.history_cap {
+                status.set_error(RESAMPLE_ERR_BUFFER);
+                self.finished = true;
+                return false;
+            }
+        }
+        {
+            let bank = &mut self.banks[bank_idx];
+            bank.reset();
+            if bank
+                .set_resample_ratio_relative(rel_now, false)
+                .is_err()
+            {
+                status.set_error(RESAMPLE_ERR_RATIO);
+                self.finished = true;
+                return false;
+            }
+        }
+        let end = self.cursors[self.bank_cur];
+        let start_abs = end as i128 - total as i128;
+        let mut fed = 0usize;
+        for _ in 0..blocks {
+            let need = self.banks[bank_idx].input_frames_next();
+            if need * ch > self.in_buf.len() {
+                status.set_error(RESAMPLE_ERR_BUFFER);
+                self.finished = true;
+                return false;
+            }
+            self.copy_history_range(start_abs + fed as i128, need);
+            let result = {
+                let bank = &mut self.banks[bank_idx];
+                let out = &mut self.outs[bank_idx];
+                let input = &self.in_buf[..need * ch];
+                process_bank(bank, out, input, need, ch, status)
+            };
+            if result.is_err() {
+                self.finished = true;
+                return false;
+            }
+            fed += need;
+        }
+        if fed != total {
+            status.set_error(RESAMPLE_ERR_DESYNC);
+            self.finished = true;
+            return false;
+        }
+        let rel_target = (self.target_ratio / self.nominal_ratio)
+            .clamp(1.0 / MAX_RELATIVE_RATIO, MAX_RELATIVE_RATIO);
+        if self.banks[bank_idx]
+            .set_resample_ratio_relative(rel_target, true)
+            .is_err()
+        {
+            status.set_error(RESAMPLE_ERR_RATIO);
+            self.finished = true;
+            return false;
+        }
+        self.cursors[bank_idx] = end;
         true
     }
 
@@ -626,133 +795,93 @@ impl ResampleState {
             if self.finished {
                 return false;
             }
-            if self.slow.input_frames_next() != self.fast.input_frames_next()
-                || self.slow.input_frames_next() != self.mid.input_frames_next()
-            {
-                status.set_error(RESAMPLE_ERR_DESYNC);
-                self.finished = true;
-                return false;
+            if self.fade_bank.is_none() {
+                let desired = bank_index_for_speed(self.speed);
+                if desired != self.bank_cur {
+                    let next = if desired > self.bank_cur {
+                        self.bank_cur + 1
+                    } else {
+                        self.bank_cur - 1
+                    };
+                    if !self.prime_bank(next, status) {
+                        return false;
+                    }
+                    self.fade_bank = Some(next);
+                    self.fade_pos = 0.0;
+                }
             }
-            let need = self.slow.input_frames_next();
-            if need * ch > self.in_buf.len() {
+            let p0 = self.bank_cur;
+            let fb = self.fade_bank;
+            let need0 = self.banks[p0].input_frames_next();
+            if need0 == 0 || need0 * ch > self.in_buf.len() {
                 status.set_error(RESAMPLE_ERR_BUFFER);
                 self.finished = true;
                 return false;
             }
-            if !self.eof {
-                let mut got = 0usize;
-                for i in 0..need {
-                    let mut complete = true;
-                    for c in 0..ch {
-                        match inner.next() {
-                            Some(v) => self.in_buf[i * ch + c] = v,
-                            None => {
-                                complete = false;
-                                break;
-                            }
+            let need1 = if let Some(b1) = fb {
+                let n1 = self.banks[b1].input_frames_next();
+                if n1 == 0 || n1 * ch > self.in_buf.len() {
+                    status.set_error(RESAMPLE_ERR_BUFFER);
+                    self.finished = true;
+                    return false;
+                }
+                Some(n1)
+            } else {
+                None
+            };
+            let mut target_read = self.cursors[p0] + need0 as u64;
+            let mut oldest = self.cursors[p0];
+            if let (Some(b1), Some(n1)) = (fb, need1) {
+                target_read = target_read.max(self.cursors[b1] + n1 as u64);
+                oldest = oldest.min(self.cursors[b1]);
+            }
+            if target_read - oldest > self.history_cap as u64 {
+                status.set_error(RESAMPLE_ERR_BUFFER);
+                self.finished = true;
+                return false;
+            }
+            self.ensure_read(inner, target_read);
+            if self.eof && self.active_in == 0 {
+                self.finished = true;
+                return false;
+            }
+            let cursor0 = self.cursors[p0];
+            self.copy_history_range(cursor0 as i128, need0);
+            let r_start = self.banks[p0].resample_ratio();
+            let r_end = self.target_ratio;
+            let f0 = {
+                let bank = &mut self.banks[p0];
+                let out = &mut self.outs[p0];
+                let input = &self.in_buf[..need0 * ch];
+                match process_bank(bank, out, input, need0, ch, status) {
+                    Ok(frames_out) => frames_out,
+                    Err(()) => {
+                        self.finished = true;
+                        return false;
+                    }
+                }
+            };
+            self.cursors[p0] += need0 as u64;
+            let frames_out = if let (Some(b1), Some(n1)) = (fb, need1) {
+                let cursor1 = self.cursors[b1];
+                self.copy_history_range(cursor1 as i128, n1);
+                let f1 = {
+                    let bank = &mut self.banks[b1];
+                    let out = &mut self.outs[b1];
+                    let input = &self.in_buf[..n1 * ch];
+                    match process_bank(bank, out, input, n1, ch, status) {
+                        Ok(frames_out) => frames_out,
+                        Err(()) => {
+                            self.finished = true;
+                            return false;
                         }
                     }
-                    if !complete {
-                        self.eof = true;
-                        break;
-                    }
-                    got += 1;
-                }
-                self.active_in += got as u64;
-                if self.eof {
-                    self.in_buf[got * ch..need * ch].fill(0.0);
-                    if self.active_in == 0 {
-                        self.finished = true;
-                        return false;
-                    }
-                }
+                };
+                self.cursors[b1] += n1 as u64;
+                f0.min(f1)
             } else {
-                self.in_buf[..need * ch].fill(0.0);
-            }
-
-            let r_start = self.slow.resample_ratio();
-            let r_end = self.target_ratio;
-            let frames_s = {
-                let Ok(input_adapter) = InterleavedSlice::new(&self.in_buf[..need * ch], ch, need)
-                else {
-                    status.set_error(RESAMPLE_ERR_BUFFER);
-                    self.finished = true;
-                    return false;
-                };
-                let Some(out_cap_frames) = self.out_slow.len().checked_div(ch) else {
-                    status.set_error(RESAMPLE_ERR_BUFFER);
-                    self.finished = true;
-                    return false;
-                };
-                let Ok(mut output_adapter) =
-                    InterleavedSlice::new_mut(&mut self.out_slow, ch, out_cap_frames)
-                else {
-                    status.set_error(RESAMPLE_ERR_BUFFER);
-                    self.finished = true;
-                    return false;
-                };
-                let result = self.slow.process_into_buffer(&input_adapter, &mut output_adapter, None);
-                match result {
-                    Ok((_, frames_out)) => Some(frames_out),
-                    Err(_) => {
-                        status.set_error(RESAMPLE_ERR_PROCESS);
-                        self.finished = true;
-                        return false;
-                    }
-                }
+                f0
             };
-            let frames_s = frames_s.unwrap_or(0);
-            let frames_f = {
-                let Ok(input_adapter) = InterleavedSlice::new(&self.in_buf[..need * ch], ch, need)
-                else {
-                    status.set_error(RESAMPLE_ERR_BUFFER);
-                    self.finished = true;
-                    return false;
-                };
-                let out_cap_frames = self.out_fast.len() / ch;
-                let Ok(mut output_adapter) =
-                    InterleavedSlice::new_mut(&mut self.out_fast, ch, out_cap_frames)
-                else {
-                    status.set_error(RESAMPLE_ERR_BUFFER);
-                    self.finished = true;
-                    return false;
-                };
-                let result = self.fast.process_into_buffer(&input_adapter, &mut output_adapter, None);
-                match result {
-                    Ok((_, frames_out)) => frames_out,
-                    Err(_) => {
-                        status.set_error(RESAMPLE_ERR_PROCESS);
-                        self.finished = true;
-                        return false;
-                    }
-                }
-            };
-            let frames_m = {
-                let Ok(input_adapter) = InterleavedSlice::new(&self.in_buf[..need * ch], ch, need)
-                else {
-                    status.set_error(RESAMPLE_ERR_BUFFER);
-                    self.finished = true;
-                    return false;
-                };
-                let out_cap_frames = self.out_mid.len() / ch;
-                let Ok(mut output_adapter) =
-                    InterleavedSlice::new_mut(&mut self.out_mid, ch, out_cap_frames)
-                else {
-                    status.set_error(RESAMPLE_ERR_BUFFER);
-                    self.finished = true;
-                    return false;
-                };
-                let result = self.mid.process_into_buffer(&input_adapter, &mut output_adapter, None);
-                match result {
-                    Ok((_, frames_out)) => frames_out,
-                    Err(_) => {
-                        status.set_error(RESAMPLE_ERR_PROCESS);
-                        self.finished = true;
-                        return false;
-                    }
-                }
-            };
-            let frames_out = frames_s.min(frames_f).min(frames_m);
             if frames_out == 0 {
                 self.finished = true;
                 if !self.eof {
@@ -793,43 +922,33 @@ impl ResampleState {
                 }
             }
 
-            // 三组抗混叠档位按位置平滑交叉；权重每帧向目标档位推进。
-            let mut pos = self.bank_pos;
-            let target = self.bank_target;
-            let step = self.bank_step;
-            for f in 0..take {
-                let src = (start + f) * ch;
-                let dst = f * ch;
-                if pos <= 0.0 {
-                    self.out_buf[dst..dst + ch]
-                        .copy_from_slice(&self.out_slow[src..src + ch]);
-                } else if pos >= 2.0 {
-                    self.out_buf[dst..dst + ch]
-                        .copy_from_slice(&self.out_fast[src..src + ch]);
-                } else if pos < 1.0 {
-                    let t = pos;
-                    let inv = 1.0 - t;
+            if let Some(b1) = fb {
+                let desired = bank_index_for_speed(self.speed);
+                let dir = if desired == self.bank_cur { -1.0f32 } else { 1.0f32 };
+                let mut pos = self.fade_pos;
+                for f in 0..take {
+                    pos = (pos + dir * self.fade_step).clamp(0.0, 1.0);
+                    let src = (start + f) * ch;
+                    let dst = f * ch;
+                    let inv = 1.0 - pos;
                     for c in 0..ch {
-                        self.out_buf[dst + c] =
-                            self.out_slow[src + c] * inv + self.out_mid[src + c] * t;
-                    }
-                } else {
-                    let t = pos - 1.0;
-                    let inv = 1.0 - t;
-                    for c in 0..ch {
-                        self.out_buf[dst + c] =
-                            self.out_mid[src + c] * inv + self.out_fast[src + c] * t;
+                        self.out_buf[dst + c] = self.outs[p0][src + c] * inv
+                            + self.outs[b1][src + c] * pos;
                     }
                 }
-                if (pos - target).abs() <= step {
-                    pos = target;
-                } else if pos < target {
-                    pos += step;
-                } else {
-                    pos -= step;
+                self.fade_pos = pos;
+                if dir > 0.0 && pos >= 1.0 {
+                    self.bank_cur = b1;
+                    self.fade_bank = None;
+                    self.fade_pos = 0.0;
+                } else if dir < 0.0 && pos <= 0.0 {
+                    self.fade_bank = None;
+                    self.fade_pos = 0.0;
                 }
+            } else {
+                self.out_buf[..take * ch]
+                    .copy_from_slice(&self.outs[p0][start * ch..(start + take) * ch]);
             }
-            self.bank_pos = pos;
             let advanced = advance_range(take, start, frames_out, r_start, r_end);
             self.source_pos += advanced;
 
@@ -849,7 +968,9 @@ impl ResampleState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::eq::{self, Equalizer};
     use rodio::Source;
+    use std::time::Instant;
 
     struct MemSource {
         data: Vec<f32>,
@@ -983,8 +1104,8 @@ mod tests {
         let data = sine_frames(44_100, 4_410, 1_000.0, 0.5, 2);
         let mut src = HighQualitySrc::new(MemSource::new(data, 2, 44_100), 48_000).unwrap();
         let status = src.status();
-        // 故障注入：把输出缓冲缩到 0 帧，rubato 处理会因输出缓冲不足返回 Err。
-        src.bank.out_slow.clear();
+        // 故障注入：把当前档位的输出缓冲缩到 0 帧，rubato 处理会因输出缓冲不足返回 Err。
+        src.bank.outs[src.bank.bank_cur].clear();
         assert!(src.next().is_none(), "处理失败必须结束该源，不能继续吐旧块");
         assert!(status.is_error());
         let msg = status.take_error().unwrap();
@@ -1398,5 +1519,154 @@ mod tests {
             let got: Vec<f32> = (0..16).map(|_| src.next().unwrap()).collect();
             assert_eq!(got, expect);
         }
+    }
+
+    fn tone_gain_db(rate_in: u32, speed: f64, freq: f32) -> f32 {
+        let frames = (rate_in / 2) as usize;
+        let input = sine_frames(rate_in, frames, freq, 0.5, 2);
+        let out = resampled_at(rate_in, 48_000, input, 2, speed);
+        let out_frames = out.len() / 2;
+        let start = out_frames / 10;
+        let end = out_frames - start;
+        let rms = channel_rms(&out, 2, 0, start, end);
+        let ref_rms = 0.5 / std::f32::consts::SQRT_2;
+        20.0 * (rms / ref_rms).max(1e-9).log10()
+    }
+
+    #[test]
+    fn stable_state_runs_only_current_bank() {
+        let rate = 48_000u32;
+        let input = sine_frames(rate, rate as usize * 2, 1_000.0, 0.5, 2);
+        let shared = Arc::new(SpeedShared::new(1.5));
+        let mut src = HighQualitySrc::with_speed(
+            MemSource::new(input, 2, rate),
+            rate,
+            shared,
+        )
+        .unwrap();
+        for _ in 0..24_000 {
+            assert!(src.next().is_some());
+        }
+        assert_eq!(src.bank.bank_cur, 1, "1.5× 应稳定在中档");
+        assert!(src.bank.fade_bank.is_none(), "稳定态不应保留淡化档");
+        assert!(src.bank.cursors[1] > 0);
+        assert_eq!(src.bank.cursors[0], 0, "未启用的慢速档不得被推动");
+        assert_eq!(src.bank.cursors[2], 0, "未启用的快速档不得被推动");
+    }
+
+    #[test]
+    fn speed_drag_across_band_thresholds_is_click_free() {
+        let rate = 48_000u32;
+        let input = sine_frames(rate, rate as usize * 6, 1_000.0, 0.5, 2);
+        let shared = Arc::new(SpeedShared::new(1.0));
+        let mut src = HighQualitySrc::with_speed(
+            MemSource::new(input, 2, rate),
+            rate,
+            shared.clone(),
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        for _ in 0..4_800 {
+            out.push(src.next().unwrap());
+            out.push(src.next().unwrap());
+        }
+        let mut last_pos = src.bank.source_pos;
+        let drag_near_mid = [1.15, 1.20, 1.24, 1.26, 1.30, 1.26, 1.24, 1.20, 1.18];
+        let drag_near_fast = [1.50, 1.55, 1.59, 1.61, 1.65, 1.61, 1.59, 1.55, 1.52];
+        let sweep = [1.20, 1.35, 1.50, 1.65, 1.80, 1.65, 1.50, 1.35, 1.20];
+        for speed in drag_near_mid
+            .iter()
+            .chain(drag_near_fast.iter())
+            .chain(sweep.iter())
+            .chain(drag_near_fast.iter().rev())
+            .chain(drag_near_mid.iter().rev())
+        {
+            shared.set_rate(*speed);
+            // 约 16 ms 一帧（48 kHz × 0.016 s = 768 帧），模拟前端拖动刷新。
+            for _ in 0..768 {
+                out.push(src.next().unwrap());
+                out.push(src.next().unwrap());
+            }
+            let pos = src.bank.source_pos;
+            assert!(pos.is_finite() && pos > last_pos, "跨档时进度必须单调推进");
+            assert!(pos - last_pos < 2_000.0, "跨档时进度跳变：{}", pos - last_pos);
+            last_pos = pos;
+        }
+        shared.set_rate(1.45);
+        for _ in 0..9_600 {
+            out.push(src.next().unwrap());
+            out.push(src.next().unwrap());
+        }
+        assert!(src.bank.fade_bank.is_none(), "拖动停止后应回到仅运行当前档");
+        assert_eq!(src.bank.bank_cur, 1);
+        let max_step = max_adjacent_diff(&out, 2, 0);
+        eprintln!("drag max_step={max_step} frames={}", out.len() / 2);
+        assert!(max_step < 0.15, "拖动跨档出现跳变：max_step={max_step}");
+    }
+
+    #[test]
+    fn three_bands_passband_and_alias_are_measured() {
+        let cases = [
+            (192_000u32, 1.0, "192k slow", 1_000.0f32, 18_000.0f32, 30_000.0f32),
+            (192_000, 1.5, "192k mid", 1_000.0, 12_000.0, 18_000.0),
+            (192_000, 2.0, "192k fast", 1_000.0, 10_000.0, 14_000.0),
+            (44_100, 1.25, "44.1k slow", 1_000.0, 16_000.0, 22_000.0),
+            (44_100, 1.5, "44.1k mid", 1_000.0, 11_000.0, 17_000.0),
+            (44_100, 2.0, "44.1k fast", 1_000.0, 9_000.0, 14_000.0),
+        ];
+        for (rate_in, speed, label, low, high, alias) in cases {
+            let g_low = tone_gain_db(rate_in, speed, low);
+            let g_high = tone_gain_db(rate_in, speed, high);
+            let g_alias = tone_gain_db(rate_in, speed, alias);
+            eprintln!(
+                "{label} speed={speed:.2} 1k={g_low:+.2}dB {:.0}Hz={g_high:+.2}dB alias{:.0}Hz={g_alias:+.2}dB",
+                high, alias
+            );
+            assert!(g_low > -0.5, "{label} 1 kHz 被削：{g_low:.2}dB");
+            assert!(g_high > -1.5, "{label} 高频 {high} Hz 被过度削减：{g_high:.2}dB");
+            let alias_floor = if label.contains("slow") { -6.0 } else { -25.0 };
+            assert!(g_alias < alias_floor, "{label} 混叠抑制不足：{g_alias:.2}dB");
+        }
+    }
+
+    #[test]
+    #[ignore = "manual CPU benchmark: cargo test --release -- --ignored --nocapture bench_resample_cpu_192k_to_48k"]
+    fn bench_resample_cpu_192k_to_48k() {
+        let rate = 192_000u32;
+        let source_secs = 20usize;
+        let input = sine_frames(rate, rate as usize * source_secs, 1_000.0, 0.25, 2);
+        for eq_on in [false, true] {
+            let preset = if eq_on { "Rock" } else { "Flat" };
+            eq::set_config(eq_on, preset, None);
+            for speed in [1.0f64, 1.5, 2.0] {
+                let mut wall = Vec::new();
+                for _ in 0..3 {
+                    let shared = Arc::new(SpeedShared::new(speed));
+                    let src = HighQualitySrc::with_speed(
+                        MemSource::new(input.clone(), 2, rate),
+                        48_000,
+                        shared,
+                    )
+                    .unwrap();
+                    let eq_shared = eq::sync_for_rate(48_000);
+                    let mut chain = Equalizer::new(src, eq_shared);
+                    let t0 = Instant::now();
+                    let mut n = 0usize;
+                    while chain.next().is_some() {
+                        n += 1;
+                    }
+                    let elapsed = t0.elapsed().as_secs_f64();
+                    let playback_wall = source_secs as f64 / speed;
+                    let cpu = elapsed / playback_wall * 100.0;
+                    eprintln!(
+                        "eq_on={eq_on} speed={speed:.1} samples={n} elapsed={elapsed:.4}s cpu_single_core={cpu:.2}%"
+                    );
+                    wall.push(elapsed);
+                }
+                wall.sort_by(|a, b| a.total_cmp(b));
+                eprintln!("eq_on={eq_on} speed={speed:.1} median_elapsed={:.4}s", wall[1]);
+            }
+        }
+        eq::set_config(false, "Flat", None);
     }
 }
