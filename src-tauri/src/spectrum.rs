@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use rodio::source::SeekError;
 use rodio::{ChannelCount, Sample, SampleRate, Source};
-use serde_json::json;
+use serde::Serialize;
 use tauri::{Emitter, WebviewWindow};
 
 const N: usize = 2048;
@@ -23,6 +23,15 @@ const F_LO: f32 = 40.0;
 const F_HI: f32 = 16000.0;
 /// 频谱底噪与满刻度（dB）：低于 FLOOR 的当静音，0dB 当满格
 const DB_FLOOR: f32 = -72.0;
+
+#[derive(Clone, Serialize)]
+struct SpectrumMsg<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    on: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bands: Option<&'a [f32]>,
+}
 
 struct Ring {
     data: Box<[AtomicU32]>,
@@ -75,8 +84,15 @@ impl<S: Source> Tap<S> {
     pub fn new(inner: S) -> Self {
         let ch = inner.channels().get();
         let ring = RING.clone();
-        ring.rate.store(inner.sample_rate().get() as usize, Ordering::Relaxed);
-        Tap { inner, ring, ch, acc: 0.0, k: 0 }
+        ring.rate
+            .store(inner.sample_rate().get() as usize, Ordering::Relaxed);
+        Tap {
+            inner,
+            ring,
+            ch,
+            acc: 0.0,
+            k: 0,
+        }
     }
 }
 
@@ -158,25 +174,67 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 }
 
 /// 每个频段对应的 bin 区间（对数切分，按 44.1k 算，别的采样率按比例缩放）
-fn band_edges(rate: f32) -> Vec<(usize, usize)> {
-    let mut v = Vec::with_capacity(BANDS);
-    for i in 0..BANDS {
+fn band_edges(rate: f32) -> [(usize, usize); BANDS] {
+    let mut edges = [(0usize, 0usize); BANDS];
+    for (i, edge) in edges.iter_mut().enumerate() {
         let a = F_LO * (F_HI / F_LO).powf(i as f32 / BANDS as f32);
         let b = F_LO * (F_HI / F_LO).powf((i + 1) as f32 / BANDS as f32);
-        let lo = ((a * N as f32 / rate).floor() as usize).max(1).min(N / 2 - 1);
-        let hi = ((b * N as f32 / rate).ceil() as usize).max(lo + 1).min(N / 2);
-        v.push((lo, hi));
+        let lo = ((a * N as f32 / rate).floor() as usize)
+            .max(1)
+            .min(N / 2 - 1);
+        let hi = ((b * N as f32 / rate).ceil() as usize)
+            .max(lo + 1)
+            .min(N / 2);
+        *edge = (lo, hi);
     }
-    v
+    edges
+}
+
+/// 汉宁窗只算一次，分析线程每帧复用
+fn hann_window() -> [f32; N] {
+    std::array::from_fn(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / N as f32).cos())
+}
+
+/// 单帧分析：加窗、FFT、按固定 64 段合成；全程栈上数组，不分配堆内存
+fn compute_bands(
+    buf: &[f32; N],
+    window: &[f32; N],
+    edges: &[(usize, usize); BANDS],
+    re: &mut [f32; N],
+    im: &mut [f32; N],
+) -> [f32; BANDS] {
+    for i in 0..N {
+        re[i] = buf[i] * window[i];
+        im[i] = 0.0;
+    }
+    fft(re, im);
+
+    let mut bands = [0f32; BANDS];
+    for (i, &(lo, hi)) in edges.iter().enumerate() {
+        let mut p = 0f32;
+        for k in lo..hi {
+            p += re[k] * re[k] + im[k] * im[k];
+        }
+        let p = p / (hi - lo) as f32;
+        // 幅度归一：汉宁窗相干增益 N/4，这样满刻度正弦约等于 0dB
+        let mag = p.sqrt() / (N as f32 * 0.25);
+        let mut db = 20.0 * (mag + 1e-9).log10();
+        // 高频倾斜：粉红噪声下不补这一下，右半边柱子永远是趴着的
+        db += 9.0 * (i as f32 / BANDS as f32);
+        let v = ((db - DB_FLOOR) / -DB_FLOOR).clamp(0.0, 1.0);
+        bands[i] = (v * 1000.0).round() / 1000.0;
+    }
+    bands
 }
 
 /// 起一个 30fps 的分析线程。窗口藏起来/最小化时整段跳过（连 FFT 都不算）。
 pub fn start(win: WebviewWindow) {
     std::thread::spawn(move || {
         let ring = RING.clone();
-        let mut buf = vec![0f32; N];
-        let mut re = vec![0f32; N];
-        let mut im = vec![0f32; N];
+        let mut buf = [0f32; N];
+        let mut re = [0f32; N];
+        let mut im = [0f32; N];
+        let window = hann_window();
         let mut last_w = 0usize;
         let mut quiet = true;
         let mut edges = band_edges(44100.0);
@@ -184,16 +242,26 @@ pub fn start(win: WebviewWindow) {
         loop {
             // 没声/藏起来时按 400ms 慢跑（只做两次 is_visible 判断，不算 FFT），
             // 一有数据立刻回到 30fps —— 最小化不再按 30fps 空转。
-            std::thread::sleep(if quiet { Duration::from_millis(400) } else { Duration::from_millis(33) });
+            std::thread::sleep(if quiet {
+                Duration::from_millis(400)
+            } else {
+                Duration::from_millis(33)
+            });
 
-            let visible =
-                win.is_visible().unwrap_or(false) && !win.is_minimized().unwrap_or(false);
+            let visible = win.is_visible().unwrap_or(false) && !win.is_minimized().unwrap_or(false);
             let w = ring.written();
             // 没声 / 暂停 / 窗口看不见：只回一次 on:false，然后把 rAF 交回去
             if !visible || w == last_w {
                 if !quiet {
                     quiet = true;
-                    let _ = win.emit("dm://msg", json!({ "type": "spectrum", "on": false }));
+                    let _ = win.emit(
+                        "dm://msg",
+                        SpectrumMsg {
+                            kind: "spectrum",
+                            on: false,
+                            bands: None,
+                        },
+                    );
                 }
                 last_w = w;
                 continue;
@@ -209,32 +277,140 @@ pub fn start(win: WebviewWindow) {
 
             ring.take(&mut buf);
             // 汉宁窗：不做窗的话谱线会拖着 -13dB 的旁瓣，低频糊成一片
-            for i in 0..N {
-                let wnd = 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / N as f32).cos();
-                re[i] = buf[i] * wnd;
-                im[i] = 0.0;
-            }
-            fft(&mut re, &mut im);
-
-            let mut bands = Vec::with_capacity(BANDS);
-            for (i, &(lo, hi)) in edges.iter().enumerate() {
-                let mut p = 0f32;
-                for k in lo..hi {
-                    p += re[k] * re[k] + im[k] * im[k];
-                }
-                let p = p / (hi - lo) as f32;
-                // 幅度归一：汉宁窗相干增益 N/4，这样满刻度正弦约等于 0dB
-                let mag = p.sqrt() / (N as f32 * 0.25);
-                let mut db = 20.0 * (mag + 1e-9).log10();
-                // 高频倾斜：粉红噪声下不补这一下，右半边柱子永远是趴着的
-                db += 9.0 * (i as f32 / BANDS as f32);
-                let v = ((db - DB_FLOOR) / -DB_FLOOR).clamp(0.0, 1.0);
-                bands.push((v * 1000.0).round() / 1000.0);
-            }
+            let bands = compute_bands(&buf, &window, &edges, &mut re, &mut im);
             let _ = win.emit(
                 "dm://msg",
-                json!({ "type": "spectrum", "on": true, "bands": bands }),
+                SpectrumMsg {
+                    kind: "spectrum",
+                    on: true,
+                    bands: Some(bands.as_slice()),
+                },
             );
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static ALLOCS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    struct CountingAlloc;
+
+    unsafe impl GlobalAlloc for CountingAlloc {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            ALLOCS.with(|c| c.set(c.get() + 1));
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            ALLOCS.with(|c| c.set(c.get() + 1));
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            ALLOCS.with(|c| c.set(c.get() + 1));
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static GLOBAL: CountingAlloc = CountingAlloc;
+
+    fn legacy_band_edges(rate: f32) -> Vec<(usize, usize)> {
+        let mut v = Vec::with_capacity(BANDS);
+        for i in 0..BANDS {
+            let a = F_LO * (F_HI / F_LO).powf(i as f32 / BANDS as f32);
+            let b = F_LO * (F_HI / F_LO).powf((i + 1) as f32 / BANDS as f32);
+            let lo = ((a * N as f32 / rate).floor() as usize)
+                .max(1)
+                .min(N / 2 - 1);
+            let hi = ((b * N as f32 / rate).ceil() as usize)
+                .max(lo + 1)
+                .min(N / 2);
+            v.push((lo, hi));
+        }
+        v
+    }
+
+    #[test]
+    fn band_edges_stay_on_64_band_layout() {
+        for rate in [44100.0f32, 48000.0] {
+            let edges = band_edges(rate);
+            assert_eq!(edges.as_slice(), legacy_band_edges(rate).as_slice());
+            assert!(edges
+                .iter()
+                .all(|&(lo, hi)| lo >= 1 && lo < hi && hi <= N / 2));
+            assert!(edges.windows(2).all(|w| w[0].0 <= w[1].0));
+        }
+    }
+
+    #[test]
+    fn hann_window_is_precomputed_and_symmetric() {
+        let w = hann_window();
+        assert_eq!(w.len(), N);
+        assert!(w[0].abs() < 1e-6);
+        assert!((w[N / 2] - 1.0).abs() < 1e-6);
+        for i in 1..N {
+            assert!((w[i] - w[N - i]).abs() < 1e-6, "i={i}");
+        }
+    }
+
+    #[test]
+    fn compute_bands_frame_does_not_allocate() {
+        let (allocs, bands) = std::thread::spawn(|| {
+            let window = hann_window();
+            let edges = band_edges(48000.0);
+            let mut buf = [0f32; N];
+            for (i, sample) in buf.iter_mut().enumerate() {
+                let t = i as f32 / 48000.0;
+                *sample = (2.0 * std::f32::consts::PI * 1000.0 * t).sin() * 0.5;
+            }
+            let mut re = [0f32; N];
+            let mut im = [0f32; N];
+            ALLOCS.with(|c| c.set(0));
+            let bands = compute_bands(&buf, &window, &edges, &mut re, &mut im);
+            let allocs = ALLOCS.with(|c| c.get());
+            (allocs, bands)
+        })
+        .join()
+        .unwrap();
+        assert_eq!(allocs, 0);
+        assert!(bands.iter().any(|&v| v > 0.0));
+    }
+
+    #[test]
+    fn spectrum_message_keeps_wire_protocol() {
+        let bands = [0.125f32; BANDS];
+        let on = serde_json::to_value(SpectrumMsg {
+            kind: "spectrum",
+            on: true,
+            bands: Some(bands.as_slice()),
+        })
+        .unwrap();
+        let obj = on.as_object().unwrap();
+        assert_eq!(obj.len(), 3);
+        assert_eq!(obj.get("type").and_then(|v| v.as_str()), Some("spectrum"));
+        assert_eq!(obj.get("on").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            obj.get("bands").and_then(|v| v.as_array()).map(|v| v.len()),
+            Some(BANDS)
+        );
+        let off = serde_json::to_string(&SpectrumMsg {
+            kind: "spectrum",
+            on: false,
+            bands: None,
+        })
+        .unwrap();
+        assert_eq!(off, r#"{"type":"spectrum","on":false}"#);
+    }
 }
