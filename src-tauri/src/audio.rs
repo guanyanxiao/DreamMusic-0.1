@@ -569,6 +569,24 @@ pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
     }
 }
 
+/// 当前音源是否已经不能继续出声（错误/取消/空播放器），按播放前必须重建而不是直接 play。
+fn source_needs_rebuild(e: &Eng) -> bool {
+    e.player.empty()
+        || e.status
+            .as_ref()
+            .map_or(true, |s| s.is_error() || s.is_cancelled())
+}
+
+/// 按播放遇到坏源时的重建落点：自然放空从 0 重来，中途出错从当前位置续接；
+/// 打不开会走 rebuild_at 的错误上报，绝不把空播放器直接置成播放态。
+fn rebuild_position(e: &Eng) -> u64 {
+    if e.status.as_ref().is_some_and(|s| s.is_eof()) {
+        0
+    } else {
+        pos_ms(e)
+    }
+}
+
 pub fn toggle(win: &WebviewWindow) {
     let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(e) = guard.as_mut() else {
@@ -579,6 +597,11 @@ pub fn toggle(win: &WebviewWindow) {
     if e.playing {
         e.player.pause();
         e.playing = false;
+    } else if source_needs_rebuild(e) {
+        let ms = rebuild_position(e);
+        drop(guard);
+        rebuild_at(win, ms, None, Some(true));
+        return;
     } else {
         e.player.play();
         e.playing = true;
@@ -596,6 +619,12 @@ pub fn set_playing(win: &WebviewWindow, on: bool) {
         return;
     }
     if on {
+        if source_needs_rebuild(e) {
+            let ms = rebuild_position(e);
+            drop(guard);
+            rebuild_at(win, ms, None, Some(true));
+            return;
+        }
         e.player.play();
     } else {
         e.player.pause();

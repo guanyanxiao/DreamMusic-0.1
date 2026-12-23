@@ -140,7 +140,6 @@ impl SourceStatus {
         self.state() == STATE_ERROR
     }
 
-    #[cfg(test)]
     pub fn is_cancelled(&self) -> bool {
         self.state() == STATE_CANCELLED
     }
