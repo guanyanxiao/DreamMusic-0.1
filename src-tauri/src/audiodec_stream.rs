@@ -187,6 +187,9 @@ pub struct PcmStream {
     sample_rate: SampleRate,
     channels: ChannelCount,
     total_frames: Option<u64>,
+    /// 欠载/当前真实帧已锁定整帧后，尚未吐完的采样数。
+    silence_left: usize,
+    frame_left: usize,
 }
 
 impl Iterator for PcmStream {
@@ -194,14 +197,28 @@ impl Iterator for PcmStream {
 
     fn next(&mut self) -> Option<f32> {
         // 实时端唯一的热路径：原子槽位 + 无锁 pop，不拿锁、不做 I/O。
-        if let Ok(sample) = self.consumer.pop() {
-            return Some(sample);
+        if self.silence_left > 0 {
+            self.silence_left -= 1;
+            return Some(0.0);
         }
-        match self.status.state() {
+        if self.frame_left > 0 {
+            self.frame_left -= 1;
+            return self.consumer.pop().ok();
+        }
+        // 先读状态再查余量：终态仍要吃完环里最后完整帧，不能提前 None 丢尾；
+        // 同时只有凑满一整帧才允许开始消费，避免半帧被当成新帧开头导致声道永久错位。
+        let state = self.status.state();
+        let ch = self.channels.get() as usize;
+        if self.consumer.slots() >= ch {
+            self.frame_left = ch - 1;
+            return self.consumer.pop().ok();
+        }
+        match state {
             STATE_EOF | STATE_ERROR | STATE_CANCELLED => None,
             _ => {
-                // Underrun：还没确认 EOF，不能提前结束；输出中性采样等解码线程补货。
+                // Underrun：还没确认终态，不能提前结束；输出整帧中性采样等解码线程补货。
                 self.status.underruns.fetch_add(1, Ordering::Relaxed);
+                self.silence_left = ch - 1;
                 Some(0.0)
             }
         }
@@ -299,6 +316,8 @@ pub fn open_stream(path: &str, start_ms: u64) -> Result<OpenedStream, PlaybackEr
                     sample_rate,
                     channels,
                     total_frames: info.total_frames,
+                    silence_left: 0,
+                    frame_left: 0,
                 },
                 status,
                 info,
@@ -1072,6 +1091,8 @@ mod tests {
                 sample_rate: SampleRate::new(44_100).unwrap(),
                 channels: ChannelCount::new(2).unwrap(),
                 total_frames,
+                silence_left: 0,
+                frame_left: 0,
             }
         }
 
@@ -1080,40 +1101,50 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let mut stream = make_stream(status.clone(), consumer, cancel.clone(), None);
 
-        // total_frames=None 不代表 0 或立即 EOF；无 PCM 且未 EOF 时是欠载（中性 0.0）。
+        // total_frames=None 不代表 0 或立即 EOF；无 PCM 且未 EOF 时按整帧输出静音并记一次欠载。
         assert_eq!(stream.current_span_len(), None);
         assert_eq!(stream.total_duration(), None);
         assert!(!stream.status.is_eof());
+        assert_eq!(stream.next(), Some(0.0));
         assert_eq!(stream.next(), Some(0.0));
         assert_eq!(status.underruns(), 1);
         assert!(!stream.status.is_eof());
 
         producer.push(0.25).unwrap();
+        producer.push(-0.25).unwrap();
         assert_eq!(stream.next(), Some(0.25));
+        assert_eq!(stream.next(), Some(-0.25));
+        assert_eq!(stream.next(), Some(0.0));
         assert_eq!(stream.next(), Some(0.0));
         assert_eq!(status.underruns(), 2);
         producer.push(0.5).unwrap();
+        producer.push(-0.5).unwrap();
         assert_eq!(stream.next(), Some(0.5));
+        assert_eq!(stream.next(), Some(-0.5));
 
-        // 真实 EOF：缓冲里还有数据就不提前结束；消费完才 None，且重复调用保持 None。
+        // 真实 EOF：缓冲里还有完整帧就不提前结束；消费完才 None，且重复调用保持 None。
         producer.push(0.75).unwrap();
+        producer.push(-0.75).unwrap();
         status.set_eof();
         assert_eq!(stream.next(), Some(0.75));
+        assert_eq!(stream.next(), Some(-0.75));
         assert_eq!(stream.next(), None);
         assert_eq!(stream.next(), None);
         assert_eq!(status.underruns(), 2);
         assert!(status.is_eof());
         assert!(!status.is_error());
 
-        // 错误与 EOF 分开：已缓冲的 PCM 可消费，排空后返回 None；错误只取一次。
+        // 错误与 EOF 分开：已缓冲的完整帧可消费，排空后返回 None；错误只取一次。
         let (mut producer2, consumer2) = RingBuffer::<f32>::new(8);
         let status2 = Arc::new(SourceStatus::new());
         let cancel2 = Arc::new(AtomicBool::new(false));
         let mut stream2 = make_stream(status2.clone(), consumer2, cancel2.clone(), None);
         producer2.push(0.75).unwrap();
+        producer2.push(-0.75).unwrap();
         status2.set_error("real decoder error");
         assert!(status2.is_error());
         assert_eq!(stream2.next(), Some(0.75));
+        assert_eq!(stream2.next(), Some(-0.75));
         assert_eq!(stream2.next(), None);
         assert_eq!(stream2.next(), None);
         assert_eq!(status2.take_error().as_deref(), Some("real decoder error"));
@@ -1136,6 +1167,105 @@ mod tests {
         assert!(cancel2.load(Ordering::Acquire));
         drop(stream);
         assert!(cancel.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn underrun_mid_frame_keeps_two_channel_order() {
+        let (mut producer, consumer) = RingBuffer::<f32>::new(16);
+        let status = Arc::new(SourceStatus::new());
+        let mut stream = PcmStream {
+            consumer,
+            status: status.clone(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            sample_rate: SampleRate::new(48_000).unwrap(),
+            channels: ChannelCount::new(2).unwrap(),
+            total_frames: None,
+            silence_left: 0,
+            frame_left: 0,
+        };
+        // 一整帧 + 下一帧只写进 L 声道，模拟解码线程写到半帧时被消费端追上。
+        producer.push(0.1).unwrap();
+        producer.push(-0.1).unwrap();
+        producer.push(0.2).unwrap();
+        assert_eq!(stream.next(), Some(0.1));
+        assert_eq!(stream.next(), Some(-0.1));
+        // 不足一帧不能把 0.2 当成新帧的 L 提前弹走，而是输出整帧静音并记一次欠载。
+        assert_eq!(stream.next(), Some(0.0));
+        assert_eq!(stream.next(), Some(0.0));
+        assert_eq!(status.underruns(), 1);
+        // 解码线程补齐 R 后，恢复帧仍必须从 L=0.2、R=-0.2 开始。
+        producer.push(-0.2).unwrap();
+        producer.push(0.3).unwrap();
+        producer.push(-0.3).unwrap();
+        assert_eq!(stream.next(), Some(0.2));
+        assert_eq!(stream.next(), Some(-0.2));
+        assert_eq!(stream.next(), Some(0.3));
+        assert_eq!(stream.next(), Some(-0.3));
+        assert_eq!(status.underruns(), 1);
+    }
+
+    #[test]
+    fn underrun_mid_frame_keeps_six_channel_order() {
+        let (mut producer, consumer) = RingBuffer::<f32>::new(32);
+        let status = Arc::new(SourceStatus::new());
+        let mut stream = PcmStream {
+            consumer,
+            status: status.clone(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            sample_rate: SampleRate::new(48_000).unwrap(),
+            channels: ChannelCount::new(6).unwrap(),
+            total_frames: None,
+            silence_left: 0,
+            frame_left: 0,
+        };
+        let frame0 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        for s in frame0 {
+            producer.push(s).unwrap();
+        }
+        // 第二帧只写完前 3 个声道（半帧）。
+        for s in [10.0, 20.0, 30.0] {
+            producer.push(s).unwrap();
+        }
+        for s in frame0 {
+            assert_eq!(stream.next(), Some(s));
+        }
+        for _ in 0..6 {
+            assert_eq!(stream.next(), Some(0.0));
+        }
+        assert_eq!(status.underruns(), 1);
+        for s in [40.0, 50.0, 60.0] {
+            producer.push(s).unwrap();
+        }
+        for s in [10.0, 20.0, 30.0, 40.0, 50.0, 60.0] {
+            assert_eq!(stream.next(), Some(s));
+        }
+        assert_eq!(status.underruns(), 1);
+    }
+
+    #[test]
+    fn terminal_state_drains_complete_frames_and_drops_only_partial_tail() {
+        let (mut producer, consumer) = RingBuffer::<f32>::new(16);
+        let status = Arc::new(SourceStatus::new());
+        let mut stream = PcmStream {
+            consumer,
+            status: status.clone(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            sample_rate: SampleRate::new(48_000).unwrap(),
+            channels: ChannelCount::new(2).unwrap(),
+            total_frames: None,
+            silence_left: 0,
+            frame_left: 0,
+        };
+        // EOF 之后已经写进环的一整帧必须照常消费，不能因先看到 EOF 就丢尾。
+        producer.push(0.75).unwrap();
+        producer.push(-0.75).unwrap();
+        producer.push(0.5).unwrap(); // 不完整的尾帧：不能错位拼成样本输出
+        status.set_eof();
+        assert_eq!(stream.next(), Some(0.75));
+        assert_eq!(stream.next(), Some(-0.75));
+        assert_eq!(stream.next(), None);
+        assert_eq!(stream.next(), None);
+        assert_eq!(status.underruns(), 0);
     }
 
     #[test]
