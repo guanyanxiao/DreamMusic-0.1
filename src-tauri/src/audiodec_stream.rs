@@ -19,12 +19,16 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::audiodec::{AudiodecSource, Error, ErrorCode};
 
-/// 2 的幂，约 256 KiB。192 kHz 立体声约 170 ms，44.1 kHz 立体声约 370 ms。
-const RING_CAPACITY: usize = 65_536;
-/// 启动预填目标（元素数）：至少半环再放行，避免开声即欠载。
-const PREFILL_ELEMENTS: usize = RING_CAPACITY / 2;
+/// 缓冲目标源时长：1.2 s，2.0× 时满环约 600 ms 墙钟、预填一半约 300 ms。
+const RING_SOURCE_MS: u64 = 1_200;
 const READ_FRAMES: usize = 2048;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// 按源采样率 × 声道 × 1.2 s 计算解码环元素数（完整帧对齐）。
+fn ring_capacity_elements(sample_rate: u32, channels: u8) -> usize {
+    let frames = (u64::from(sample_rate) * RING_SOURCE_MS).div_ceil(1000);
+    frames as usize * usize::from(channels)
+}
 
 const STATE_RUNNING: u8 = 0;
 const STATE_EOF: u8 = 1;
@@ -278,11 +282,16 @@ pub struct OpenedStream {
     pub worker: WorkerHandle,
 }
 
+/// 解码线程打开源后回报的预填结果：元信息与同一代解码环的消费端。
+struct ReadyStream {
+    info: OpenInfo,
+    consumer: Consumer<f32>,
+}
+
 pub fn open_stream(path: &str, start_ms: u64) -> Result<OpenedStream, PlaybackError> {
-    let (producer, consumer) = RingBuffer::new(RING_CAPACITY);
     let status = Arc::new(SourceStatus::new());
     let cancel = Arc::new(AtomicBool::new(false));
-    let (ready_tx, ready_rx) = mpsc::channel::<Result<OpenInfo, PlaybackError>>();
+    let (ready_tx, ready_rx) = mpsc::channel::<Result<ReadyStream, PlaybackError>>();
 
     let worker_path = path.to_owned();
     let worker_status = status.clone();
@@ -293,7 +302,6 @@ pub fn open_stream(path: &str, start_ms: u64) -> Result<OpenedStream, PlaybackEr
             decoder_worker(
                 worker_path,
                 start_ms,
-                producer,
                 worker_status,
                 worker_cancel,
                 ready_tx,
@@ -302,7 +310,8 @@ pub fn open_stream(path: &str, start_ms: u64) -> Result<OpenedStream, PlaybackEr
         .map_err(|e| PlaybackError::Worker(format!("无法创建解码线程：{e}")))?;
 
     match ready_rx.recv_timeout(OPEN_TIMEOUT) {
-        Ok(Ok(info)) => {
+        Ok(Ok(ready)) => {
+            let ReadyStream { info, consumer } = ready;
             let channels = ChannelCount::new(u16::from(info.channels))
                 .ok_or_else(|| PlaybackError::InvalidData("声道数为 0".into()))?;
             let sample_rate = SampleRate::new(info.sample_rate)
@@ -343,10 +352,9 @@ pub fn open_stream(path: &str, start_ms: u64) -> Result<OpenedStream, PlaybackEr
 fn decoder_worker(
     path: String,
     start_ms: u64,
-    mut producer: Producer<f32>,
     status: Arc<SourceStatus>,
     cancel: Arc<AtomicBool>,
-    ready_tx: mpsc::Sender<Result<OpenInfo, PlaybackError>>,
+    ready_tx: mpsc::Sender<Result<ReadyStream, PlaybackError>>,
 ) {
     let guard = ExitGuard {
         status: status.clone(),
@@ -400,6 +408,10 @@ fn decoder_worker(
     };
 
     let ch = usize::from(channels);
+    let capacity = ring_capacity_elements(sample_rate, channels);
+    let prefill = capacity / 2;
+    let (mut producer, consumer) = RingBuffer::new(capacity);
+    let mut pending_consumer = Some(consumer);
     let mut buf = vec![0f32; READ_FRAMES * ch];
     loop {
         if cancel.load(Ordering::Acquire) || producer.is_abandoned() {
@@ -411,7 +423,11 @@ fn decoder_worker(
                 status.set_eof();
                 let _ = source.close();
                 if !ready_sent {
-                    let _ = ready_tx.send(Ok(info.clone()));
+                    let ready = ReadyStream {
+                        info: info.clone(),
+                        consumer: pending_consumer.take().unwrap(),
+                    };
+                    let _ = ready_tx.send(Ok(ready));
                 }
                 drop(guard);
                 return;
@@ -424,10 +440,13 @@ fn decoder_worker(
                     return;
                 }
                 if !ready_sent
-                    && (producer.slots() <= RING_CAPACITY - PREFILL_ELEMENTS
-                        || producer.slots() < ch)
+                    && (producer.slots() <= capacity - prefill || producer.slots() < ch)
                 {
-                    if ready_tx.send(Ok(info.clone())).is_err() {
+                    let ready = ReadyStream {
+                        info: info.clone(),
+                        consumer: pending_consumer.take().unwrap(),
+                    };
+                    if ready_tx.send(Ok(ready)).is_err() {
                         status.set_cancelled();
                         return;
                     }
@@ -818,6 +837,7 @@ mod tests {
     use crate::limiter::{OutputLimiter, CEILING, LOOKAHEAD_MS};
     use crate::resample::HighQualitySrc;
     use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
 
     fn pop_waiting(stream: &mut PcmStream) -> Option<f32> {
         loop {
@@ -1073,6 +1093,201 @@ mod tests {
         assert_eq!(opened.stream.next(), None);
         opened.worker.join();
         assert!(opened.status.is_error());
+    }
+
+    #[test]
+    fn ring_capacity_scales_with_source_rate_channels_and_duration() {
+        for &(sr, ch) in &[
+            (44_100u32, 2u8),
+            (48_000, 2),
+            (192_000, 2),
+            (192_000, 6),
+        ] {
+            let cap = ring_capacity_elements(sr, ch);
+            let frames = cap / usize::from(ch);
+            let source_ms = frames as f64 / sr as f64 * 1000.0;
+            assert!((source_ms - 1_200.0).abs() < 1.0, "sr={sr} ch={ch} {source_ms}ms");
+            let wall_full_ms = source_ms / 2.0;
+            let wall_prefill_ms = wall_full_ms / 2.0;
+            assert!(wall_full_ms >= 500.0, "2.0× 满环墙钟不足 500ms：{wall_full_ms}");
+            assert!((wall_prefill_ms - 300.0).abs() < 1.0, "预填应约半环：{wall_prefill_ms}");
+        }
+        assert_eq!(ring_capacity_elements(192_000, 2), 460_800);
+        assert_eq!(ring_capacity_elements(192_000, 6), 1_382_400);
+        eprintln!(
+            "ring capacity 192k/2ch={} elems ({} bytes, 2x wall {} ms, prefill {} ms); 192k/6ch={} elems ({} bytes)",
+            ring_capacity_elements(192_000, 2),
+            ring_capacity_elements(192_000, 2) * 4,
+            RING_SOURCE_MS / 2,
+            RING_SOURCE_MS / 4,
+            ring_capacity_elements(192_000, 6),
+            ring_capacity_elements(192_000, 6) * 4,
+        );
+    }
+
+    #[test]
+    fn open_stream_allocates_ring_by_source_format_for_two_and_six_channels() {
+        let dir = TempDir::new("ring-size");
+        for &(sr, ch) in &[(192_000u32, 2u16), (192_000, 6)] {
+            let path = dir.path.join(format!("ring-{ch}ch.wav"));
+            let frames = sr as usize * 3 / 2; // 1.5 s，足以填满 1.2 s 解码环
+            write_wav(&path, sr, ch, &ramp_pcm(frames, usize::from(ch)));
+            let mut opened = open_stream(path.to_str().unwrap(), 0).unwrap();
+            let cap = ring_capacity_elements(sr, ch as u8);
+            assert_eq!(cap % usize::from(ch), 0);
+            assert!(
+                opened.stream.consumer.slots() >= cap / 2,
+                "打开放行时至少预填半环：{} / {cap}",
+                opened.stream.consumer.slots()
+            );
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while opened.stream.consumer.slots() < cap && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(
+                opened.stream.consumer.slots(),
+                cap,
+                "sr={sr} ch={ch} 解码环容量应为源采样率×声道×1.2s"
+            );
+            let head = read_n(&mut opened.stream, 12);
+            assert!(head.iter().all(|s| s.is_finite()));
+            eprintln!("open_stream sr={sr} ch={ch} ring={cap} elems ({} bytes)", cap * 4);
+            drop(opened.stream);
+            opened.worker.join();
+        }
+    }
+
+    #[test]
+    fn decoder_stall_100_and_200ms_at_double_speed_does_not_underrun() {
+        let sr = 192_000u32;
+        for channels in [2u8, 6u8] {
+            for stall_ms in [100u64, 200u64] {
+                let ch = usize::from(channels);
+                let cap = ring_capacity_elements(sr, channels);
+                let (mut producer, consumer) = RingBuffer::<f32>::new(cap);
+                let status = Arc::new(SourceStatus::new());
+                let stop = Arc::new(AtomicBool::new(false));
+                let (ready_tx, ready_rx) = mpsc::channel();
+                let stop_worker = stop.clone();
+                let handle = thread::spawn(move || {
+                    let prefill = cap / 2;
+                    let mut pushed = 0usize;
+                    while pushed < prefill {
+                        match producer.push(0.25) {
+                            Ok(()) => pushed += 1,
+                            Err(_) => thread::sleep(Duration::from_millis(1)),
+                        }
+                    }
+                    ready_tx.send(()).unwrap();
+                    // 模拟解码线程在预填完成后停顿，播放端按 2.0× 墙钟速度消费。
+                    thread::sleep(Duration::from_millis(stall_ms));
+                    while !stop_worker.load(Ordering::Acquire) {
+                        if producer.push(0.25).is_err() {
+                            thread::sleep(Duration::from_millis(1));
+                        }
+                    }
+                });
+                ready_rx
+                    .recv_timeout(Duration::from_secs(3))
+                    .expect("解码线程预填超时");
+                let mut stream = PcmStream {
+                    consumer,
+                    status: status.clone(),
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    sample_rate: SampleRate::new(sr).unwrap(),
+                    channels: ChannelCount::new(u16::from(channels)).unwrap(),
+                    total_frames: None,
+                    silence_left: 0,
+                    frame_left: 0,
+                };
+                let start = Instant::now();
+                let total = Duration::from_millis(stall_ms + 120);
+                let mut consumed = 0u64;
+                while start.elapsed() < total {
+                    // 192 kHz 源、2.0× 倍速：每墙钟秒消费 384000 个源帧。
+                    let target = (start.elapsed().as_secs_f64() * 2.0 * sr as f64) as u64;
+                    while consumed < target {
+                        for _ in 0..ch {
+                            let v = stream.next().expect("播放中不应提前 EOF");
+                            assert_eq!(
+                                v, 0.25,
+                                "停顿 {stall_ms}ms / {channels}ch 在已消费 {consumed} 帧时出现欠载或错位"
+                            );
+                        }
+                        consumed += 1;
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                }
+                let underruns = status.underruns();
+                assert_eq!(
+                    underruns, 0,
+                    "停顿 {stall_ms}ms / {channels}ch / 2.0× 发生欠载"
+                );
+                eprintln!(
+                    "stall ch={channels} stall={stall_ms}ms speed=2.0 consumedFrames={consumed} underruns={underruns}"
+                );
+                stop.store(true, Ordering::Release);
+                drop(stream);
+                handle.join().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_open_seek_switch_latency() {
+        let flac = std::env::var("DM_BENCH_FLAC").expect("需要 DM_BENCH_FLAC 指向 192k FLAC");
+        let wav = std::env::var("DM_BENCH_WAV").expect("需要 DM_BENCH_WAV 指向对照音轨");
+        fn median(mut v: Vec<f64>) -> f64 {
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v[v.len() / 2]
+        }
+        let mut starts = Vec::new();
+        for _ in 0..5 {
+            let t = Instant::now();
+            let mut opened = open_stream(&flac, 0).unwrap();
+            starts.push(t.elapsed().as_secs_f64() * 1000.0);
+            drop(opened.stream);
+            opened.worker.join();
+        }
+        let mut seeks = Vec::new();
+        for pos in [5_000u64, 15_000, 30_000, 45_000, 60_000, 5_000, 30_000] {
+            let t = Instant::now();
+            let mut opened = open_stream(&flac, pos).unwrap();
+            seeks.push((t.elapsed().as_secs_f64() * 1000.0, opened.info.start_ms));
+            drop(opened.stream);
+            opened.worker.join();
+        }
+        let mut switches = Vec::new();
+        let mut cur = open_stream(&flac, 0).unwrap();
+        let _ = cur.stream.next();
+        for (label, path) in [("wav", &wav), ("flac", &flac), ("wav", &wav), ("flac", &flac)] {
+            let t = Instant::now();
+            let mut next = open_stream(path, 0).unwrap();
+            let ready_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let _ = next.stream.next();
+            drop(cur.stream);
+            cur.worker.join();
+            cur = next;
+            switches.push((label, ready_ms));
+        }
+        drop(cur.stream);
+        cur.worker.join();
+        eprintln!(
+            "bench open median={:.2}ms samples={:?}",
+            median(starts.clone()),
+            starts.iter().map(|x| (x * 100.0).round() / 100.0).collect::<Vec<_>>()
+        );
+        eprintln!(
+            "bench seek median={:.2}ms samples={:?}",
+            median(seeks.iter().map(|x| x.0).collect()),
+            seeks.iter().map(|x| ((x.0 * 100.0).round() / 100.0, x.1)).collect::<Vec<_>>()
+        );
+        eprintln!(
+            "bench switch median={:.2}ms samples={:?}",
+            median(switches.iter().map(|x| x.1).collect()),
+            switches.iter().map(|x| (x.0, (x.1 * 100.0).round() / 100.0)).collect::<Vec<_>>()
+        );
     }
 
     #[test]
