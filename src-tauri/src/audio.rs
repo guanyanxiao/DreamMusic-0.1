@@ -772,6 +772,7 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) -> Result<(), 
     let should_play = commit_select(my_gen).unwrap_or(true);
     let old_worker = e.worker.replace(worker);
     e.player.stop();
+    src.publish();
     e.player.set_volume(e.volume as f32 / 100.0);
     e.player.append(src);
     if should_play {
@@ -862,6 +863,7 @@ pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
     let should_play = commit_select(my_gen).unwrap_or(false);
     let old_worker = e.worker.replace(worker);
     e.player.stop();
+    src.publish();
     e.player.append(src);
     if should_play {
         e.player.play();
@@ -1081,6 +1083,7 @@ fn rebuild_at_gen(
     };
     let old_worker = e.worker.replace(worker);
     e.player.stop();
+    src.publish();
     e.player.append(src);
     let should_play = force_play.unwrap_or(e.playing);
     if should_play {
@@ -1173,6 +1176,69 @@ mod tests {
         g.finish_select(a);
         assert!(g.is_pending());
         assert!(g.is_select_current(b));
+    }
+
+    #[test]
+    fn spectrum_feed_publishes_only_at_commit_and_latest_open_wins() {
+        let dir = TempDir::new("spectrum-publish");
+        let mono = dir.path.join("mono.wav");
+        write_wav(&mono, 44_100, 1, &vec![16_384i16; 4_410]);
+        let six = dir.path.join("six.wav");
+        let vals = [3_277i16, 6_554, 9_830, 13_107, 16_384, 19_661];
+        let mut six_pcm = Vec::new();
+        for _ in 0..2_000 {
+            six_pcm.extend_from_slice(&vals);
+        }
+        write_wav(&six, 44_100, 6, &six_pcm);
+
+        let before = crate::spectrum::active_feed_id();
+        let missing = dir.path.join("missing.wav");
+        assert!(open_src(missing.to_str().unwrap(), 0, 44_100).is_err());
+        assert_eq!(crate::spectrum::active_feed_id(), before);
+
+        // 打开成功但还没到提交点（或被更新请求取代而丢弃）：不得发布到频谱
+        let pending = open_src(mono.to_str().unwrap(), 0, 44_100).unwrap();
+        let pending_id = pending.src.feed_id();
+        assert_eq!(crate::spectrum::active_feed_id(), before);
+        cleanup_opened(Ok(pending));
+        assert_eq!(crate::spectrum::active_feed_id(), before);
+
+        // 快速连续 Seek/切歌：每次提交只发布最新源，旧源还活着也不能覆盖当前源
+        let first = open_src(mono.to_str().unwrap(), 0, 44_100).unwrap();
+        let first_id = first.src.feed_id();
+        assert_ne!(pending_id, first_id);
+        assert_eq!(crate::spectrum::active_feed_id(), before);
+        first.src.publish();
+        assert_eq!(crate::spectrum::active_feed_id(), Some(first_id));
+        let mut latest_id = first_id;
+        let mut held = Some(first);
+
+        for (path, ms) in [(&six, 100u64), (&mono, 200), (&six, 300)] {
+            let opened = open_src(path.to_str().unwrap(), ms, 44_100).unwrap();
+            let id = opened.src.feed_id();
+            assert_ne!(id, latest_id);
+            assert_eq!(crate::spectrum::active_feed_id(), Some(latest_id));
+            opened.src.publish();
+            assert_eq!(crate::spectrum::active_feed_id(), Some(id));
+            latest_id = id;
+            if let Some(old) = held.take() {
+                cleanup_opened(Ok(old));
+            }
+            held = Some(opened);
+            assert_eq!(crate::spectrum::active_feed_id(), Some(latest_id));
+        }
+
+        // 被取代的慢 open 与失败 open 一样不得发布
+        let superseded = open_src(mono.to_str().unwrap(), 400, 44_100).unwrap();
+        assert_ne!(superseded.src.feed_id(), latest_id);
+        cleanup_opened(Ok(superseded));
+        assert_eq!(crate::spectrum::active_feed_id(), Some(latest_id));
+        if let Some(old) = held.take() {
+            cleanup_opened(Ok(old));
+        }
+        assert_eq!(crate::spectrum::active_feed_id(), Some(latest_id));
+        assert!(open_src(missing.to_str().unwrap(), 0, 44_100).is_err());
+        assert_eq!(crate::spectrum::active_feed_id(), Some(latest_id));
     }
 
     #[test]
