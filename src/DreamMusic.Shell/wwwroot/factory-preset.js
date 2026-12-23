@@ -20,7 +20,7 @@
     'dm.rip.damp': '0.8',
     'dm.lyricAlign': 'center',
     'dm.npmode': 'disc',
-    'dm.fx': '{"rate":1,"keepPitch":true,"semitones":0,"eqEnabled":false,"eqPreset":"Flat","eqGains":[0,0,0,0,0,0,0,0,0,0]}',
+    'dm.fx': '{"rate":1,"keepPitch":false,"semitones":0,"eqEnabled":false,"eqPreset":"Flat","eqGains":[0,0,0,0,0,0,0,0,0,0]}',
     'dm.exp': '{"contrast":"auto","vfx":"auto","perf":"auto","scale":100,"seek":"wave","waveRainbow":true,"lyrCenter":true,"karaoke":false,"longNote":true,"lyrColor":"auto","cover":"immersive","ignoreArt":true,"ctl":{"ab":true,"eq":true,"queue":true,"mini":false,"spec":true,"sleep":true,"lyrics":true,"audioOut":true,"immersive":true}}',
     'dm.railLayout': '{"order":["home","library","liked","playlists","stats","settings","__div__","radio","openfiles","artists","podcast"],"hidden":[]}'
   };

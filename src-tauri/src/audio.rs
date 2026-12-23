@@ -1,9 +1,10 @@
-//! 播放链：audiodec 唯一解码（后台线程 + SPSC 环）→ 多声道下混 → 高质量 SRC
+//! 播放链：audiodec 唯一解码（后台线程 + SPSC 环）→ 多声道下混 → 高质量 SRC/变速
 //! → 10 段 EQ → 末端限幅（带 5 ms 前瞻）→ 频谱 Tap → rodio Mixer → CPAL。
 //!
 //! `AudiodecSource` 不离开解码线程；Mixer 消费的是只含环形缓冲读端与原子状态的 `PcmStream`。
-//! SRC 把源统一到输出设备实际采样率，同采样率旁路；Mixer 不再触发 rodio 的线性插值转换。
+//! SRC 把源统一到输出设备实际采样率，同采样率且 1.0× 时逐样本旁路；Mixer 不再触发 rodio 的线性插值转换。
 //! 限幅器的固定前瞻延迟由 `pos_ms` 扣减，进度与歌词以实际听到的内容为准。
+//! 对外所有位置都按「歌曲时间」报：实际输出时间积分倍速后再扣源域欠载；睡眠定时与听歌时长仍按墙钟。
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -168,9 +169,12 @@ struct Eng {
     volume: u8,
     /// 上一次 seek 带的号，原样回灌给界面（前端靠它对回执）
     sid: Option<i64>,
-    /// 重建输出链时落点相对「这条源从 0 起算」的偏移：跳转后新源的 get_pos 从 0 起，
-    /// 对外报的播放位置 = base_ms + get_pos
-    base_ms: u64,
+    /// 歌内位置（歌曲时间毫秒）全部由锚点时钟算出，落点记录在 clock_anchor_song_ms。
+    /// 歌曲时间时钟：在「实际输出时间减限幅前瞻」的锚点上记录歌曲位置与倍速。
+    /// 改速时用旧倍速结算到当前时刻再换锚，保证位置连续、不随输出秒数误报。
+    clock_anchor_out_ms: f64,
+    clock_anchor_song_ms: f64,
+    clock_rate: f64,
     /// 当前这首的解码流状态与后台线程；换源后先取消旧源，再 join 旧线程收尾。
     status: Option<Arc<SourceStatus>>,
     resample: Option<Arc<ResampleStatus>>,
@@ -331,7 +335,9 @@ fn ensure_engine(
         playing,
         volume: 80,
         sid: None,
-        base_ms,
+        clock_anchor_out_ms: 0.0,
+        clock_anchor_song_ms: base_ms as f64,
+        clock_rate: crate::resample::speed(),
         status: None,
         resample: None,
         source_rate: 0,
@@ -354,15 +360,64 @@ fn underrun_silence_ms(frames: u64, source_rate: u32) -> u64 {
     }
 }
 
-/// 对外报的位置 = 落点偏移 + 当前源内的实际出声位置；扣掉末端限幅器的固定前瞻延迟，
-/// 以及欠载时 PcmStream 为对齐整帧插入的静音时长（get_pos 会计入这些静音帧）。
+/// 实际输出内容时间（毫秒，已扣掉末端限幅器的固定 5 ms 前瞻）。暂停时 player 位置冻结。
+fn content_out_ms(e: &Eng) -> f64 {
+    (e.player.get_pos().as_secs_f64() * 1000.0 - crate::limiter::LOOKAHEAD_MS as f64).max(0.0)
+}
+
+/// 锚点时钟：从锚点起按倍速把实际输出时间折算成歌曲时间（未扣欠载）。
+fn clock_song_ms(anchor_song_ms: f64, anchor_out_ms: f64, rate: f64, out_ms: f64) -> f64 {
+    anchor_song_ms + (out_ms - anchor_out_ms).max(0.0) * rate
+}
+
+/// 对外报的位置 = 歌曲时钟 − 欠载静音对应的歌曲时间。
+/// 欠载零帧插在解码器原始时间轴（PcmStream 源域），所以歌曲时间扣减为
+/// `帧数 / source_rate`，与倍速无关（1×/0.5×/2× 下都扣同一段歌曲时长）。
 fn pos_ms(e: &Eng) -> u64 {
-    let elapsed_ms = e.player.get_pos().as_millis() as u64;
+    let song = clock_song_ms(
+        e.clock_anchor_song_ms,
+        e.clock_anchor_out_ms,
+        e.clock_rate,
+        content_out_ms(e),
+    );
     let underruns = e.status.as_ref().map_or(0, |s| s.underruns());
-    let music_ms = elapsed_ms
-        .saturating_sub(crate::limiter::LOOKAHEAD_MS)
-        .saturating_sub(underrun_silence_ms(underruns, e.source_rate));
-    e.base_ms + music_ms
+    let underrun_song_ms = underrun_silence_ms(underruns, e.source_rate) as f64;
+    (song - underrun_song_ms).max(0.0).round() as u64
+}
+
+/// 在整首源重建/装载时把歌曲时间锚到落点，并按当前全局倍速开始累计。
+fn reset_clock(e: &mut Eng, base_ms: u64) {
+    e.clock_anchor_out_ms = 0.0;
+    e.clock_anchor_song_ms = base_ms as f64;
+    e.clock_rate = crate::resample::speed();
+}
+
+/// 播放中热改倍速：先把旧倍速累计到当前时刻，再以新倍速换锚，位置不跳变。
+fn rebase_clock(e: &mut Eng, new_rate: f64) {
+    let t = content_out_ms(e);
+    let song = clock_song_ms(
+        e.clock_anchor_song_ms,
+        e.clock_anchor_out_ms,
+        e.clock_rate,
+        t,
+    );
+    e.clock_anchor_out_ms = t;
+    e.clock_anchor_song_ms = song;
+    e.clock_rate = new_rate;
+}
+
+/// 热切倍速：全局共享状态（音频线程只读原子快照）与引擎时钟锚同步更新，不重开文件。
+pub fn set_playback_speed(win: &WebviewWindow, rate: f64) -> f64 {
+    let rate = crate::resample::set_speed(rate);
+    let mut guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(e) = guard.as_mut() else {
+        return rate;
+    };
+    rebase_clock(e, rate);
+    let v = state_json(e);
+    drop(guard);
+    push(win, v);
+    rate
 }
 
 /// 中置/环绕的混入系数（-3dB）
@@ -499,6 +554,7 @@ fn tick(win: &WebviewWindow) {
             "durationMs": duration_ms,
             "playing": e.playing,
             "underruns": total_underruns,
+            "rate": e.clock_rate,
         });
         if let Some(sid) = e.sid {
             pos["sid"] = json!(sid);
@@ -590,6 +646,7 @@ fn state_json(e: &Eng) -> Value {
         "volume": e.volume,
         "index": e.index,
         "positionMs": pos_ms(e),
+        "rate": e.clock_rate,
         "track": {
             "title": e.track.title, "artist": e.track.artist,
             "album": e.track.album, "path": e.track.path,
@@ -625,7 +682,7 @@ fn pause_after_failed_open(e: &mut Eng) -> Option<Value> {
     if e.player.empty() {
         if was_playing || e.ended {
             e.player.stop();
-            e.base_ms = 0;
+            reset_clock(e, 0);
             e.ended = true;
         }
     } else if was_playing {
@@ -725,7 +782,7 @@ pub fn play_index(win: &WebviewWindow, index: i32, track: &Track) -> Result<(), 
     e.track = track.clone();
     e.index = index;
     e.playing = should_play;
-    e.base_ms = 0;
+    reset_clock(e, 0);
     e.status = Some(status);
     e.resample = Some(resample);
     e.source_rate = source_rate;
@@ -814,7 +871,7 @@ pub fn load_paused(win: &WebviewWindow, index: i32, track: &Track, ms: u64) {
     e.track = track.clone();
     e.index = index;
     e.playing = should_play;
-    e.base_ms = base_ms;
+    reset_clock(e, base_ms);
     e.status = Some(status);
     e.resample = Some(resample);
     e.source_rate = source_rate;
@@ -1007,7 +1064,7 @@ fn rebuild_at_gen(
         Err(err) => {
             let state = if e.playing && e.player.empty() {
                 e.player.stop();
-                e.base_ms = 0;
+                reset_clock(e, 0);
                 e.playing = false;
                 e.ended = true;
                 Some(state_json(e))
@@ -1032,7 +1089,7 @@ fn rebuild_at_gen(
         e.player.pause();
     }
     e.playing = should_play;
-    e.base_ms = base_ms;
+    reset_clock(e, base_ms);
     e.status = Some(status);
     e.resample = Some(resample);
     e.source_rate = source_rate;
@@ -1320,6 +1377,38 @@ mod tests {
         let elapsed_after_lookahead = 1_005u64.saturating_sub(crate::limiter::LOOKAHEAD_MS);
         let music_ms = elapsed_after_lookahead.saturating_sub(underrun_silence_ms(1_920, 192_000));
         assert_eq!(500 + music_ms, 1_490);
+    }
+
+    #[test]
+    fn clock_integrates_speed_and_subtracts_source_domain_underruns() {
+        // 1×：输出内容 1000ms = 歌曲 1000ms；扣源域欠载 1920 帧/192k = 10ms。
+        let song = clock_song_ms(500.0, 0.0, 1.0, 1_000.0);
+        assert!((song - 500.0 - 1_000.0).abs() < 1e-9);
+        let pos_1x = song - underrun_silence_ms(1_920, 192_000) as f64;
+        assert!((pos_1x - 1_490.0).abs() < 1e-9);
+
+        // 2×：同样实际出声 1000ms 对应歌曲 2000ms；欠载仍扣同一段歌曲 10ms，不乘倍速。
+        let song = clock_song_ms(500.0, 0.0, 2.0, 1_000.0);
+        let pos_2x = song - underrun_silence_ms(1_920, 192_000) as f64;
+        assert!((pos_2x - 2_490.0).abs() < 1e-9);
+
+        // 0.5×：实际出声 1000ms 只走 500ms 歌曲时间。
+        let song = clock_song_ms(0.0, 0.0, 0.5, 1_000.0);
+        assert!((song - 500.0).abs() < 1e-9);
+
+        // 播放中 1×→2×：换锚后位置连续，不因旧累计被新倍速重算而跳变。
+        let t_switch = 600.0;
+        let anchored = clock_song_ms(500.0, 0.0, 1.0, t_switch); // 1100ms
+        let after = clock_song_ms(anchored, t_switch, 2.0, 900.0); // +300ms 输出 = +600ms 歌曲
+        assert!((after - 1_700.0).abs() < 1e-9);
+        // 换锚后立即读（t=600）仍为 1100ms，暂停时位置也不漂。
+        let same = clock_song_ms(anchored, t_switch, 2.0, t_switch);
+        assert!((same - 1_100.0).abs() < 1e-9);
+
+        // 2×→0.5× 反向同理。
+        let anchored2 = clock_song_ms(anchored, t_switch, 2.0, 900.0); // 1700
+        let after2 = clock_song_ms(anchored2, 900.0, 0.5, 1_300.0); // +400ms 输出 = +200ms 歌曲
+        assert!((after2 - 1_900.0).abs() < 1e-9);
     }
 
     #[test]

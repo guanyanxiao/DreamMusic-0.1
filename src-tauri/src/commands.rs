@@ -158,10 +158,11 @@ pub fn dispatch(win: &tauri::WebviewWindow, msg: &Value) {
         "export-preset" => crate::preset::export(win, msg.get("ls")),
         "import-preset" => crate::preset::import(win),
 
-        // 均衡器已接入真实音频链；变速 / 变调 / keep-pitch 仍在后续阶段实现。
+        // 均衡器与倍速已接入真实音频链；变调 / keep-pitch 仍在后续阶段实现。
         "eq" => crate::playfx::set_eq(win, msg),
         "fx-state" => crate::playfx::push_fx(win),
-        "speed" | "keep-pitch" | "pitch-shift" => {
+        "speed" => crate::playfx::set_speed(win, msg),
+        "keep-pitch" | "pitch-shift" => {
             crate::library::playback_log(&format!(
                 "dsp-pending(cmd={cmd}): 该音效尚未实现，当前版本不生效"
             ));

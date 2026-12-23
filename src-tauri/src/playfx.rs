@@ -1,7 +1,7 @@
-//! 播放辅助效果：A-B 循环、睡眠定时，以及 EQ 命令入口与 fx 状态回推。
+//! 播放辅助效果：A-B 循环、睡眠定时，以及 EQ/变速命令入口与 fx 状态回推。
 //!
-//! 均衡器已接入真实音频链（状态由 `eq` 模块持有）；变速 / 变调 / keep-pitch
-//! 仍排在后续阶段，前端可保留选择但当前不改变音频。
+//! 均衡器与变速已接入真实音频链（状态分别由 `eq` / `resample` 模块持有）；
+//! 半音移调与保音高仍排在后续阶段，前端可保留选择但当前不改变音频。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -21,8 +21,7 @@ fn emit(win: &WebviewWindow, v: Value) {
     let _ = win.emit("dm://msg", v);
 }
 
-/// 回推 fx 面板状态：EQ 给真实生效值；变速/移调/保音高仍为未实现的占位出厂值，
-/// 前端用 localStorage 保留用户选择。
+/// 回推 fx 面板状态：EQ 与倍速给真实生效值；移调仍为占位，保音高未实现固定关闭。
 pub fn push_fx(win: &WebviewWindow) {
     // 若用户在首源慢开期间改过 EQ，这里补一次按实际采样率发布，避免新设置滞留到下次重建。
     crate::audio::apply_eq_config();
@@ -42,8 +41,8 @@ pub fn push_fx(win: &WebviewWindow) {
         win,
         json!({
             "type": "fx",
-            "rate": 1.0,
-            "keepPitch": true,
+            "rate": crate::resample::speed(),
+            "keepPitch": false,
             "semitones": 0,
             "eqEnabled": eq.enabled,
             "eqPreset": eq.preset,
@@ -54,6 +53,16 @@ pub fn push_fx(win: &WebviewWindow) {
             "sleepLeftMs": left_ms,
         }),
     );
+}
+
+/// `speed` 命令：0.5–2.0 倍速热更新，音高随速度变化（rubato 可变比率，不重开文件）。
+pub fn set_speed(win: &WebviewWindow, msg: &Value) {
+    let rate = msg
+        .get("value")
+        .and_then(Value::as_f64)
+        .unwrap_or_else(crate::resample::speed);
+    crate::audio::set_playback_speed(win, rate);
+    push_fx(win);
 }
 
 /// `eq` 命令：把开关、预设和 10 段增益接到真实音频链，参数热更新不重开文件。

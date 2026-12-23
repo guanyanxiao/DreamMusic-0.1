@@ -1144,8 +1144,8 @@ if (host) {
         if (m.text) modeToast(m.text);
         break;
       case 'fx':
-        fx.rate = typeof m.rate === 'number' ? m.rate : 1;
-        fx.keepPitch = !!m.keepPitch;
+        fx.rate = normFxRate(m.rate);
+        fx.keepPitch = false;
         fx.semitones = m.semitones ?? 0;
         fx.eqEnabled = !!m.eqEnabled;
         fx.eqPreset = m.eqPreset || 'Flat';
@@ -1158,13 +1158,15 @@ if (host) {
            只盖一次，之后用户改什么听宿主的。 */
         if (!fxRestored) {
           fxRestored = true;
+          fx.keepPitch = false;
           if (fxSaved) {
-            fx.rate = fxSaved.rate ?? 1;
-            fx.keepPitch = fxSaved.keepPitch !== false;
+            fx.rate = normFxRate(fxSaved.rate ?? 1);
+            fx.keepPitch = false;
             fx.semitones = fxSaved.semitones ?? 0;
             fx.eqEnabled = !!fxSaved.eqEnabled;
             fx.eqPreset = fxSaved.eqPreset || 'Flat';
             fx.eqGains = normEqGains(fxSaved.eqGains, fx.eqPreset);
+            saveFx();
             pushSavedFx();
             renderSpeedBadge();
             if (!fxPop.hidden) renderFx();
@@ -2295,7 +2297,7 @@ document.addEventListener('keydown', (e) => {
    点面板外面、按 Esc 同样关闭；拖滑块或拉下拉时先不抢关。 */
 const fx = {
   rate: 1,
-  keepPitch: true,
+  keepPitch: false,
   semitones: 0,
   eqEnabled: false,
   eqPreset: 'Flat',
@@ -2347,7 +2349,8 @@ function saveFx() {
   try {
     localStorage.setItem(FX_KEY, JSON.stringify({
       rate: fx.rate,
-      keepPitch: fx.keepPitch,
+      // 保音高尚未实现：固定关闭，不再把旧存档里的 true 写回去
+      keepPitch: false,
       semitones: fx.semitones,
       eqEnabled: fx.eqEnabled,
       eqPreset: fx.eqPreset,
@@ -2358,15 +2361,15 @@ function saveFx() {
 
 function pushSavedFx() {
   if (!fxSaved) return;
-  send('speed', { value: fxSaved.rate ?? 1 });
-  send('keep-pitch', { value: fxSaved.keepPitch === false ? 0 : 1 });
-  send('pitch-shift', { value: fxSaved.semitones ?? 0 });
   const preset = fxSaved.eqPreset || 'Flat';
+  // 先落 EQ 再发 speed：宿主 speed 回推的 fx 会带上此刻的 EQ 状态，反过来会把刚恢复的 EQ 盖回 Flat。
   send('eq', {
     enabled: fxSaved.eqEnabled ? 1 : 0,
     preset,
     gains: normEqGains(fxSaved.eqGains, preset),
   });
+  send('speed', { value: normFxRate(fxSaved.rate ?? 1) });
+  send('pitch-shift', { value: fxSaved.semitones ?? 0 });
 }
 
 const EQ_PRESETS = [
@@ -2401,6 +2404,10 @@ function fmtEqDb(v) {
 }
 
 const fxTrim = (v) => String(Math.round(v * 100) / 100);
+const normFxRate = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(0.5, Math.min(2, n)) : 1;
+};
 const fxTimeText = (ms) => {
   if (!(ms > 0)) return '0:00';
   const s = Math.round(ms / 1000);
@@ -2535,8 +2542,8 @@ function renderSleepBadge(leftArg) {
 function renderFx() {
   paintFxRate();
 
-  $('#fxKeepPitch').classList.toggle('is-on', fx.keepPitch);
-  $('#fxKeepPitch').setAttribute('aria-checked', fx.keepPitch ? 'true' : 'false');
+  $('#fxKeepPitch').classList.remove('is-on');
+  $('#fxKeepPitch').setAttribute('aria-checked', 'false');
 
   $('#fxSemiVal').textContent = fx.semitones > 0 ? `+${fx.semitones}` : String(fx.semitones);
 
@@ -2597,28 +2604,23 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !fxPop.hidden) setFxOpen(false);
 });
 
-/* 速度：拖动只改显示，松手才真正下命令——后端每次调速都要重搭一次输出链 */
+/* 速度：拖动只改显示，松手或点预设才下发；宿主热切变速不重开文件 */
 $('#fxRate').addEventListener('input', (e) => {
-  fx.rate = Number(e.target.value);
+  fx.rate = normFxRate(e.target.value);
   paintFxRate();
 });
 $('#fxRate').addEventListener('change', (e) => {
-  send('speed', { value: Number(e.target.value) });
+  fx.rate = normFxRate(e.target.value);
+  paintFxRate();
+  send('speed', { value: fx.rate });
   saveFx();
 });
 $('#fxRateChips').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-rate]');
   if (!btn) return;
-  fx.rate = Number(btn.dataset.rate);
+  fx.rate = normFxRate(btn.dataset.rate);
   paintFxRate();
   send('speed', { value: fx.rate });
-  saveFx();
-});
-
-$('#fxKeepPitch').addEventListener('click', () => {
-  fx.keepPitch = !fx.keepPitch;
-  renderFx();
-  send('keep-pitch', { value: fx.keepPitch ? 1 : 0 });
   saveFx();
 });
 

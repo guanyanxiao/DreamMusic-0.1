@@ -2722,6 +2722,14 @@ body.light .hlyric__row.is-cur {
   border-left: 1px solid var(--hairline);
 }
 .fx-row__label { font-size: 13px; color: var(--ink); }
+.fx-row__tag {
+  margin-left: 4px;
+  font-style: normal;
+  font-size: 10px;
+  color: var(--ink-2);
+  opacity: 0.72;
+  white-space: nowrap;
+}
 
 .fx-switch {
   position: relative;
@@ -2748,6 +2756,7 @@ body.light .hlyric__row.is-cur {
 }
 .fx-switch.is-on { background: var(--accent); }
 .fx-switch.is-on i { transform: translateX(19px); }
+.fx-switch:disabled { opacity: 0.42; cursor: not-allowed; }
 
 .fx-step {
   display: flex;

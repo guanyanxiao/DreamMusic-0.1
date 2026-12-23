@@ -356,6 +356,7 @@ pub fn ready(win: &WebviewWindow) {
     crate::stats::push(win);
     push_library(win);
     mark("ready 回灌曲库完成");
+    RESUME_READY.store(true, Ordering::SeqCst);
     resume(win);
 }
 
@@ -1122,6 +1123,7 @@ pub fn startup(win: &WebviewWindow) {
         *LIB.lock().unwrap_or_else(|e| e.into_inner()) = cached;
         push_library(win);
         push_queue(win);
+        resume(win);
     }
 
     let dirs = load_dirs();
@@ -1215,13 +1217,17 @@ fn quick_fingerprint(path: &str, size: u64) -> Option<String> {
 }
 
 /// 续播：把上次那一首摆回去、定位到那一秒，但保持暂停。
-/// 必须等界面 `ready` 之后再调用——建窗那一刻页面还没挂监听，推什么都是丢的。
+/// 必须等界面 `ready` 且曲库缓存已载入后再调用——`ready` 来自 IPC 线程，可能早于
+/// 主线程 setup 里的 `startup`；两边各调一次，条件满足的那次才真正执行。
+static RESUME_READY: AtomicBool = AtomicBool::new(false);
+static RESUME_DONE: AtomicBool = AtomicBool::new(false);
+
 fn resume(win: &WebviewWindow) {
-    static DONE: AtomicBool = AtomicBool::new(false);
-    if DONE.swap(true, Ordering::SeqCst) {
+    if RESUME_DONE.load(Ordering::SeqCst) || !RESUME_READY.load(Ordering::SeqCst) {
         return;
     }
     if !crate::prefs::get().resume_on_start {
+        RESUME_DONE.store(true, Ordering::SeqCst);
         return;
     }
     let Some(s) = crate::session::load() else { return };
@@ -1232,6 +1238,7 @@ fn resume(win: &WebviewWindow) {
             .map(|i| (i as i32, lib[i].clone()))
     };
     let Some((index, track)) = found else { return };
+    RESUME_DONE.store(true, Ordering::SeqCst);
     QUEUE.lock().unwrap_or_else(|e| e.into_inner()).1 = index;
     push_queue(win);
     crate::audio::load_paused(win, index, &track, s.position_ms);
