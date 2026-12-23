@@ -158,11 +158,12 @@ pub fn dispatch(win: &tauri::WebviewWindow, msg: &Value) {
         "export-preset" => crate::preset::export(win, msg.get("ls")),
         "import-preset" => crate::preset::import(win),
 
-        // DSP 四项（EQ / 变速 / 变调 / keep-pitch）依赖阶段 2 的真实音频处理链。
-        // 这里显式留痕：不改变音频、不回推伪造生效状态，前端存档仍保留用户选择。
-        "eq" | "speed" | "keep-pitch" | "pitch-shift" => {
+        // 均衡器已接入真实音频链；变速 / 变调 / keep-pitch 仍在后续阶段实现。
+        "eq" => crate::playfx::set_eq(win, msg),
+        "fx-state" => crate::playfx::push_fx(win),
+        "speed" | "keep-pitch" | "pitch-shift" => {
             crate::library::playback_log(&format!(
-                "dsp-pending(cmd={cmd}): 真实音效链排在阶段 2，当前版本不生效"
+                "dsp-pending(cmd={cmd}): 该音效尚未实现，当前版本不生效"
             ));
         }
 

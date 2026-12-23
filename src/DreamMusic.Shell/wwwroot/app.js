@@ -1149,6 +1149,7 @@ if (host) {
         fx.semitones = m.semitones ?? 0;
         fx.eqEnabled = !!m.eqEnabled;
         fx.eqPreset = m.eqPreset || 'Flat';
+        fx.eqGains = normEqGains(m.eqGains, fx.eqPreset);
         fx.abA = typeof m.abA === 'number' ? m.abA : -1;
         fx.abB = typeof m.abB === 'number' ? m.abB : -1;
         fx.sleepTrackEnd = !!m.sleepTrackEnd;
@@ -1163,6 +1164,7 @@ if (host) {
             fx.semitones = fxSaved.semitones ?? 0;
             fx.eqEnabled = !!fxSaved.eqEnabled;
             fx.eqPreset = fxSaved.eqPreset || 'Flat';
+            fx.eqGains = normEqGains(fxSaved.eqGains, fx.eqPreset);
             pushSavedFx();
             renderSpeedBadge();
             if (!fxPop.hidden) renderFx();
@@ -2297,6 +2299,7 @@ const fx = {
   semitones: 0,
   eqEnabled: false,
   eqPreset: 'Flat',
+  eqGains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   abA: -1,
   abB: -1,
   sleepLeftMs: -1,
@@ -2332,6 +2335,13 @@ const fxSaved = (() => {
   }
 })();
 let fxRestored = false;
+/* 宿主 ready 回推的 fx 可能早于桥接事件监听就绪而丢掉：在收到首条 fx 前主动补问几次，
+   这样重启后 localStorage 里的 EQ 开关/增益能立刻恢复，而不是等下一次切歌才生效。 */
+(function syncHostFx(tries) {
+  if (fxRestored || tries <= 0) return;
+  send('fx-state');
+  setTimeout(() => syncHostFx(tries - 1), 300);
+})(12);
 
 function saveFx() {
   try {
@@ -2341,6 +2351,7 @@ function saveFx() {
       semitones: fx.semitones,
       eqEnabled: fx.eqEnabled,
       eqPreset: fx.eqPreset,
+      eqGains: fx.eqGains.map((v) => Math.round(v * 100) / 100),
     }));
   } catch { /* 隐私模式写不进去就算了，不影响播放 */ }
 }
@@ -2350,19 +2361,44 @@ function pushSavedFx() {
   send('speed', { value: fxSaved.rate ?? 1 });
   send('keep-pitch', { value: fxSaved.keepPitch === false ? 0 : 1 });
   send('pitch-shift', { value: fxSaved.semitones ?? 0 });
-  send('eq', { enabled: fxSaved.eqEnabled ? 1 : 0, preset: fxSaved.eqPreset || 'Flat' });
+  const preset = fxSaved.eqPreset || 'Flat';
+  send('eq', {
+    enabled: fxSaved.eqEnabled ? 1 : 0,
+    preset,
+    gains: normEqGains(fxSaved.eqGains, preset),
+  });
 }
 
 const EQ_PRESETS = [
-  ['Flat', '平直'],
-  ['Bass', '低音增强'],
-  ['Vocal', '人声清晰'],
-  ['Pop', '流行'],
-  ['Rock', '摇滚'],
-  ['Classical', '古典'],
-  ['Jazz', '爵士'],
-  ['Custom', '自定义'],
+  ['Flat', '平直', [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]],
+  ['Bass', '低音增强', [4, 3, 2, 1, 0, 0, 0, 0, 0, 0]],
+  ['Vocal', '人声清晰', [-2, -1, 0, 2, 3, 4, 3, 1, 0, -1]],
+  ['Pop', '流行', [-1, 1, 2, 2, 0, -1, 1, 2, 2, 1]],
+  ['Rock', '摇滚', [3, 2, 0, -1, -1, 1, 2, 3, 3, 2]],
+  ['Classical', '古典', [3, 2, 1, 0, -1, -1, 0, 2, 3, 4]],
+  ['Jazz', '爵士', [2, 1, 0, 2, -1, -1, 0, 1, 2, 3]],
+  ['Custom', '自定义', null],
 ];
+const EQ_FREQ_LABELS = ['31', '62', '125', '250', '500', '1k', '2k', '4k', '8k', '16k'];
+
+function eqPresetGains(id) {
+  const p = EQ_PRESETS.find((x) => x[0] === id);
+  return p && p[2] ? p[2].slice() : null;
+}
+
+function normEqGains(arr, preset) {
+  const base = Array.isArray(arr) && arr.length ? arr : (eqPresetGains(preset) || []);
+  return Array.from({ length: 10 }, (_, i) => {
+    const v = Number(base[i]);
+    return Number.isFinite(v) ? Math.max(-12, Math.min(12, v)) : 0;
+  });
+}
+
+function fmtEqDb(v) {
+  const n = Math.round(v * 10) / 10;
+  if (Math.abs(n) < 0.05) return '0';
+  return n > 0 ? `+${fxTrim(n)}` : fxTrim(n);
+}
 
 const fxTrim = (v) => String(Math.round(v * 100) / 100);
 const fxTimeText = (ms) => {
@@ -2372,6 +2408,46 @@ const fxTimeText = (ms) => {
 };
 
 $('#fxEqPreset').innerHTML = EQ_PRESETS.map(([id, name]) => `<option value="${id}">${name}</option>`).join('');
+$('#fxEqBands').innerHTML = EQ_FREQ_LABELS.map((label, i) => `
+  <label class="fx-eq__band" title="${label} Hz">
+    <span class="fx-eq__val tnum" data-eq-val="${i}">0</span>
+    <span class="fx-eq__slot">
+      <input class="fx-eq__range" data-eq-band="${i}" type="range" min="-12" max="12" step="1"
+        value="0" aria-label="${label} Hz 增益">
+    </span>
+    <span class="fx-eq__hz tnum">${label}</span>
+  </label>`).join('');
+
+function paintEqBands() {
+  const bands = $('#fxEqBands');
+  if (!bands) return;
+  bands.querySelectorAll('[data-eq-band]').forEach((el) => {
+    const i = Number(el.dataset.eqBand);
+    const g = Number.isFinite(fx.eqGains[i]) ? fx.eqGains[i] : 0;
+    el.value = String(g);
+    el.style.setProperty('--fill', `${((g + 12) / 24) * 100}%`);
+    const val = bands.querySelector(`[data-eq-val="${i}"]`);
+    if (val) val.textContent = fmtEqDb(g);
+  });
+}
+
+const eqPayload = () => ({
+  enabled: fx.eqEnabled ? 1 : 0,
+  preset: fx.eqPreset,
+  gains: fx.eqGains.map((v) => Math.round(v * 100) / 100),
+});
+let eqPushRaf = 0;
+function sendEqNow() {
+  if (eqPushRaf) { cancelAnimationFrame(eqPushRaf); eqPushRaf = 0; }
+  send('eq', eqPayload());
+}
+function sendEqLive() {
+  if (eqPushRaf) return;
+  eqPushRaf = requestAnimationFrame(() => {
+    eqPushRaf = 0;
+    send('eq', eqPayload());
+  });
+}
 
 function paintFxRate() {
   $('#fxRateLabel').textContent = `${fxTrim(fx.rate)}×`;
@@ -2467,6 +2543,7 @@ function renderFx() {
   $('#fxEqOn').classList.toggle('is-on', fx.eqEnabled);
   $('#fxEqOn').setAttribute('aria-checked', fx.eqEnabled ? 'true' : 'false');
   if ($('#fxEqPreset').value !== fx.eqPreset) $('#fxEqPreset').value = fx.eqPreset;
+  paintEqBands();
 
   const abState = $('#fxAbState');
   if (fx.abA >= 0 && fx.abB > fx.abA) abState.textContent = `${fxTimeText(fx.abA)} – ${fxTimeText(fx.abB)}`;
@@ -2559,12 +2636,39 @@ $('#fxSemiUp').addEventListener('click', () => nudgeSemitones(1));
 $('#fxEqOn').addEventListener('click', () => {
   fx.eqEnabled = !fx.eqEnabled;
   renderFx();
-  send('eq', { enabled: fx.eqEnabled ? 1 : 0, preset: fx.eqPreset });
+  sendEqNow();
   saveFx();
 });
 $('#fxEqPreset').addEventListener('change', (e) => {
   fx.eqPreset = e.target.value;
-  send('eq', { enabled: fx.eqEnabled ? 1 : 0, preset: fx.eqPreset });
+  if (fx.eqPreset !== 'Custom') {
+    const gains = eqPresetGains(fx.eqPreset);
+    if (gains) fx.eqGains = gains;
+  }
+  renderFx();
+  sendEqNow();
+  saveFx();
+});
+$('#fxEqBands').addEventListener('input', (e) => {
+  const el = e.target.closest('[data-eq-band]');
+  if (!el) return;
+  const i = Number(el.dataset.eqBand);
+  fx.eqGains[i] = Math.max(-12, Math.min(12, Number(el.value) || 0));
+  fx.eqPreset = 'Custom';
+  if ($('#fxEqPreset').value !== 'Custom') $('#fxEqPreset').value = 'Custom';
+  el.style.setProperty('--fill', `${((fx.eqGains[i] + 12) / 24) * 100}%`);
+  const val = $('#fxEqBands').querySelector(`[data-eq-val="${i}"]`);
+  if (val) val.textContent = fmtEqDb(fx.eqGains[i]);
+  sendEqLive();
+});
+$('#fxEqBands').addEventListener('change', (e) => {
+  const el = e.target.closest('[data-eq-band]');
+  if (!el) return;
+  const i = Number(el.dataset.eqBand);
+  fx.eqGains[i] = Math.max(-12, Math.min(12, Number(el.value) || 0));
+  fx.eqPreset = 'Custom';
+  if ($('#fxEqPreset').value !== 'Custom') $('#fxEqPreset').value = 'Custom';
+  sendEqNow();
   saveFx();
 });
 

@@ -1,8 +1,7 @@
-//! 播放辅助效果：A-B 循环、睡眠定时。
+//! 播放辅助效果：A-B 循环、睡眠定时，以及 EQ 命令入口与 fx 状态回推。
 //!
-//! 注意：均衡器 / 变速 / 变调 / keep-pitch 属于 DSP 音频链，排在阶段 2。
-//! 在真实处理链接入前，commands 里这四条只记日志、不改变音频状态，
-//! 这里也不回推伪造的 eq/rate 生效回执（前端会保留用户选择并在启动时重发）。
+//! 均衡器已接入真实音频链（状态由 `eq` 模块持有）；变速 / 变调 / keep-pitch
+//! 仍排在后续阶段，前端可保留选择但当前不改变音频。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -22,11 +21,14 @@ fn emit(win: &WebviewWindow, v: Value) {
     let _ = win.emit("dm://msg", v);
 }
 
-/// 回推 fx 面板状态。rate/eq 等 DSP 字段给的是「引擎尚未接入」的出厂占位，
-/// 前端首次收到后会用 localStorage 存档覆盖显示——但不会有任何音频效果，直到阶段 2。
+/// 回推 fx 面板状态：EQ 给真实生效值；变速/移调/保音高仍为未实现的占位出厂值，
+/// 前端用 localStorage 保留用户选择。
 pub fn push_fx(win: &WebviewWindow) {
+    // 若用户在首源慢开期间改过 EQ，这里补一次按实际采样率发布，避免新设置滞留到下次重建。
+    crate::audio::apply_eq_config();
     let (a, b) = *AB.lock().unwrap_or_else(|e| e.into_inner());
     let track_end = TRACK_END.load(Ordering::Relaxed);
+    let eq = crate::eq::ui_state();
     let left_ms = SLEEP_AT
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -43,14 +45,32 @@ pub fn push_fx(win: &WebviewWindow) {
             "rate": 1.0,
             "keepPitch": true,
             "semitones": 0,
-            "eqEnabled": false,
-            "eqPreset": "Flat",
+            "eqEnabled": eq.enabled,
+            "eqPreset": eq.preset,
+            "eqGains": eq.gains_db,
             "abA": a,
             "abB": b,
             "sleepTrackEnd": track_end,
             "sleepLeftMs": left_ms,
         }),
     );
+}
+
+/// `eq` 命令：把开关、预设和 10 段增益接到真实音频链，参数热更新不重开文件。
+pub fn set_eq(_win: &WebviewWindow, msg: &Value) {
+    let enabled = match msg.get("enabled") {
+        Some(Value::Bool(v)) => *v,
+        Some(v) => v.as_i64().unwrap_or(0) != 0,
+        None => false,
+    };
+    let preset = msg.get("preset").and_then(Value::as_str).unwrap_or("Flat");
+    let gains: Option<Vec<f64>> = msg.get("gains").and_then(Value::as_array).map(|arr| {
+        arr.iter()
+            .map(|v| v.as_f64().unwrap_or(0.0))
+            .collect::<Vec<_>>()
+    });
+    crate::eq::set_config(enabled, preset, gains.as_deref());
+    crate::audio::apply_eq_config();
 }
 
 /// 切歌作废 A-B（睡眠定时与本曲结束标志保留，与 C# `PlayAt` 一致）。

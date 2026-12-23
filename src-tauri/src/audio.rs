@@ -1,5 +1,5 @@
 //! 播放链：audiodec 唯一解码（后台线程 + SPSC 环）→ 多声道下混 → 高质量 SRC
-//! → 末端限幅（带 5 ms 前瞻）→ 频谱 Tap → rodio Mixer → CPAL。
+//! → 10 段 EQ → 末端限幅（带 5 ms 前瞻）→ 频谱 Tap → rodio Mixer → CPAL。
 //!
 //! `AudiodecSource` 不离开解码线程；Mixer 消费的是只含环形缓冲读端与原子状态的 `PcmStream`。
 //! SRC 把源统一到输出设备实际采样率，同采样率旁路；Mixer 不再触发 rodio 的线性插值转换。
@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use tauri::{Emitter, WebviewWindow};
 
 use crate::audiodec_stream::{open_stream, PcmStream, PlaybackError, SourceStatus, WorkerHandle};
+use crate::eq::Equalizer;
 use crate::library::Track;
 use crate::limiter::OutputLimiter;
 use crate::resample::{HighQualitySrc, ResampleStatus};
@@ -253,7 +254,7 @@ impl<S: rodio::Source> rodio::Source for Stereoize<S> {
     }
 }
 
-type Src = crate::spectrum::Tap<OutputLimiter<HighQualitySrc<Stereoize<PcmStream>>>>;
+type Src = crate::spectrum::Tap<OutputLimiter<Equalizer<HighQualitySrc<Stereoize<PcmStream>>>>>;
 
 struct OpenedSrc {
     src: Src,
@@ -279,7 +280,8 @@ fn open_src(path: &str, start_ms: u64, target_rate: u32) -> Result<OpenedSrc, Pl
         }
     };
     let resample = resampled.status();
-    let src = crate::spectrum::Tap::new(OutputLimiter::new(resampled));
+    let eq_shared = crate::eq::sync_for_rate(target_rate);
+    let src = crate::spectrum::Tap::new(OutputLimiter::new(Equalizer::new(resampled, eq_shared)));
     Ok(OpenedSrc {
         src,
         status: opened.status,
@@ -288,6 +290,19 @@ fn open_src(path: &str, start_ms: u64, target_rate: u32) -> Result<OpenedSrc, Pl
         base_ms,
         worker: opened.worker,
     })
+}
+
+/// 实时应用当前 EQ 设置：有输出引擎时按它的实际采样率发布新系数，否则留给下次开源。
+pub fn apply_eq_config() {
+    let rate = {
+        let guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_ref()
+            .map(|e| e._sink.config().sample_rate().get())
+    };
+    if let Some(rate) = rate {
+        let _ = crate::eq::sync_for_rate(rate);
+    }
 }
 
 /// 确保输出设备已经打开并返回它的**实际**采样率（sink 配置，而不是猜测的默认值）。

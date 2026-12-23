@@ -12,6 +12,7 @@ mod backdrop;
 mod bridge;
 mod commands;
 mod desklyric;
+mod eq;
 mod fonts;
 mod library;
 mod limiter;
