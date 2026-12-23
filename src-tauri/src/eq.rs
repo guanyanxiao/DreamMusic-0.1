@@ -305,6 +305,23 @@ impl FilterBank {
         }
     }
 
+    /// 参数热更新时沿用原本已启用频段的滤波历史；原本未启用的频段从零开始。
+    fn from_snapshot_inheriting(s: &Snapshot, prev: &FilterBank) -> Self {
+        let mut next = Self::from_snapshot(s);
+        if prev.wet && s.enabled {
+            let mut common = prev.mask & s.mask;
+            while common != 0 {
+                let band = common.trailing_zeros() as usize;
+                common &= common - 1;
+                if band < 10 {
+                    next.s1[band] = prev.s1[band];
+                    next.s2[band] = prev.s2[band];
+                }
+            }
+        }
+        next
+    }
+
     fn reset_state(&mut self) {
         self.s1 = [[0.0; 2]; 10];
         self.s2 = [[0.0; 2]; 10];
@@ -392,7 +409,7 @@ impl<S: Source> Equalizer<S> {
     fn begin_fade(&mut self, snap: &Snapshot) {
         self.from = self.cur;
         self.from_wet = self.cur.wet;
-        self.target = FilterBank::from_snapshot(snap);
+        self.target = FilterBank::from_snapshot_inheriting(snap, &self.cur);
         self.to_wet = snap.enabled;
         self.fade_pos = 0;
         self.fade_len = fade_frames(self.sample_rate_rate);
@@ -848,5 +865,272 @@ mod tests {
         let out2: Vec<f32> = Equalizer::new(resampled2, shared).collect();
         let r2 = rms_rms(&out2, 1000, out2.len() / 2 - 1000);
         assert!((r2 / expected - 1.0).abs() < 0.1, "重建音源后 EQ 设置应保持：{r2}");
+    }
+
+    fn window_rms_trace(
+        samples: &[f32],
+        start_frame: usize,
+        end_frame: usize,
+        window_frames: usize,
+        hop: usize,
+    ) -> (f64, f64, f64, f64) {
+        let frames = samples.len() / 2;
+        let mut prefix = Vec::with_capacity(frames + 1);
+        prefix.push(0.0f64);
+        for f in 0..frames {
+            let l = samples[f * 2] as f64;
+            let r = samples[f * 2 + 1] as f64;
+            prefix.push(prefix[f] + l * l + r * r);
+        }
+        let mut min = f64::INFINITY;
+        let mut max = 0.0f64;
+        let mut sum = 0.0f64;
+        let mut count = 0usize;
+        let mut f = start_frame;
+        while f + window_frames <= end_frame {
+            let energy = (prefix[f + window_frames] - prefix[f]) / (window_frames * 2) as f64;
+            let rms = energy.sqrt();
+            min = min.min(rms);
+            max = max.max(rms);
+            sum += rms;
+            count += 1;
+            f += hop;
+        }
+        let mean = sum / count.max(1) as f64;
+        let var = {
+            let mut f = start_frame;
+            let mut acc = 0.0f64;
+            let mut n = 0usize;
+            while f + window_frames <= end_frame {
+                let energy = (prefix[f + window_frames] - prefix[f]) / (window_frames * 2) as f64;
+                let d = energy.sqrt() - mean;
+                acc += d * d;
+                n += 1;
+                f += hop;
+            }
+            acc / n.max(1) as f64
+        };
+        (min, max, mean, var.sqrt() / mean.max(1e-12))
+    }
+
+    fn max_adjacent_step(samples: &[f32], start_frame: usize, end_frame: usize) -> f64 {
+        let end = end_frame.min(samples.len() / 2);
+        let mut max = 0.0f64;
+        for f in (start_frame + 1)..end {
+            let prev = samples[(f - 1) * 2] as f64;
+            let cur = samples[f * 2] as f64;
+            max = max.max((cur - prev).abs());
+        }
+        max
+    }
+
+    fn response_gain(spec: &PublishSpec, freq: f64, rate: u32) -> f64 {
+        let omega = 2.0 * std::f64::consts::PI * freq / rate as f64;
+        let (z1r, z1i) = (omega.cos(), -omega.sin());
+        let (z2r, z2i) = ((2.0 * omega).cos(), -(2.0 * omega).sin());
+        let mut mag = if spec.enabled { spec.preamp } else { 1.0 };
+        if !spec.enabled {
+            return mag;
+        }
+        let mut mask = spec.mask;
+        while mask != 0 {
+            let band = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let [b0, b1, b2, a1, a2] = spec.coeffs[band];
+            let nr = b0 + b1 * z1r + b2 * z2r;
+            let ni = b1 * z1i + b2 * z2i;
+            let dr = 1.0 + a1 * z1r + a2 * z2r;
+            let di = a1 * z1i + a2 * z2i;
+            mag *= ((nr * nr + ni * ni) / (dr * dr + di * di)).sqrt();
+        }
+        mag
+    }
+
+    fn assert_drag_envelope(freq: f64, band: usize) {
+        let rate = 48_000u32;
+        let update_frames = 768usize; // 16 ms
+        let segments = 125usize; // 2 s
+        let amp = 0.25f64;
+        let input = stereo_sine(freq, rate, segments * update_frames, amp);
+        let mut gains = [0.0f32; 10];
+        gains[band] = 3.0;
+        let shared = shared_with(rate, gains, true);
+        let mut eq = Equalizer::new(MemSource::new(input, 2, rate), shared.clone());
+        let mut level = 3.0f32;
+        let mut dir = 0.5f32;
+        let mut out = Vec::with_capacity(segments * update_frames * 2);
+        for seg in 0..segments {
+            if seg > 0 {
+                if level + dir > 12.0 || level + dir < 3.0 {
+                    dir = -dir;
+                }
+                level += dir;
+                gains[band] = level;
+                shared.publish(&build_spec(rate, &gains, true));
+            }
+            for _ in 0..update_frames * 2 {
+                out.push(eq.next().unwrap());
+            }
+        }
+        let skip = 12_000usize; // 0.25 s 预热后开始统计
+        let end = out.len() / 2;
+        let period = (rate as f64 / freq).round() as usize;
+        let (min, max, mean, cv) = window_rms_trace(&out, skip, end, period, 64);
+        let step = max_adjacent_step(&out, skip, end);
+        let ideal = amp / 2f64.sqrt();
+        println!(
+            "drag {freq}Hz band={band}: min={min:.5} max={max:.5} mean={mean:.5} cv={cv:.4} max_step={step:.6} ideal={ideal:.5}"
+        );
+        assert!(
+            min > ideal * 0.94,
+            "{freq} Hz 连续拖动包络谷值 {min:.5} 低于理想 {ideal:.5} 的 94%（min={min:.5} max={max:.5} mean={mean:.5} cv={cv:.4}）"
+        );
+        assert!(
+            max < ideal * 1.06,
+            "{freq} Hz 连续拖动包络峰值 {max:.5} 超过理想 {ideal:.5} 的 106%"
+        );
+        assert!(cv < 0.035, "{freq} Hz 连续拖动包络波动 cv={cv:.4}");
+        let natural_step = amp * 2.0 * std::f64::consts::PI * freq / rate as f64;
+        assert!(
+            step < natural_step * 2.5,
+            "{freq} Hz 连续拖动相邻样本跳变 {step:.6} 超过正常斜率 {natural_step:.6} 的 2.5 倍"
+        );
+    }
+
+    #[test]
+    fn continuous_gain_drag_keeps_31hz_filter_state_and_envelope() {
+        assert_drag_envelope(31.0, 0);
+    }
+
+    #[test]
+    fn continuous_gain_drag_keeps_62hz_filter_state_and_envelope() {
+        assert_drag_envelope(62.0, 1);
+    }
+
+    #[test]
+    fn rapid_preset_clicks_track_expected_envelope_and_step() {
+        let rate = 48_000u32;
+        let update_frames = 768usize; // 16 ms，预设连点约每帧一次
+        let freq = 125.0f64; // 8 ms 一周期：淡化 5 ms 后的 8 ms 窗口为完整周期
+        let seq = ["Bass", "Vocal", "Pop", "Rock", "Classical", "Jazz", "Flat"];
+        let rounds = 10usize;
+        let count = seq.len() * rounds;
+        let amp = 0.2f64;
+        let input = stereo_sine(freq, rate, count * update_frames, amp);
+        let first = preset_entry(seq[0]).unwrap().2;
+        let shared = shared_with(rate, first, true);
+        let mut eq = Equalizer::new(MemSource::new(input, 2, rate), shared.clone());
+        let mut out = Vec::with_capacity(count * update_frames * 2);
+        let mut worst_step = 0.0f64;
+        let mut worst_ratio_err = 0.0f64;
+        let mut detail = String::new();
+        for k in 0..count {
+            let preset = seq[k % seq.len()];
+            let gains = preset_entry(preset).unwrap().2;
+            let spec = build_spec(rate, &gains, true);
+            if k > 0 {
+                shared.publish(&spec);
+            }
+            let before = out.len() / 2;
+            for _ in 0..update_frames * 2 {
+                out.push(eq.next().unwrap());
+            }
+            let step = max_adjacent_step(&out, before, before + update_frames);
+            worst_step = worst_step.max(step);
+            if k > 0 {
+                // 跳过 5 ms 系数交叉淡化后取后 8 ms（125 Hz 完整周期），对比稳态解析增益。
+                let measured = rms_rms(&out, before + 384, 384);
+                let expected = amp / 2f64.sqrt() * response_gain(&spec, freq, rate);
+                let rel_err = (measured / expected - 1.0).abs();
+                if rel_err > worst_ratio_err {
+                    worst_ratio_err = rel_err;
+                    detail = format!(
+                        "{preset} measured={measured:.5} expected={expected:.5} err={rel_err:.4}"
+                    );
+                }
+            }
+        }
+        println!(
+            "rapid presets @125Hz: worst_ratio_err={worst_ratio_err:.4} ({detail}) worst_step={worst_step:.6}"
+        );
+        assert!(
+            worst_ratio_err < 0.10,
+            "预设快速连点时包络偏离稳态滤波增益超过 10%：{detail}"
+        );
+        assert!(
+            worst_step < 0.02,
+            "预设快速连点相邻样本跳变过大：{worst_step:.6}"
+        );
+    }
+
+    #[test]
+    fn target_inherits_only_bands_active_before_and_after() {
+        let prev_spec = build_spec(48_000, &[6.0, 6.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], true);
+        let mut prev = FilterBank::from_snapshot(&Snapshot {
+            version: 1,
+            enabled: prev_spec.enabled,
+            preamp: prev_spec.preamp,
+            mask: prev_spec.mask,
+            coeffs: prev_spec.coeffs,
+        });
+        prev.s1[0] = [0.125, -0.25];
+        prev.s2[0] = [0.5, -1.0];
+        prev.s1[1] = [0.75, -0.5];
+        prev.s2[1] = [1.5, -2.0];
+        let next_spec = build_spec(48_000, &[9.0, 0.0, 6.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], true);
+        let next = FilterBank::from_snapshot_inheriting(
+            &Snapshot {
+                version: 2,
+                enabled: next_spec.enabled,
+                preamp: next_spec.preamp,
+                mask: next_spec.mask,
+                coeffs: next_spec.coeffs,
+            },
+            &prev,
+        );
+        assert_eq!(next.s1[0], prev.s1[0], "仍启用频段应继承 s1");
+        assert_eq!(next.s2[0], prev.s2[0], "仍启用频段应继承 s2");
+        assert_eq!(next.s1[1], [0.0; 2], "刚关闭频段状态应清零");
+        assert_eq!(next.s2[1], [0.0; 2], "刚关闭频段状态应清零");
+        assert_eq!(next.s1[2], [0.0; 2], "原本未启用频段必须从零开始");
+        assert_eq!(next.s2[2], [0.0; 2], "原本未启用频段必须从零开始");
+    }
+
+    #[test]
+    fn rapid_on_off_switch_is_click_free_and_returns_bit_exact_dry() {
+        let rate = 48_000u32;
+        let update_frames = 768usize;
+        let switches = 24usize;
+        let input = stereo_sine(125.0, rate, switches * update_frames + 2048, 0.2);
+        let mut gains = [0.0f32; 10];
+        gains[0] = 4.0;
+        gains[1] = 3.0;
+        let enabled_spec = build_spec(rate, &gains, true);
+        let disabled_spec = build_spec(rate, &gains, false);
+        let shared = shared_with(rate, gains, true);
+        let mut eq = Equalizer::new(MemSource::new(input.clone(), 2, rate), shared.clone());
+        let mut out = Vec::with_capacity(input.len());
+        for k in 0..switches {
+            if k > 0 {
+                shared.publish(if k % 2 == 0 { &enabled_spec } else { &disabled_spec });
+            }
+            for _ in 0..update_frames * 2 {
+                out.push(eq.next().unwrap());
+            }
+        }
+        // 最后停在关闭态，等 5 ms 淡化结束后必须逐位直通。
+        shared.publish(&disabled_spec);
+        let settle = 240 + 32;
+        for _ in 0..settle * 2 {
+            out.push(eq.next().unwrap());
+        }
+        let tail_from = out.len() / 2;
+        while let Some(v) = eq.next() {
+            out.push(v);
+        }
+        assert_eq!(&out[tail_from * 2..], &input[tail_from * 2..], "开关切换结束后关闭态应逐位直通");
+        let step = max_adjacent_step(&out, 0, tail_from);
+        println!("rapid on/off: max_step={step:.6}");
+        assert!(step < 0.02, "开关快速切换相邻样本跳变过大：{step:.6}");
     }
 }
