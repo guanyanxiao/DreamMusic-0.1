@@ -204,6 +204,13 @@ fn build_spec(rate: u32, gains_db: &[f32; 10], enabled: bool) -> PublishSpec {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn test_shared(rate: u32, gains: [f32; 10], enabled: bool) -> Arc<EqShared> {
+    let shared = Arc::new(EqShared::new());
+    shared.test_publish(rate, gains, enabled);
+    shared
+}
+
 /// 音频线程读取的无锁快照：顺序锁发布，所有字段均为原子标量。
 pub struct EqShared {
     writer: Mutex<()>,
@@ -239,6 +246,11 @@ impl EqShared {
             }
         }
         self.version.fetch_add(1, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_publish(&self, rate: u32, gains: [f32; 10], enabled: bool) {
+        self.publish(&build_spec(rate, &gains, enabled));
     }
 
     fn load_snapshot(&self) -> Option<Snapshot> {

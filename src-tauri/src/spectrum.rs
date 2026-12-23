@@ -152,6 +152,19 @@ impl<S: Source> Tap<S> {
     pub(crate) fn feed_id(&self) -> u64 {
         self.feed.id
     }
+
+    #[cfg(test)]
+    pub(crate) fn snapshot_bands(&self) -> Option<[f32; BANDS]> {
+        let mut buf = [0f32; N];
+        if !self.feed.read_snapshot(&mut buf) {
+            return None;
+        }
+        let window = hann_window();
+        let edges = band_edges(self.feed.rate as f32);
+        let mut re = [0f32; N];
+        let mut im = [0f32; N];
+        Some(compute_bands(&buf, &window, &edges, &mut re, &mut im))
+    }
 }
 
 impl<S: Source> Iterator for Tap<S> {
@@ -396,6 +409,13 @@ pub fn start(win: WebviewWindow) {
 #[cfg(test)]
 pub(crate) fn active_feed_id() -> Option<u64> {
     ACTIVE.current().map(|feed| feed.id)
+}
+
+#[cfg(test)]
+pub(crate) fn band_for_freq(rate: f32, freq: f32) -> Option<usize> {
+    let edges = band_edges(rate);
+    let bin = (freq * N as f32 / rate).round() as usize;
+    edges.iter().position(|&(lo, hi)| bin >= lo && bin < hi)
 }
 
 #[cfg(test)]

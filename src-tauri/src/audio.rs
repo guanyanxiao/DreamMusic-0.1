@@ -273,6 +273,16 @@ struct OpenedSrc {
 /// 末端限幅后进频谱链。每次重建都是全新 SPSC 环、解码线程、SRC 与限幅器实例，
 /// 旧缓冲、滤波状态与增益包络随旧源丢弃，不会与新 PCM 混流。
 fn open_src(path: &str, start_ms: u64, target_rate: u32) -> Result<OpenedSrc, PlaybackError> {
+    let eq_shared = crate::eq::sync_for_rate(target_rate);
+    open_src_with_eq(path, start_ms, target_rate, eq_shared)
+}
+
+fn open_src_with_eq(
+    path: &str,
+    start_ms: u64,
+    target_rate: u32,
+    eq_shared: Arc<crate::eq::EqShared>,
+) -> Result<OpenedSrc, PlaybackError> {
     let opened = open_stream(path, start_ms)?;
     let base_ms = opened.info.start_ms;
     let source_rate = opened.info.sample_rate;
@@ -284,7 +294,6 @@ fn open_src(path: &str, start_ms: u64, target_rate: u32) -> Result<OpenedSrc, Pl
         }
     };
     let resample = resampled.status();
-    let eq_shared = crate::eq::sync_for_rate(target_rate);
     let src = crate::spectrum::Tap::new(OutputLimiter::new(Equalizer::new(resampled, eq_shared)));
     Ok(OpenedSrc {
         src,
@@ -1139,6 +1148,23 @@ mod tests {
     use crate::audiodec_stream::fixtures::{ramp_pcm, write_wav, TempDir};
     use rodio::Source;
 
+    fn write_tone_wav(path: &std::path::Path, rate: u32, freq: f32, amp: f32, frames: usize) {
+        let mut pcm = Vec::with_capacity(frames * 2);
+        for n in 0..frames {
+            let v = (amp * (std::f32::consts::TAU * freq * n as f32 / rate as f32).sin() * 32768.0)
+                .round() as i16;
+            pcm.push(v);
+            pcm.push(v);
+        }
+        write_wav(path, rate, 2, &pcm);
+    }
+
+    fn drain_frames(src: &mut Src, frames: usize) {
+        for _ in 0..frames * 2 {
+            assert!(src.next().is_some(), "播放链提前耗尽");
+        }
+    }
+
     #[test]
     fn pending_open_survives_old_engine_actions_and_keeps_pause_intent() {
         let mut g = GenState::default();
@@ -1239,6 +1265,176 @@ mod tests {
         assert_eq!(crate::spectrum::active_feed_id(), Some(latest_id));
         assert!(open_src(missing.to_str().unwrap(), 0, 44_100).is_err());
         assert_eq!(crate::spectrum::active_feed_id(), Some(latest_id));
+    }
+
+    #[test]
+    fn eq_spectrum_boost_and_cut_follow_real_chain() {
+        let dir = TempDir::new("eq-spectrum-gain");
+        let rate = 48_000u32;
+        let path = dir.path.join("tone1k.wav");
+        write_tone_wav(&path, rate, 1000.0, 0.03, 40_000);
+        let shared = crate::eq::test_shared(rate, [0.0; 10], false);
+        let OpenedSrc {
+            mut src, worker, ..
+        } = open_src_with_eq(path.to_str().unwrap(), 0, rate, shared.clone()).unwrap();
+        let band = crate::spectrum::band_for_freq(rate as f32, 1000.0).expect("1k 频段");
+        drain_frames(&mut src, 4096);
+        let flat = src.snapshot_bands().unwrap()[band];
+
+        let mut gains = [0.0f32; 10];
+        gains[5] = 12.0;
+        shared.test_publish(rate, gains, true);
+        drain_frames(&mut src, 4096);
+        let plus = src.snapshot_bands().unwrap()[band];
+
+        gains[5] = -12.0;
+        shared.test_publish(rate, gains, true);
+        drain_frames(&mut src, 4096);
+        let minus = src.snapshot_bands().unwrap()[band];
+
+        // 低电平 1 kHz 音：+12 dB 被 -12 dB 前级抵消后应约等于平直；-12 dB 明显更低。
+        println!("eq spectrum 1k band: flat={flat:.4} plus={plus:.4} minus={minus:.4}");
+        assert!(
+            plus > minus + 0.10,
+            "+12 dB 应高于 -12 dB：plus={plus:.4} minus={minus:.4}"
+        );
+        assert!(
+            flat > minus + 0.10,
+            "平直应高于 -12 dB：flat={flat:.4} minus={minus:.4}"
+        );
+        assert!(
+            (plus - flat).abs() < 0.04,
+            "+12 dB 经前级抵消应接近平直：flat={flat:.4} plus={plus:.4}"
+        );
+        drop(src);
+        worker.join();
+    }
+
+    #[test]
+    fn eq_spectrum_switch_recovers_within_one_window() {
+        const WINDOW: usize = 2048;
+        let dir = TempDir::new("eq-spectrum-switch");
+        let rate = 48_000u32;
+        let path = dir.path.join("tone1k.wav");
+        write_tone_wav(&path, rate, 1000.0, 0.03, 120_000);
+        let shared = crate::eq::test_shared(rate, [0.0; 10], false);
+        let OpenedSrc {
+            mut src, worker, ..
+        } = open_src_with_eq(path.to_str().unwrap(), 0, rate, shared.clone()).unwrap();
+        let band = crate::spectrum::band_for_freq(rate as f32, 1000.0).expect("1k 频段");
+        drain_frames(&mut src, 4096);
+        let flat = src.snapshot_bands().unwrap()[band];
+
+        // 开关：关闭 → 启用 1 kHz -12 dB；一个 2048 点输出窗后检查恢复比例。
+        let mut cut = [0.0f32; 10];
+        cut[5] = -12.0;
+        shared.test_publish(rate, cut, true);
+        drain_frames(&mut src, WINDOW);
+        let cut_first = src.snapshot_bands().unwrap()[band];
+        drain_frames(&mut src, 4096);
+        let cut_steady = src.snapshot_bands().unwrap()[band];
+        let total_drop = flat - cut_steady;
+        let recovered = (flat - cut_first) / total_drop;
+        println!(
+            "eq switch off->cut: flat={flat:.4} oneWindow={cut_first:.4} steady={cut_steady:.4} recovered={:.1}%",
+            recovered * 100.0
+        );
+        assert!(
+            total_drop > 0.10,
+            "1 kHz -12 dB 稳态落差不足：{total_drop:.4}"
+        );
+        assert!(
+            recovered > 0.60,
+            "一个 2048 点窗内应完成主要方向切换：{:.1}%",
+            recovered * 100.0
+        );
+
+        // 预设切换：Bass → Vocal（1 kHz 理论约 +4 dB）
+        let bass = crate::eq::PRESETS
+            .iter()
+            .find(|(id, _, _)| *id == "Bass")
+            .unwrap()
+            .2;
+        let vocal = crate::eq::PRESETS
+            .iter()
+            .find(|(id, _, _)| *id == "Vocal")
+            .unwrap()
+            .2;
+        shared.test_publish(rate, bass, true);
+        drain_frames(&mut src, 4096);
+        let bass_band = src.snapshot_bands().unwrap()[band];
+        shared.test_publish(rate, vocal, true);
+        drain_frames(&mut src, WINDOW);
+        let vocal_first = src.snapshot_bands().unwrap()[band];
+        drain_frames(&mut src, 4096);
+        let vocal_steady = src.snapshot_bands().unwrap()[band];
+        let preset_delta = vocal_steady - bass_band;
+        let preset_recovered = (vocal_first - bass_band) / preset_delta;
+        println!(
+            "eq switch preset Bass->Vocal: bass={bass_band:.4} oneWindow={vocal_first:.4} steady={vocal_steady:.4} recovered={:.1}%",
+            preset_recovered * 100.0
+        );
+        assert!(
+            preset_delta > 0.02,
+            "Bass→Vocal 1 kHz 稳态落差不足：{preset_delta:.4}"
+        );
+        assert!(
+            preset_recovered > 0.50,
+            "预设切换一个 2048 点窗内应完成主要方向切换：{:.1}%",
+            preset_recovered * 100.0
+        );
+        drop(src);
+        worker.join();
+    }
+
+    #[test]
+    fn eq_spectrum_seek_and_track_switch_show_no_old_source() {
+        let dir = TempDir::new("eq-spectrum-seek");
+        let rate = 48_000u32;
+        let seg = dir.path.join("segments.wav");
+        let mut pcm = Vec::new();
+        for (freq, frames) in [
+            (1000.0f32, 2 * rate as usize),
+            (250.0, 2 * rate as usize),
+            (1000.0, 2 * rate as usize),
+        ] {
+            for n in 0..frames {
+                let v = (0.03
+                    * (std::f32::consts::TAU * freq * n as f32 / rate as f32).sin()
+                    * 32768.0)
+                    .round() as i16;
+                pcm.push(v);
+                pcm.push(v);
+            }
+        }
+        write_wav(&seg, rate, 2, &pcm);
+        let other = dir.path.join("tone250.wav");
+        write_tone_wav(&other, rate, 250.0, 0.03, 4 * rate as usize);
+        let shared = crate::eq::test_shared(rate, [0.0; 10], true);
+        let b1k = crate::spectrum::band_for_freq(rate as f32, 1000.0).expect("1k 频段");
+        let b250 = crate::spectrum::band_for_freq(rate as f32, 250.0).expect("250 频段");
+
+        for (path, ms, want_hi, want_lo, label) in [
+            (&seg, 0u64, b1k, b250, "1k 段"),
+            (&seg, 2500, b250, b1k, "Seek→250 段"),
+            (&seg, 4200, b1k, b250, "Seek→1k 段"),
+            (&other, 0, b250, b1k, "切歌→250"),
+        ] {
+            let OpenedSrc {
+                mut src, worker, ..
+            } = open_src_with_eq(path.to_str().unwrap(), ms, rate, shared.clone()).unwrap();
+            drain_frames(&mut src, 4096);
+            let bands = src.snapshot_bands().unwrap();
+            println!("{label}: hi={:.4} lo={:.4}", bands[want_hi], bands[want_lo]);
+            assert!(
+                bands[want_hi] > bands[want_lo] + 0.15,
+                "{label}: 新源频段应占优，hi={:.4} lo={:.4}",
+                bands[want_hi],
+                bands[want_lo]
+            );
+            drop(src);
+            worker.join();
+        }
     }
 
     #[test]
