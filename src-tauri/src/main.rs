@@ -57,6 +57,14 @@ fn main() {
     // 必须赶在 SMTC 创建前绑定进程 AUMID 与显示名（媒体卡片标题来源）。
     winassoc::set_aumid();
     library::boot();
+    // 曲库缓存和续播预览赶在开窗/页面脚本之前准备好，首屏直接贴歌手封面
+    library::warm_cache();
+    let mut init_script = bridge::SHIM_JS.to_string();
+    if let Some(preview) = library::boot_preview() {
+        init_script.push_str("\nwindow.__DMBoot = ");
+        init_script.push_str(&preview.to_string());
+        init_script.push_str(";\n");
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -68,7 +76,7 @@ fn main() {
             mini::mini_cover,
             mini::mini_fit
         ])
-        .setup(|app| {
+        .setup(move |app| {
             let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("梦之音乐")
                 .inner_size(1180.0, 760.0)
@@ -82,7 +90,7 @@ fn main() {
                 // 先建不可见窗口：样式修正必须赶在 DWM 第一次合成之前，
                 // 否则它会按"带标题栏的玻璃窗"先合成一帧，蓝条和压暗就留在缓存里。
                 .visible(false)
-                .initialization_script(bridge::SHIM_JS)
+                .initialization_script(init_script)
                 .build()?;
             backdrop::init(&win);
             backdrop::apply(&win, "glass");

@@ -655,8 +655,10 @@
     seekLine(parseInt(n.getAttribute('data-i'), 10));
   });
 
-  /* 滚轮翻看：整个播放页都能滚，不用先把鼠标挪到歌词上 */
+  /* 滚轮翻看：整个播放页都能滚，不用先把鼠标挪到歌词上；
+     但鼠标在播放队列/曲目列表抽屉上时归抽屉自己滚，不能把背景歌词带着走 */
   view.addEventListener('wheel', function (e) {
+    if (e.target && e.target.closest && e.target.closest('.np__drawer')) return;
     var box = lyricWrap();
     if (!box || !view.contains(e.target) || !list.querySelector('.npl')) return;
     var min = Math.min(0, box.clientHeight - list.scrollHeight);

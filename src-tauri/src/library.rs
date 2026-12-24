@@ -624,6 +624,22 @@ fn cover_file(path: &str, size: u32) -> Option<PathBuf> {
     covers_dir().map(|d| d.join(format!("{:016x}-{size}.txt", path_hash(path))))
 }
 
+/// 取仍然新鲜的磁盘封面；音频文件没有比缓存新才可用。
+fn fresh_cover_file(path: &str, size: u32) -> Option<String> {
+    let f = cover_file(path, size)?;
+    let fresh = match (std::fs::metadata(path), std::fs::metadata(&f)) {
+        (Ok(src), Ok(cached)) => match (src.modified(), cached.modified()) {
+            (Ok(a), Ok(b)) => b >= a,
+            _ => false,
+        },
+        _ => false,
+    };
+    if !fresh {
+        return None;
+    }
+    std::fs::read_to_string(&f).ok().filter(|url| !url.is_empty())
+}
+
 /// 按路径取封面 data URL：内存 → 磁盘 → 现算并落盘。
 pub fn cover_for(path: &str, size: u32) -> String {
     let key = (path.to_string(), size);
@@ -638,26 +654,13 @@ pub fn cover_for(path: &str, size: u32) -> String {
         }
     }
     // 磁盘命中：音频文件没有比缓存新就直接用，省掉解标签 + 重采样 + 编码
-    if let Some(f) = cover_file(path, size) {
-        let fresh = match (std::fs::metadata(path), std::fs::metadata(&f)) {
-            (Ok(src), Ok(cached)) => match (src.modified(), cached.modified()) {
-                (Ok(a), Ok(b)) => b >= a,
-                _ => false,
-            },
-            _ => false,
-        };
-        if fresh {
-            if let Ok(url) = std::fs::read_to_string(&f) {
-                if !url.is_empty() {
-                    let mut cache = COVERS.lock().unwrap_or_else(|e| e.into_inner());
-                    cache.insert(key, (url.clone(), cover_tick()));
-                    if size >= 256 {
-                        mark(&format!("封面 {size}px 命中磁盘"));
-                    }
-                    return url;
-                }
-            }
+    if let Some(url) = fresh_cover_file(path, size) {
+        let mut cache = COVERS.lock().unwrap_or_else(|e| e.into_inner());
+        cache.insert(key, (url.clone(), cover_tick()));
+        if size >= 256 {
+            mark(&format!("封面 {size}px 命中磁盘"));
         }
+        return url;
     }
     let Some(bytes) = cover_bytes(path) else {
         return String::new();
@@ -1113,14 +1116,54 @@ pub fn queue_from_lib(win: &WebviewWindow, indices: &[usize]) {
     let _ = play_and_replace_queue(win, items, 0, false);
 }
 
+/// 曲库缓存只从磁盘读一次；`warm_cache` 在开窗前先跑，页面 ready 时数据已经就位。
+static CACHE_LOADED: AtomicBool = AtomicBool::new(false);
+
+/// 开窗前预热曲库缓存（几千首也秒开）。返回缓存里是否有歌。
+pub fn warm_cache() -> bool {
+    if CACHE_LOADED.load(Ordering::Acquire) {
+        return true;
+    }
+    let cached = load_cache();
+    if cached.is_empty() {
+        return false;
+    }
+    mark(&format!("曲库缓存载入 {} 首", cached.len()));
+    *QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = (cached.clone(), 0);
+    *LIB.lock().unwrap_or_else(|e| e.into_inner()) = cached;
+    CACHE_LOADED.store(true, Ordering::Release);
+    true
+}
+
+/// 开窗初始化脚本用的续播预览：上次那首的标题/封面先摆上，不等音频文件打开。
+/// 只在开启启动续播、曲目仍在缓存中且文件还在时给，避免首屏显示一张播不了的假封面。
+pub fn boot_preview() -> Option<Value> {
+    if !crate::prefs::get().resume_on_start {
+        return None;
+    }
+    let s = crate::session::load()?;
+    if !Path::new(&s.path).is_file() {
+        return None;
+    }
+    let (index, track) = {
+        let lib = LIB.lock().unwrap_or_else(|e| e.into_inner());
+        let i = lib.iter().position(|t| t.path == s.path)?;
+        (i as i32, lib[i].clone())
+    };
+    let cover = fresh_cover_file(&track.path, 720).unwrap_or_else(|| track.thumb.clone());
+    Some(json!({
+        "index": index,
+        "title": track.title,
+        "artist": track.artist,
+        "album": track.album,
+        "path": track.path,
+        "cover": cover,
+    }))
+}
+
 /// 启动：先把上次的曲库缓存摆上（几千首也秒开），再按偏好决定要不要重扫、要不要续播。
 pub fn startup(win: &WebviewWindow) {
-    let cached = load_cache();
-    if !cached.is_empty() {
-        let idx = 0;
-        mark(&format!("曲库缓存载入 {} 首", cached.len()));
-        *QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = (cached.clone(), idx);
-        *LIB.lock().unwrap_or_else(|e| e.into_inner()) = cached;
+    if warm_cache() {
         push_library(win);
         push_queue(win);
         resume(win);

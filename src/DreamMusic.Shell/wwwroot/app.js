@@ -1633,6 +1633,22 @@ if (host) {
   renderProgress();
 }
 
+/* 宿主在开窗前已预载曲库和续播曲目，把封面放进初始化脚本：
+   页面第一帧直接贴歌手的图，不用先闪一下纸飞机占位再等 track 消息回来 */
+{
+  const boot = window.__DMBoot;
+  if (boot && boot.path && !state.track) {
+    state.index = Number.isFinite(boot.index) ? boot.index : -1;
+    state.track = {
+      title: boot.title || '',
+      artist: boot.artist || '',
+      album: boot.album || '',
+      path: boot.path,
+    };
+    applyCoverArt(boot.cover || null);
+    renderTrack();
+  }
+}
 if (!state.track) { setCover(el.heroCover, null); setCover(el.npCover, null); }
 renderProgress();
 

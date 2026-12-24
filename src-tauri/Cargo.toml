@@ -1,6 +1,6 @@
 [package]
 name = "dreammusic"
-version = "0.1.12"
+version = "0.1.13"
 edition = "2021"
 description = "梦之音乐 —— Rust 宿主（界面沿用原 wwwroot，不做改动）"
 
