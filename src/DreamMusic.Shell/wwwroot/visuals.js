@@ -373,11 +373,10 @@
     if (np) np.dataset.disc = disc;
   }
 
-  /* ---------- 封面模糊：轮询当前封面 ---------- */
+  /* ---------- 封面模糊：跟随当前封面（切歌时由 app.js 直接推送，不再轮询） ---------- */
   var lastCover = null;
-  function syncCover() {
-    var cov = null;
-    try { cov = state && state.cover; } catch (e) {}
+  function applyCover(cov) {
+    cov = cov || null;
     if (cov === lastCover) return;
     lastCover = cov;
     var b = document.body;
@@ -389,7 +388,11 @@
       b.dataset.bgcover = '0';
     }
   }
-  setInterval(syncCover, 700);
+  function syncCover() {
+    var cov = null;
+    try { cov = state && state.cover; } catch (e) {}
+    applyCover(cov);
+  }
 
   /* ---------- 设置页区块 ---------- */
   function markCards() {
@@ -832,6 +835,7 @@
     refresh: refresh,
     /* 只重画背景两层色（换封面时用），不回调强调轨，免得绕成圈 */
     refreshBg: function () { applyBgColors(); },
+    setCover: applyCover,
     setBg: function (id) { st.bg = id; write(K.bg, id); applyBg(); },
     setPalette: function (id) { st.pal = id; write(K.pal, id); st.src = id ? 'preset' : 'theme'; write(K.src, st.src); refresh(); },
     /* 手动切明暗：写覆盖位，只要背景来源不变就一直听它 */

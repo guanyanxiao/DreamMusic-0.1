@@ -97,6 +97,7 @@ pub fn set(app: &AppHandle, on: bool) {
     if on {
         if let Some(main) = app.get_webview_window("main") {
             let _ = main.hide();
+            crate::set_main_perf(&main, true);
         }
         if let Ok(hwnd) = w.hwnd() {
             // tao 建窗时会重写扩展样式，建窗阶段加的会被冲掉，显示前再补一次
@@ -119,6 +120,7 @@ pub fn restore(app: &AppHandle) {
         let _ = main.show();
         let _ = main.unminimize();
         let _ = main.set_focus();
+        crate::set_main_perf(&main, false);
     }
 }
 

@@ -31,6 +31,7 @@
   var frameFns = [];
   var frameOn = false;
   var frameLast = 0;
+  var frameRaf = 0, frameTimer = 0;
   var frameDts = [];        // 最近 60 帧耗时
   var downSince = 0, upSince = 0;
 
@@ -61,28 +62,80 @@
     frameDts.length = 0;
   }
 
+  function frameWanted() {
+    if (document.hidden || document.body.classList.contains('perf-lite')) return false;
+    for (var i = 0; i < frameFns.length; i++) {
+      var f = frameFns[i];
+      if (!f.active || f.active()) return true;
+    }
+    return false;
+  }
+
+  function frameCancel() {
+    if (frameRaf) { cancelAnimationFrame(frameRaf); frameRaf = 0; }
+    if (frameTimer) { clearTimeout(frameTimer); frameTimer = 0; }
+  }
+
+  function frameStop() {
+    frameCancel();
+    frameOn = false;
+    frameLast = 0;
+  }
+
+  function frameSchedule() {
+    var b = document.body;
+    if (b.classList.contains('perf-eco')) {
+      frameTimer = setTimeout(function () { frameTimer = 0; frameRun(performance.now()); }, 50);
+    } else {
+      frameRaf = requestAnimationFrame(frameRun);
+    }
+  }
+
   function frameRun(ts) {
-    if (document.hidden || !frameFns.length) { frameOn = false; frameLast = 0; return; }
+    frameRaf = 0;
+    if (typeof ts !== 'number') ts = performance.now();
+    if (!frameWanted()) { frameOn = false; frameLast = 0; return; }
     var dt = frameLast ? ts - frameLast : 16;
     frameLast = ts;
-    for (var i = 0; i < frameFns.length; i++) frameFns[i]();
+    for (var i = 0; i < frameFns.length; i++) {
+      var f = frameFns[i];
+      if (!f.active || f.active()) f.fn();
+    }
     frameWatch(dt);
-    var b = document.body;
-    if (b.classList.contains('perf-lite') || b.classList.contains('perf-eco')) setTimeout(frameRun, 50);
-    else requestAnimationFrame(frameRun);
+    if (!frameWanted()) { frameOn = false; frameLast = 0; return; }
+    frameSchedule();
   }
+
   function frameStart() {
-    if (!frameOn && !document.hidden && frameFns.length) { frameOn = true; requestAnimationFrame(frameRun); }
+    if (frameOn || !frameWanted()) return;
+    frameOn = true;
+    frameLast = 0;
+    frameSchedule();
   }
-  window.DMFrameLoop = function (fn) {
-    frameFns.push(fn);
+
+  /* 事件驱动的单次补画：暂停、拖动跳转、切页时让可见面板立刻更新一帧 */
+  function frameWake() {
+    if (document.hidden || document.body.classList.contains('perf-lite')) return;
+    for (var i = 0; i < frameFns.length; i++) frameFns[i].fn();
+    frameStart();
+  }
+
+  window.DMFrameLoop = function (fn, active) {
+    var item = { fn: fn, active: active || null };
+    frameFns.push(item);
     frameStart();
     return function () {
-      var i = frameFns.indexOf(fn);
+      var i = frameFns.indexOf(item);
       if (i >= 0) frameFns.splice(i, 1);
     };
   };
-  document.addEventListener('visibilitychange', frameStart);
+  window.DMFrameKick = frameStart;
+  window.DMFrameWake = frameWake;
+  window.DMFrameStop = frameStop;
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) frameStop();
+    else frameWake();
+  });
 
   /* ------------------------------------------------------------------
      LRC 解析
@@ -684,6 +737,12 @@
     paintList();
     curIdx = -1;
     if (isOpen) sync(posMs(), true);
+    try { if (window.DMFrameWake) window.DMFrameWake(); } catch (e) {}
+  }
+
+  function isPlayingNow() {
+    try { return !!(typeof state === 'object' && state && (state.playing || state.isPlaying)); }
+    catch (e) { return false; }
   }
 
   /* ------------------------------------------------------------------
@@ -713,6 +772,7 @@
       requestLyric(t);
     }
     sync(posMs(), true);
+    els.root.classList.toggle('is-playing', isPlayingNow());
 
     if (timer) timer();
     timer = window.DMFrameLoop(function () {
@@ -722,10 +782,8 @@
       var tt = track();
       setHeader(tt);
       sync(posMs());
-      var playing = false;
-      try { playing = !!(typeof state === 'object' && state && (state.playing || state.isPlaying)); } catch (e) {}
-      els.root.classList.toggle('is-playing', playing);
-    });
+      els.root.classList.toggle('is-playing', isPlayingNow());
+    }, function () { return isOpen && isPlayingNow(); });
   }
 
   function close() {
@@ -734,6 +792,7 @@
     els.root.classList.remove('is-open');
     document.body.style.overflow = '';
     if (timer) { timer(); timer = null; }
+    try { if (window.DMFrameWake) window.DMFrameWake(); } catch (e) {}
   }
 
   /* ------------------------------------------------------------------

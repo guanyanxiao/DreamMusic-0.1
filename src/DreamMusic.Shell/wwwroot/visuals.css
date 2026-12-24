@@ -76,9 +76,14 @@ body:not([data-profile="clear"]):not([data-bgimg="1"])[data-bgmode="aurora"] .ap
   overflow: hidden;
   pointer-events: none;
   opacity: 0;
+  visibility: hidden;
+  transition: opacity 480ms ease, visibility 0s linear 480ms;
+}
+body:not([data-profile="clear"])[data-bgmode="aurora"] #bgAur {
+  opacity: 1;
+  visibility: visible;
   transition: opacity 480ms ease;
 }
-body:not([data-profile="clear"])[data-bgmode="aurora"] #bgAur { opacity: 1; }
 
 #bgAur i {
   position: absolute;
@@ -106,6 +111,10 @@ body:not([data-profile="clear"])[data-bgmode="aurora"] #bgAur { opacity: 1; }
   background: color-mix(in oklab, var(--theme-accent) 30%, #ffffff 8%);
   animation: aurC 30s ease-in-out infinite alternate;
 }
+/* 每条动画的 animation 简写会把 play-state 顺手重置成 running，
+   这里用更高权重压回 paused；开极光时下面那条权重更高，再放开 */
+body #bgAur i:nth-child(n) { animation-play-state: paused; }
+body:not([data-profile="clear"])[data-bgmode="aurora"] #bgAur i { animation-play-state: running; }
 body.light #bgAur i { mix-blend-mode: multiply; opacity: 0.32; }
 
 @keyframes aurA {

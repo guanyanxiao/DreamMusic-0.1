@@ -76,6 +76,8 @@ function armSeek(ms, preview) {
   s.positionMs = ms;
   s.clockBase = ms;
   s.clockAt = performance.now();
+  /* 暂停时帧循环已停：拖动预览也要立刻让歌词跟到落点 */
+  try { if (window.DMFrameWake) window.DMFrameWake(); } catch (e) {}
   if (preview) return;
   s.sid++;
   /* 暂停态没有声音要对齐，落点就是真相，不必等回执 */
@@ -296,6 +298,8 @@ function setCover(node, dataUri) {
 let lastCover = null;
 function applyCoverArt(dataUri) {
   lastCover = dataUri;
+  state.cover = dataUri || null;
+  try { if (window.DMVisual && DMVisual.setCover) DMVisual.setCover(state.cover); } catch (e) {}
   // 这首歌没封面：别拿上一首的颜色继续顶着，立刻退回主题色
   if (!dataUri) {
     coverAccent = null;
@@ -1042,14 +1046,14 @@ function createSnake(c) {
     try {
       draw(dt);
     } catch (e) { /* 画崩了也不能把整条进度冻死，下一帧继续 */ }
-    /* 只要还在播、在拖、或者浪还没摊平，就继续跑；全都静止了就停掉 rAF 省电 */
-    if (WAVE_MODE() && (state.playing || head != null || env > 0.02)) {
+    /* 只要还在播、在拖、或者浪还没摊平，就继续跑；全都静止或这条轨当前不可见就停掉 rAF 省电 */
+    if (WAVE_MODE() && c.offsetParent && (state.playing || head != null || env > 0.02)) {
       raf = requestAnimationFrame(loop);
     }
   }
 
   function kick() {
-    if (!WAVE_MODE() || raf) return;
+    if (!WAVE_MODE() || raf || !c.offsetParent || document.body.classList.contains('perf-lite')) return;
     last = performance.now();
     raf = requestAnimationFrame(loop);
   }
@@ -1084,6 +1088,7 @@ const npSnake = createSnake(el.npSnake);
 const kickSnakes = () => { snake?.kick(); npSnake?.kick(); };
 
 function renderProgress() {
+  if (document.body.classList.contains('perf-lite')) return;
   const ratio = state.durationMs > 0 ? Math.min(1, state.positionMs / state.durationMs) : 0;
   el.played.style.width = `${ratio * 100}%`;
   kickSnakes();
@@ -1100,18 +1105,33 @@ function setPlaying(on) {
   el.body.classList.toggle('is-playing', on);
   if (state.track) el.ctaLabel.textContent = on ? '暂停' : '继续';
   kickSnakes();   // 播放/暂停切换时让波浪立刻起浪或摊平
+  /* 歌词帧循环按需启停：播放时唤醒，暂停时补画最后一帧（摘掉 is-playing）后自然停下 */
+  try {
+    if (on) { if (window.DMFrameKick) window.DMFrameKick(); }
+    else if (window.DMFrameWake) window.DMFrameWake();
+  } catch (e) {}
 }
 
 /* ---------------- 进度波浪 ---------------- */
 
+let waveW = 0, waveH = 0, waveDpr = 0;
 function drawWave() {
+  if (document.body.classList.contains('perf-lite')) return;
+  if (document.body.dataset.seekfx === 'wave') return;   // 蛇形进度接管时静态波浪隐藏
   const c = el.wave;
   const rect = c.getBoundingClientRect();
-  if (!rect.width) return;
+  if (!rect.width || !rect.height) return;
   const dpr = window.devicePixelRatio || 1;
-  c.width = Math.round(rect.width * dpr);
-  c.height = Math.round(rect.height * dpr);
+  const bw = Math.round(rect.width * dpr), bh = Math.round(rect.height * dpr);
   const ctx = c.getContext('2d');
+  /* 只有尺寸/DPI 真变了才重设画布尺寸：每 250ms 重设会不断重建位图 */
+  if (bw !== waveW || bh !== waveH || dpr !== waveDpr) {
+    c.width = bw;
+    c.height = bh;
+    waveW = bw;
+    waveH = bh;
+    waveDpr = dpr;
+  }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, rect.width, rect.height);
 
@@ -1301,8 +1321,15 @@ if (host) {
            这里只负责挂类名，并把进度条引擎叫醒一次（恢复时要立刻重画，不能等下一帧数据） */
         const lite = !!m.on;
         document.body.classList.toggle('perf-lite', lite);
-        if (lite) document.body.dataset.perfLite = 'on';
-        else delete document.body.dataset.perfLite;
+        if (lite) {
+          document.body.dataset.perfLite = 'on';
+          try { if (window.DMFrameStop) window.DMFrameStop(); } catch (e) {}
+        } else {
+          delete document.body.dataset.perfLite;
+          /* 隐藏期间跳过了进度 DOM 更新：摘掉省电档后先按当前状态补画一次 */
+          renderProgress();
+          try { if (window.DMFrameWake) window.DMFrameWake(); } catch (e) {}
+        }
         kickSnakes();
         break;
       }
@@ -1314,6 +1341,7 @@ if (host) {
         renderProgress();
         notePlayed(state.track);
         syncLyricOffset();
+        try { if (window.DMFrameWake) window.DMFrameWake(); } catch (e) {}
         break;
       case 'state':
         state.playing = !!m.playing;
@@ -1344,6 +1372,7 @@ if (host) {
         if (state.ackedSid < state.sid) state.ackedSid = state.sid;
         /* 正在拖进度条时，别用宿主回推的位置盖掉手指的位置——一盖歌词就"跳回去"，
            看着像跟不上。松手后自然接管。 */
+        const prevPos = state.positionMs, prevDur = state.durationMs, prevPlaying = state.playing;
         state.durationMs = m.durationMs;
         if (typeof m.rate === 'number') state.rate = m.rate;
         if (!dragging && !npDragging) {
@@ -1351,7 +1380,8 @@ if (host) {
           if (m.playing === false) state.playing = false;
           else if (m.playing === true) state.playing = true;
           window.DMClockApply(m.positionMs);
-          renderProgress();
+          /* 暂停时宿主仍按节拍推同一个位置：没变就不重绘，别白白踢起波浪 rAF */
+          if (prevPos !== state.positionMs || prevDur !== state.durationMs || prevPlaying !== state.playing) renderProgress();
         }
         break;
       case 'error':
@@ -1989,6 +2019,8 @@ function paintView(view) {
   }
   $('#btnBack').classList.toggle('is-on', viewPos > 0);
   $('#btnFwd').classList.toggle('is-on', viewPos < viewStack.length - 1);
+  /* 首页/播放页歌词按可见性启停：切回首页时补画一帧并按需重启 */
+  try { if (window.DMFrameWake) window.DMFrameWake(); } catch (e) {}
 }
 
 /* 外观参数改完要让设置页重画（卡片选中态、滑杆位置、入口显隐都变了）
@@ -2239,10 +2271,15 @@ function openNp() {
   if (!state.track) return;
   npView.hidden = false;
   syncNowPlaying();
+  /* 打开播放页时歌词/频谱此前可能处于停止态，立即补画并按需重启 */
+  try { if (window.DMFrameWake) window.DMFrameWake(); } catch (e) {}
   /* 这一页刚显示出来，canvas 之前量到的是 0×0，进场后重算一次尺寸再起浪 */
   requestAnimationFrame(() => { npSnake?.refresh(); });
 }
-function closeNp() { npView.hidden = true; }
+function closeNp() {
+  npView.hidden = true;
+  try { if (window.DMFrameWake) window.DMFrameWake(); } catch (e) {}
+}
 
 /* 点播放栏左侧那块（封面 + 歌名）：行为交给设置里的「点击封面时」三选一 */
 $('#btnNowPlaying').addEventListener('click', (e) => {
@@ -2931,6 +2968,7 @@ renderTrack = function () {
 };
 const _renderProgress = renderProgress;
 renderProgress = function () {
+  if (document.body.classList.contains('perf-lite')) return;
   _renderProgress();
   if (!npView.hidden) {
     const ratio = state.durationMs > 0 ? Math.min(1, state.positionMs / state.durationMs) : 0;

@@ -31,7 +31,27 @@ mod tray;
 mod winassoc;
 mod winsize;
 
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+
+static MAIN_LITE: AtomicBool = AtomicBool::new(false);
+static MAIN_LITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 主窗口最小化/隐藏时通知前端切到省电档，恢复时摘掉（同状态不重复发）。
+/// 加锁保证「改状态 + 发通知」的先后顺序，多线程同时切不会把旧通知发在后面。
+pub fn set_main_perf(win: &tauri::WebviewWindow, lite: bool) {
+    let _guard = MAIN_LITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if MAIN_LITE.swap(lite, Ordering::AcqRel) == lite {
+        return;
+    }
+    let _ = win.emit("dm://msg", serde_json::json!({ "type": "perf", "on": lite }));
+}
+
+/// 窗口尺寸/焦点变化后按实际可见性校一次省电档（任务栏最小化/还原不会走 hide/show）。
+fn sync_main_perf(win: &tauri::WebviewWindow) {
+    let lite = !win.is_visible().unwrap_or(false) || win.is_minimized().unwrap_or(false);
+    set_main_perf(win, lite);
+}
 
 fn main() {
     // 必须赶在 SMTC 创建前绑定进程 AUMID 与显示名（媒体卡片标题来源）。
@@ -84,13 +104,18 @@ fn main() {
             tray::init(win.app_handle())?;
             // 点 × 要不要真退，看偏好；不要真退就藏起来，进程和播放都留着
             let w = win.clone();
-            win.on_window_event(move |event| {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            win.on_window_event(move |event| match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
                     if crate::prefs::get().close_to_tray {
                         api.prevent_close();
                         let _ = w.hide();
+                        set_main_perf(&w, true);
                     }
                 }
+                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_) => {
+                    sync_main_perf(&w);
+                }
+                _ => {}
             });
             // 系统媒体会话：让 Windows 的媒体键、媒体卡片、锁屏认得这个播放器
             if let Ok(hwnd) = win.hwnd() {

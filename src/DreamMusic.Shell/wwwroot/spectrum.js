@@ -19,6 +19,13 @@
   var GMAX = 0.05;
   var raf = 0;
   var dpr = 1, W = 0, H = 0;
+  var np = null;
+  function npShown() { return !!(np && !np.hidden); }
+  function hasEnergy() {
+    for (var i = 0; i < DATA; i++) if (cur[i] > 0.002 || peak[i] > 0.01) return true;
+    return false;
+  }
+  function wantsFrame() { return npShown() && (live || hasEnergy()); }
 
   var cfg = { mode: 'bars', bars: 48, scale: 1, color: 'theme' };
   try {
@@ -67,12 +74,16 @@
   }
 
   function resize() {
+    if (!npShown()) return;
     var r = cv.getBoundingClientRect();
     dpr = Math.min(2, window.devicePixelRatio || 1);
     W = Math.max(1, Math.round(r.width));
     H = Math.max(1, Math.round(r.height));
-    cv.width = Math.round(W * dpr);
-    cv.height = Math.round(H * dpr);
+    var bw = Math.round(W * dpr), bh = Math.round(H * dpr);
+    if (cv.width !== bw || cv.height !== bh) {
+      cv.width = bw;
+      cv.height = bh;
+    }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
@@ -179,11 +190,13 @@
 
   var specSkip = false;
   function frame() {
-    /* 省电档：主窗口收起来了，频谱没人看，彻底停掉 rAF，回来时 start() 会重新拉起来 */
-    if (document.body.classList.contains('perf-lite')) { raf = 0; return; }
-    raf = requestAnimationFrame(frame);
-    /* 自动降档/省电分级：隔帧画，频谱帧率减半 */
-    if (document.body.classList.contains('perf-down') || document.body.classList.contains('perf-eco')) {
+    raf = 0;
+    /* 省电档/播放页隐藏：彻底停掉 rAF，打开播放页或恢复时 start() 会重新拉起 */
+    if (document.body.classList.contains('perf-lite') || !npShown()) return;
+    var keep = wantsFrame();
+    if (keep) raf = requestAnimationFrame(frame);
+    /* 自动降档/省电分级：隔帧画，频谱帧率减半（只留给还会继续跑的帧） */
+    if (keep && (document.body.classList.contains('perf-down') || document.body.classList.contains('perf-eco'))) {
       specSkip = !specSkip;
       if (specSkip) return;
     }
@@ -212,7 +225,11 @@
     else drawBars(n, acc, cfg.mode === 'dense');
   }
 
-  function start() { if (!raf) raf = requestAnimationFrame(frame); }
+  function stop() { if (raf) { cancelAnimationFrame(raf); raf = 0; } }
+  function start() {
+    if (raf || !npShown() || document.body.classList.contains('perf-lite')) return;
+    raf = requestAnimationFrame(frame);
+  }
 
   window.addEventListener('resize', resize);
 
@@ -220,8 +237,12 @@
     if (window.chrome && chrome.webview) {
       chrome.webview.addEventListener('message', function (e) {
         var m = e.data;
-        /* 省电档解除：窗口回来了，先把画布转起来（暂停状态下也要有静止的柱形） */
-        if (m && m.type === 'perf') { if (!m.on) start(); return; }
+        /* 省电档：隐藏时停、恢复时先量尺寸再启动；暂停状态也会先画一帧静止基线 */
+        if (m && m.type === 'perf') {
+          if (m.on) stop();
+          else { resize(); start(); }
+          return;
+        }
         if (!m || m.type !== 'spectrum') return;
         if (m.on === false) { live = false; return; }
         live = true;
@@ -245,10 +266,11 @@
     }
   } catch (err) {}
 
-  var np = document.getElementById('nowPlaying');
+  np = document.getElementById('nowPlaying');
   if (np && window.MutationObserver) {
     new MutationObserver(function () {
       if (!np.hidden) { resize(); start(); }
+      else stop();
     }).observe(np, { attributes: true, attributeFilter: ['hidden', 'data-npmode'] });
   }
 

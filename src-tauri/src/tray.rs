@@ -13,6 +13,7 @@ fn show_main(app: &AppHandle) {
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
+        crate::set_main_perf(&win, false);
     }
 }
 

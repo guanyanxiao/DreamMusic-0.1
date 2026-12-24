@@ -313,10 +313,12 @@ pub fn start(win: WebviewWindow) {
         let mut edges = band_edges(44100.0);
         let mut edges_rate = 44100f32;
         loop {
-            // 隐藏/最小化按 400ms 慢跑；可见但暂停时保持 30fps 空轮询（只读索引，不算 FFT），
-            // 恢复播放最多等一帧而不是 400ms。
+            // 隐藏/最小化按 400ms 慢跑；可见但暂停（quiet）时降到 100ms 轮询，不空烧 30fps；
+            // 恢复播放最多等 100ms，而不是把整段分析线程一直叫醒 30 次/秒。
             std::thread::sleep(if hidden {
                 Duration::from_millis(400)
+            } else if quiet {
+                Duration::from_millis(100)
             } else {
                 Duration::from_millis(33)
             });

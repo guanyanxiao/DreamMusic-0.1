@@ -229,6 +229,7 @@ fn minimize(win: &tauri::WebviewWindow) {
         unsafe {
             ShowWindow(hwnd.0 as isize, SW_MINIMIZE);
         }
+        crate::set_main_perf(win, true);
     }
 }
 

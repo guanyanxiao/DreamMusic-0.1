@@ -632,6 +632,7 @@
     clampUser();
     userUntil = Date.now() + 6000;
     recenter();
+    try { if (window.DMFrameKick) window.DMFrameKick(); } catch (e) {}
   }
 
   function seekLine(i) {
@@ -687,6 +688,7 @@
       clampUser();
       userUntil = Date.now() + 4000;
       recenter();
+      try { if (window.DMFrameKick) window.DMFrameKick(); } catch (e) {}
     });
     function up() { down = false; if (moved) userUntil = Date.now() + 4000; }
     box.addEventListener('pointerup', up);
@@ -697,7 +699,13 @@
     }, true);
   })();
 
-  window.DMFrameLoop(paint);
+  function npWantsFrame() {
+    if (view.hidden) return false;
+    if (isPlaying()) return true;
+    return userOff !== 0;
+  }
+
+  window.DMFrameLoop(paint, npWantsFrame);
 
   /* 播放页自己的字体下拉：宿主发来过一次字体表就填上 */
   try {
@@ -845,12 +853,25 @@
     if (art.style.width !== s + 'px') art.style.width = s + 'px';
     if (art.style.height !== s + 'px') art.style.height = s + 'px';
   }
-  window.addEventListener('resize', syncArtSize);
-  /* 不用 ResizeObserver：写尺寸会引起祖先尺寸变化，会触发 loop warning */
-  setInterval(syncArtSize, 500);
-  window.addEventListener('load', syncArtSize);
+  var artTimer = 0;
+  function syncArtTimer() {
+    if (view.hidden) {
+      if (artTimer) { clearInterval(artTimer); artTimer = 0; }
+      return;
+    }
+    syncArtSize();
+    if (!artTimer) artTimer = setInterval(syncArtSize, 500);
+  }
+  window.addEventListener('resize', function () { if (!view.hidden) syncArtSize(); });
+  /* 不用 ResizeObserver：写尺寸会引起祖先尺寸变化，会触发 loop warning；
+     隐藏时停掉 500ms 定时器，打开播放页再按需启动 */
+  try {
+    new MutationObserver(syncArtTimer).observe(view, { attributes: true, attributeFilter: ['hidden'] });
+  } catch (e) {}
+  window.addEventListener('load', syncArtTimer);
   setTimeout(syncArtSize, 60);
   setTimeout(syncArtSize, 700);
+  syncArtTimer();
 
   window.DMNpLyric = {
     applyMode: applyMode,

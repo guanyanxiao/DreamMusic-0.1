@@ -130,8 +130,23 @@
     else row.classList.remove('is-long');
   }
 
+  function pageShown() {
+    var page = document.getElementById('pageHome');
+    if (!page || page.hidden) return false;
+    var np = document.getElementById('nowPlaying');
+    if (np && !np.hidden) return false;
+    var stage = document.getElementById('lyricStage');
+    return !(stage && stage.classList.contains('is-open'));
+  }
+
+  function wantsFrame() {
+    if (!pageShown()) return false;
+    try { return !!(typeof state === 'object' && state && state.playing); } catch (e) { return false; }
+  }
+
   function paint() {
     if (!box || !list) return;
+    if (!pageShown()) return;
     /* 省电档：主窗口收起来了，首页歌词这一列不用跟着时间重排 */
     if (document.body.classList.contains('perf-lite')) return;
     var L = window.Lyrics;
@@ -192,7 +207,7 @@
     list = document.getElementById('hlyricList');
     if (!box || !list) return;
 
-    window.DMFrameLoop(paint);
+    window.DMFrameLoop(paint, wantsFrame);
     paint();
 
     /* 窗口改宽改窄、切换歌词对齐，可用宽度都变了，要重新量一遍字号 */
