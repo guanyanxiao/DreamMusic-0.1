@@ -3021,7 +3021,10 @@ state.library = state.library || [];
 const safe = (s) => String(s ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-const lib = () => (state.library.length ? state.library : state.items);
+/* 函数声明会被提升：启动首帧补封面时 state.library 还没回灌也能直接调用 */
+function lib() {
+  return state.library.length ? state.library : state.items;
+}
 const artistOf = (t) => (t.artist || '未知艺人').split(/[\/、,&]/)[0].trim() || '未知艺人';
 const initial = (name) => (name || '?').trim().charAt(0).toUpperCase();
 
