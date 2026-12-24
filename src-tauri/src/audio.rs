@@ -660,6 +660,14 @@ pub fn is_playing() -> bool {
     guard.as_ref().is_some_and(|e| e.playing)
 }
 
+/// 整页重载（设置复位 / 导入预设）后把当前曲目和播放态补回前端。
+pub fn resync(win: &WebviewWindow) {
+    if let Some(e) = ENG.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        push_track(win, e);
+        push(win, state_json(e));
+    }
+}
+
 fn state_json(e: &Eng) -> Value {
     json!({
         "type": "state",

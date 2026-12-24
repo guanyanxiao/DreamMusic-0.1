@@ -355,6 +355,8 @@ pub fn ready(win: &WebviewWindow) {
     crate::winassoc::push_state(win);
     crate::stats::push(win);
     push_library(win);
+    push_queue(win);
+    crate::audio::resync(win);
     mark("ready 回灌曲库完成");
     RESUME_READY.store(true, Ordering::SeqCst);
     resume(win);
