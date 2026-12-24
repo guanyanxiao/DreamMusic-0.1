@@ -54,9 +54,25 @@
     if (inp) inp.value = p.rgb;
   }
 
+  var pending = null;
+  var flushTimer = 0;
+
+  function flush() {
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = 0;
+    }
+    if (!pending) return Promise.resolve();
+    var patch = pending;
+    pending = null;
+    return invoke('lyric_style', { value: patch }).catch(function () { });
+  }
+
   function apply(patch) {
     Object.assign(st, patch);
-    invoke('lyric_style', { value: patch }).catch(function () { });
+    /* 滑块连续 input 合并成短窗口一次 invoke，避免每条事件同步落盘/重排 */
+    pending = Object.assign(pending || {}, patch);
+    if (!flushTimer) flushTimer = setTimeout(flush, 30);
   }
 
   function sync() {
@@ -121,12 +137,16 @@
     $('#cbWord').addEventListener('change', function () { apply({ wordHighlight: this.checked }); });
 
     $('#btnReset').addEventListener('click', function () {
+      if (flushTimer) { clearTimeout(flushTimer); flushTimer = 0; }
+      pending = null;
       invoke('lyric_style', { value: DEFAULTS }).then(function (next) {
         st = next; sync();
       }).catch(function () { });
     });
     $('#btnDone').addEventListener('click', function () {
-      invoke('lyric_settings_close').catch(function () { });
+      flush().then(function () {
+        invoke('lyric_settings_close').catch(function () { });
+      });
     });
   }
 

@@ -29,6 +29,8 @@ use tauri::{Emitter, WebviewWindow};
 static CACHE: LazyLock<Mutex<HashMap<String, (String, String, u64)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 缓存内容每次变化（写入/清空）递增，供桌面歌词同路径时判断是否要重载。
+static CACHE_VER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// 来源顺序；设置页一改就覆盖（前端自己持久化，启动 1.2 秒后会同步一次）。
 static ORDER: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(default_order()));
@@ -257,6 +259,11 @@ fn memorize(path: &str, text: &str, src: &str) {
     }
     let t = TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     c.insert(path.to_string(), (text.to_string(), src.to_string(), t));
+    CACHE_VER.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
+
+pub fn cache_version() -> u64 {
+    CACHE_VER.load(std::sync::atomic::Ordering::Acquire)
 }
 
 fn emit_lyric(win: &WebviewWindow, path: &str, text: &str, src: &str) {
@@ -364,6 +371,7 @@ pub fn set_order(win: &WebviewWindow, msg: &Value) {
     ASKED.lock().unwrap_or_else(|e| e.into_inner()).clear();
     NET.lock().unwrap_or_else(|e| e.into_inner()).clear();
     CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    CACHE_VER.fetch_add(1, std::sync::atomic::Ordering::Release);
     if let Some(p) = crate::audio::current_path() {
         push(win, &p);
     }

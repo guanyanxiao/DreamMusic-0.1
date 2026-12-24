@@ -641,6 +641,19 @@ pub fn snapshot() -> Option<(String, String, bool, u64, u64)> {
     })
 }
 
+/// 桌面歌词用：一次加锁取齐歌名、播放态、进度、路径，避免每 40ms 两次锁 ENG。
+pub fn lyric_snapshot() -> Option<(String, bool, u64, String)> {
+    let guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().map(|e| {
+        (
+            e.track.title.clone(),
+            e.playing,
+            pos_ms(e),
+            e.track.path.clone(),
+        )
+    })
+}
+
 /// 当前是不是真在出声（防睡眠要用）
 pub fn is_playing() -> bool {
     let guard = ENG.lock().unwrap_or_else(|e| e.into_inner());
