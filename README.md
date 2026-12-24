@@ -32,8 +32,9 @@ cargo run --manifest-path src-tauri/Cargo.toml
 cargo build --release --manifest-path src-tauri/Cargo.toml
 ```
 
-产物是**单个 exe**：`src-tauri/target/release/dreammusic.exe`（界面资源在编译期就嵌进 exe，
-旁边不需要放 `wwwroot` 目录）。双击即启动。
+产物是 `src-tauri/target/release/dreammusic.exe`，以及它旁边的两个运行时 DLL：
+`audiodec_ffi.dll`、`WebView2Loader.dll`（`build.rs` 会自动复制）。界面资源在编译期嵌进 exe，
+不需要 `wwwroot` 目录；发布时 exe 和这两个 DLL 要放在一起。
 
 安装包用 `installer/DreamMusic.iss` 编译：
 

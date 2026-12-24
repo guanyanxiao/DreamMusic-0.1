@@ -102,8 +102,10 @@ Type: files; Name: "{app}\DreamMusic*.exe"
 Type: files; Name: "{app}\createdump.exe"
 
 [Files]
-; 主程序：cargo 编出来的单个 exe，界面资源已经嵌在里面，没有附属文件
+; 主程序与运行时 DLL：界面资源已嵌进 exe，但音频解码和 WebView2 加载器仍需随包携带
 Source: "{#PublishDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PublishDir}\audiodec_ffi.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PublishDir}\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PublishDir}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 ; WebView2 引导器：仅在检测到运行时缺失时才解压到临时目录，装完即删
 Source: "{#RedistDir}\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: InstallWebView2

@@ -40,6 +40,8 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path publish/win | Out-Null
           Copy-Item 'src-tauri/target/release/dreammusic.exe' 'publish/win/梦之音乐.exe' -Force
+          Copy-Item 'src-tauri/target/release/audiodec_ffi.dll' 'publish/win/audiodec_ffi.dll' -Force
+          Copy-Item 'src-tauri/target/release/WebView2Loader.dll' 'publish/win/WebView2Loader.dll' -Force
           Copy-Item 'THIRD-PARTY-NOTICES.txt' 'publish/win/THIRD-PARTY-NOTICES.txt' -Force
           Get-ChildItem publish/win | ForEach-Object { "$($_.Name)  $([math]::Round($_.Length/1MB,2)) MB" }
 
@@ -126,6 +128,8 @@ jobs:
           files: |
             installer/output/*.exe
             publish/win/梦之音乐.exe
+            publish/win/audiodec_ffi.dll
+            publish/win/WebView2Loader.dll
           name: 梦之音乐 ${{ github.ref_name }}
           body: |
             梦之音乐（DreamMusic）${{ github.ref_name }} 安装包（Rust + Tauri 2 内核）。
@@ -141,7 +145,7 @@ jobs:
             - 桌面快捷方式、开始菜单项可选（默认都建）
             - 不需要 .NET 运行时；只在缺 WebView2 时调用微软官方引导器安装（需联网 1-3 分钟）
             - 覆盖安装即当修复用：安装前自动结束正在运行的旧版（含 WebView2 子进程），并清掉旧 C# 版残留的 wwwroot / runtimes / dll
-            - 不想装：附件里的 `梦之音乐.exe` 是免安装单体，丢到任意目录双击即可（系统需已有 WebView2）
+            - 不想装：附件里的 `梦之音乐.exe` 需与同目录 `audiodec_ffi.dll`、`WebView2Loader.dll` 一起复制到任意目录双击（系统需已有 WebView2）
 
             **卸载**
             - 卸载前同样先结束进程树；清安装目录、快捷方式、音频文件关联与「打开方式」登记、开机自启动项、旧版临时日志
