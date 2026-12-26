@@ -29,6 +29,16 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: 缓存 cargo 构建
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: 回归门禁（单元测试）
+        # 只跑 lib 内单元测试：tests/audiodec_abi.rs 需要 audiodec_ffi 的 import lib，
+        # 仓库里没提供，接进 CI 会直接链接失败，待补 .lib 后再放开。
+        run: cargo test --lib --manifest-path src-tauri/Cargo.toml
+
       - name: cargo build (release, win-x64)
         run: |
           cargo build --release --manifest-path src-tauri/Cargo.toml
@@ -130,6 +140,7 @@ jobs:
             publish/win/梦之音乐.exe
             publish/win/audiodec_ffi.dll
             publish/win/WebView2Loader.dll
+            publish/win/THIRD-PARTY-NOTICES.txt
           name: 梦之音乐 ${{ github.ref_name }}
           body: |
             梦之音乐（DreamMusic）${{ github.ref_name }} 安装包（Rust + Tauri 2 内核）。

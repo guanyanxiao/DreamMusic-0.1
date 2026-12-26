@@ -78,8 +78,8 @@ fn from_tag(path: &str) -> Option<String> {
         if val.is_empty() {
             continue;
         }
-        let synced = val.contains("[00:");
-        if best.as_ref().is_none_or(|b| synced && !b.contains("[00:")) {
+        let synced = has_timestamp(&val);
+        if best.as_ref().is_none_or(|b| synced && !has_timestamp(b)) {
             best = Some(val);
         }
     }
@@ -120,6 +120,22 @@ fn raw_vorbis_lyric(path: &str) -> Option<String> {
     None
 }
 
+/// 只认 `[mm:ss` 这个形状，不认死 `[00:`——首句超过一分钟的歌是 `[01:05.00]`。
+fn has_timestamp(s: &str) -> bool {
+    let b = s.as_bytes();
+    (0..b.len()).any(|i| {
+        if b[i] != b'[' {
+            return false;
+        }
+        let mut j = i + 1;
+        let start = j;
+        while j < b.len() && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        j > start && j < b.len() && b[j] == b':'
+    })
+}
+
 /// Vorbis 注释块：小端 u32 的 vendor 长度 + vendor + u32 条目数 + 每条 `KEY=value`。
 fn pick_lyric_field(body: &[u8]) -> Option<String> {
     let rd = |p: usize| -> Option<u32> {
@@ -145,8 +161,8 @@ fn pick_lyric_field(body: &[u8]) -> Option<String> {
         if val.is_empty() {
             continue;
         }
-        let synced = val.contains("[00:");
-        if best.as_ref().is_none_or(|b| synced && !b.contains("[00:")) {
+        let synced = has_timestamp(&val);
+        if best.as_ref().is_none_or(|b| synced && !has_timestamp(b)) {
             best = Some(val);
         }
     }

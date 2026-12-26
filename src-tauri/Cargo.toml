@@ -4,6 +4,11 @@ version = "0.1.15"
 edition = "2021"
 description = "梦之音乐 —— Rust 宿主（界面沿用原 wwwroot，不做改动）"
 
+# Android（Tauri 2 mobile）把宿主编成动态库；Windows 桌面仍只出可执行文件
+[lib]
+name = "dreammusic_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -27,6 +32,12 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 sha2 = "0.11"
 percent-encoding = "2"
 
+# Android：没有 audiodec DLL，解码改走 rodio 自带的 symphonia 解码族（MP3/FLAC/WAV/AAC/M4A/Vorbis）
+[target.'cfg(target_os = "android")'.dependencies]
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav"] }
+android_logger = "0.14"
+log = "0.4"
+
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
 # 系统媒体会话（SMTC）：媒体键 / 音量面板媒体卡片 / 锁屏 / 任务栏媒体预览
@@ -47,3 +58,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-future = "0.3"
+
+# 桌面播放器：优先产物体积与热路径（DSP / FFT / 重采样）
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
