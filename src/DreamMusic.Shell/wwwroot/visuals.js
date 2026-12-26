@@ -651,6 +651,8 @@
     } else if (act.indexOf('palette:') === 0) {
       var pid = act.slice(8);
       if (!paletteOf(pid)) return;
+      /* 背景色板是经典的小卡：在液态玻璃下点色板先归位到经典 */
+      if (window.DMStyle && typeof window.DMStyle.claimClassic === 'function') window.DMStyle.claimClassic();
       /* 再点一次同一套 = 重新采纳它的明暗；换到另一套则保留你手动切的深浅 */
       if (st.src === 'preset' && st.pal === pid) {
         st.lightOv = '';
@@ -691,6 +693,8 @@
     } else if (act.indexOf('disc:') === 0) {
       var did = act.slice(5);
       if (!DISCS.some(function (x) { return x.id === did; })) return;
+      /* 封面形状是经典的小卡：在液态玻璃下点它先归位到经典 */
+      if (window.DMStyle && typeof window.DMStyle.claimClassic === 'function') window.DMStyle.claimClassic();
       disc = did;
       write('dm.disc', did);
       applyDisc();

@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="profiles.css?v=20261219c" />
 <link rel="stylesheet" href="lyrics.css?v=20261221" />
 <link rel="stylesheet" href="visuals.css?v=20261224" />
+<link rel="stylesheet" href="liquidglass.css?v=20261226" />
 </head>
 <body data-profile="card">
 
@@ -18,6 +19,15 @@
 <!-- 极光团：只有背景模式选「极光动效」时才显形 -->
 <div id="bgAur" aria-hidden="true"><i></i><i></i><i></i></div>
 <div class="app-scrim" id="appScrim" aria-hidden="true"></div>
+<!-- 液态玻璃底：只在界面风格=液态玻璃且非全透明时显形 -->
+<div class="lg-backdrop" id="lgBackdrop" aria-hidden="true">
+  <span class="lg-orb lg-orb--a"></span>
+  <span class="lg-orb lg-orb--b"></span>
+  <span class="lg-orb lg-orb--c"></span>
+  <span class="lg-orb lg-orb--d"></span>
+  <span class="lg-sheen"></span>
+  <span class="lg-grain"></span>
+</div>
 <!-- 鼠标水波：最上层，pointer-events:none，不吃任何操作 -->
 <canvas id="ripple" aria-hidden="true"></canvas>
 
@@ -358,6 +368,11 @@
   <div class="np__main">
     <div class="np__artcol">
       <div class="np__art">
+        <span class="lg-disc" aria-hidden="true">
+          <i class="lg-disc__groove"></i>
+          <i class="lg-disc__prism"></i>
+          <i class="lg-disc__gloss"></i>
+        </span>
         <div class="np__art-img cover" id="npArt"></div>
       </div>
 
@@ -533,5 +548,6 @@
   <script src="lyric-sources.js?v=20261221"></script>
   <script src="np-lyrics.js?v=20261224"></script>
   <script src="spectrum.js?v=20261224"></script>
+  <script src="liquidglass.js?v=20261226"></script>
 </body>
 </html>

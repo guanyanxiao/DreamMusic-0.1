@@ -6,6 +6,7 @@
   'use strict';
 
   var KEY = 'dm.profile';
+  var KEY_LAST = 'dm.profile.last';    /* 上次用过的非透明材质：从全透明切液态玻璃时恢复它 */
   var KEY_BG = 'dm.profile.bg';
   var KEY_SCRIM = 'dm.profile.scrim';
   var KEY_BLUR = 'dm.profile.blur';
@@ -144,6 +145,15 @@
     });
 
     if (persist !== false) store(KEY, p.id);
+    if (p.bgSource !== 'transparent') store(KEY_LAST, p.id);
+  }
+
+  /* 从全透明切到别的界面风格时，给一个能看见非透明材质的档位 */
+  function resumeOpaque() {
+    var id = load(KEY_LAST);
+    var p = id ? byId(id) : null;
+    if (!p || p.bgSource === 'transparent') id = 'card';
+    apply(id);
   }
 
   /* 全透明档的字色：auto 跟主题、white 白、black 黑、theme 主题色。
@@ -294,6 +304,8 @@
       var t = e.target.closest ? e.target.closest('[data-profile-set]') : null;
       if (t) {
         e.preventDefault();
+        /* 材质小卡是经典的子集：在液态玻璃下点任意材质卡（含全透明）都先归位到经典 */
+        if (window.DMStyle && typeof window.DMStyle.claimClassic === 'function') window.DMStyle.claimClassic();
         apply(t.getAttribute('data-profile-set'));
         repaint();
         return;
@@ -405,6 +417,7 @@
     list: PROFILES,
     current: current,
     apply: apply,
+    resumeOpaque: resumeOpaque,
     render: render
   };
 

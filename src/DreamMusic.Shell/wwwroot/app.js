@@ -2268,6 +2268,7 @@ function syncNowPlaying() {
   $('#npBigArtist').textContent = t ? (t.artist || '未知艺人') : '选一首开始';
   $('#npAlbum').textContent = t ? [t.album, t.artist].filter(Boolean).join(' · ') : '正在播放';
   $('#npBigSpec').textContent = (el.statusSpec.textContent || '').replace('未加载音频', '');
+  npArt.classList.toggle('has-cover', !!lastCover);
   if (lastCover) {
     npArt.style.backgroundImage = `url("${lastCover}")`;
   } else {
@@ -3720,7 +3721,8 @@ function viewSettings() {
 
     <section class="sgroup" data-sg="look">
       <h2>外观</h2>
-      <p class="snote">八套材质方案，和下面的配色正交。外观管材质浓淡、模糊、遮罩强度、浮起高度；配色管主题底色、强调色和配色预设。</p>
+      <p class="snote">先选整套界面风格，再挑材质方案与配色。材质管浓淡、模糊、遮罩强度、浮起高度；配色管主题底色、强调色和配色预设。选「全透明」时以桌面透明优先。</p>
+      ${window.DMStyle ? window.DMStyle.render() : ''}
       ${window.DMProfile ? window.DMProfile.render() : ''}
       <div class="srow"><span>明暗</span>
         <div class="seg">
@@ -4341,6 +4343,8 @@ $('#viewRoot').addEventListener('click', (e) => {
   if (a === 'theme:light') { setLight(true); return window.DMRepaintSettings(); }
   if (a === 'theme:dark') { setLight(false); return window.DMRepaintSettings(); }
   if (a.startsWith('theme-set:')) {
+    /* 主题色卡是经典的子集：在液态玻璃下点色卡先归位到经典 */
+    if (window.DMStyle && typeof window.DMStyle.claimClassic === 'function') window.DMStyle.claimClassic();
     /* 点主题卡 = 明确要这套主题的明暗，手动覆盖当场作废；
        但背景还是预设色板的话，明暗仍归色板，不会跟着主题乱翻。 */
     try { if (window.DMVisual && DMVisual.clearLightOverride) DMVisual.clearLightOverride(); } catch {}
